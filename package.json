@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "git+https://github.com/Grey-Mother/agent.git" },
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": { "node": ">=26" },
   "bin": { "agent-launch": "dist/src/launch.js" },
   "files": ["dist", "agents/**/*.md", "api", "README.md", "LICENSE"],
   "scripts": {
@@ -15,7 +15,7 @@
     "launch": "node src/launch.ts"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.0.0",
     "typescript": "^5.9.0"
   }
 }

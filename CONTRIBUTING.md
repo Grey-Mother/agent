@@ -4,7 +4,7 @@ Thanks for helping. Issues and pull requests are welcome.
 
 ## Set up
 
-You need Node.js 24 or newer and git. Docker and Helm are needed only when you change the
+You need Node.js 26 or newer and git. Docker and Helm are needed only when you change the
 image or the chart.
 
 ```bash

@@ -7,7 +7,7 @@
 # one (FROM ghcr.io/grey-mother/agent:<version>, install Go, Python, a JDK ...) and point the
 # chart's image.repository at it.
 
-FROM node:24-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -17,7 +17,7 @@ COPY src/ src/
 COPY agents/ agents/
 RUN npm run build
 
-FROM node:24-bookworm-slim
+FROM node:26-bookworm-slim
 
 # The OpenCode release the engine is tested with. v2 is published as @opencode/cli
 # (the old "opencode-ai" package is v1).
@@ -34,9 +34,13 @@ RUN apt-get update \
  && apt-get update && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g @opencode/cli@${OPENCODE_VERSION} \
+# Corepack gives agents pnpm and yarn for repositories that use them. Node no longer ships it.
+ARG COREPACK_VERSION=0.37.0
+
+# npm runs a package's install scripts only when told to; OpenCode's postinstall sets up its binary.
+RUN npm install -g --allow-scripts=@opencode/cli @opencode/cli@${OPENCODE_VERSION} corepack@${COREPACK_VERSION} \
  && opencode --version \
- && corepack enable   # pnpm and yarn, for repositories that use them
+ && corepack enable
 
 # /opt/agent/src = the engine. /opt/agent/agents/<type> = hooks, system prompt and skills of
 # each agent type. The engine has no npm dependencies, so there is no node_modules to copy.

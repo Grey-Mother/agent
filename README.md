@@ -54,7 +54,7 @@ hands it to the next agent.
 - An OpenAI-compatible LLM gateway reachable from the cluster. The defaults assume LiteLLM in
   the namespace `litellm`
 - A GitHub organization (or user account) where you can create a GitHub App
-- On your machine: `kubectl`, `helm`, and Node.js 24 or newer for the launcher
+- On your machine: `kubectl`, `helm`, and Node.js 26 or newer for the launcher
 
 ## Quick start
 
