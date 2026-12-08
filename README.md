@@ -202,6 +202,46 @@ docker build -t ghcr.io/grey-mother/agent:dev .
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Publishing a release candidate
+
+To try a branch on a real cluster before it is released, publish it as a release candidate.
+A tag of the form `vX.Y.Z-rc.N` makes the [release workflow](.github/workflows/release.yml)
+build and publish the image and the chart with that version. You need write access to this
+repository to push a tag.
+
+1. Commit your work and push the branch. The workflow builds exactly the commit the tag points at.
+
+   ```bash
+   git push
+   ```
+
+2. Tag that commit and push the tag. Use the version you are working towards, and raise the
+   number after `rc.` for every new candidate.
+
+   ```bash
+   git tag v0.2.0-rc.1
+   git push origin v0.2.0-rc.1
+   ```
+
+3. Wait for the **Release** run in the repository's Actions tab. It runs the tests, then
+   publishes:
+   - the image `ghcr.io/grey-mother/agent:0.2.0-rc.1`
+   - the chart `oci://ghcr.io/grey-mother/charts/agent`, version `0.2.0-rc.1`, whose Job
+     template names that image
+
+   A release candidate does not move the image tag `latest`.
+
+4. Install it on your test cluster. Give the version explicitly; Helm skips pre-release
+   versions otherwise.
+
+   ```bash
+   helm upgrade --install agent oci://ghcr.io/grey-mother/charts/agent --version 0.2.0-rc.1 \
+     --namespace coding-agents -f values.yaml
+   ```
+
+A tag that is not `vX.Y.Z` or `vX.Y.Z-<pre-release>` is refused before anything is published.
+The real release is the same steps with a plain tag, `v0.2.0`, on `main`.
+
 ## License
 
 [Apache-2.0](LICENSE)

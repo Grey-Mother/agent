@@ -51,6 +51,10 @@ agent's behaviour changed.
 A tag `vX.Y.Z` publishes the image `ghcr.io/grey-mother/agent:X.Y.Z` and the chart with the
 same version, so a chart release always names the image built from the same commit.
 
+To test a branch on a real cluster before a release, publish a release candidate: a tag such
+as `v0.2.0-rc.1`. The steps are in the README, under
+[Publishing a release candidate](README.md#publishing-a-release-candidate).
+
 ## License
 
 By contributing you agree that your contributions are licensed under the
