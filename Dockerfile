@@ -21,7 +21,7 @@ FROM node:26-bookworm-slim
 
 # The OpenCode release the engine is tested with. v2 is published as @opencode/cli
 # (the old "opencode-ai" package is v1).
-ARG OPENCODE_VERSION=2.4.3
+ARG OPENCODE_VERSION=2.4.6
 
 # git + gh for clone, push and pull requests; ripgrep for code search; build tools for native npm modules.
 RUN apt-get update \
