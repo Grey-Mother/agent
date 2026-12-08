@@ -76,15 +76,15 @@ repositories of its run, and branch protection is what stops it from pushing to 
 ### 2. Create the namespace and its two Secrets
 
 ```bash
-kubectl create namespace coding-agents
+kubectl create namespace grey-mother
 
-kubectl -n coding-agents create secret generic github-app \
+kubectl -n grey-mother create secret generic github-app \
   --from-literal=app-id=123456 \
   --from-literal=org=my-org \
   --from-file=private-key.pem=./my-app.private-key.pem
 
 # A LiteLLM virtual key with a budget. Not a provider key.
-kubectl -n coding-agents create secret generic litellm-agent-key \
+kubectl -n grey-mother create secret generic litellm-agent-key \
   --from-literal=LLM_API_KEY=sk-...
 ```
 
@@ -92,7 +92,7 @@ kubectl -n coding-agents create secret generic litellm-agent-key \
 
 ```bash
 helm install agent oci://ghcr.io/grey-mother/charts/agent \
-  --namespace coding-agents \
+  --namespace grey-mother \
   --set llm.baseUrl=http://litellm.litellm.svc:4000/v1 \
   --set llm.defaultModel=claude-opus-5-5
 ```
@@ -106,7 +106,7 @@ chart from your clone:
 
 ```bash
 docker build -t <your-registry>/agent:dev . && docker push <your-registry>/agent:dev
-helm install agent ./chart/agent --namespace coding-agents \
+helm install agent ./chart/agent --namespace grey-mother \
   --set image.repository=<your-registry>/agent --set image.tag=dev \
   --set llm.defaultModel=claude-opus-5-5
 ```
@@ -142,7 +142,7 @@ node src/launch.ts review --pr https://github.com/my-org/orders-service/pull/12 
 
 `node src/launch.ts --help` lists all options. The launcher has no dependencies, so there is
 nothing to install. Finished runs are kept for 24 hours:
-`kubectl -n coding-agents get jobs`, `node src/launch.ts output <run-id>`.
+`kubectl -n grey-mother get jobs`, `node src/launch.ts output <run-id>`.
 
 ## Make it yours
 
@@ -159,7 +159,7 @@ The image ships default prompts for the three agent types. Keep your own prompts
 context docs in your own repository, next to your Helm values:
 
 ```bash
-helm upgrade agent oci://ghcr.io/grey-mother/charts/agent -n coding-agents -f values.yaml \
+helm upgrade agent oci://ghcr.io/grey-mother/charts/agent -n grey-mother -f values.yaml \
   --set-file agents.code.systemPrompt=prompts/code.md \
   --set-file 'context.architecture\.md=docs/architecture.md'
 ```
@@ -253,7 +253,7 @@ repository to push a tag.
 
    ```bash
    helm upgrade --install agent oci://ghcr.io/grey-mother/charts/agent --version 0.2.0-rc.1 \
-     --namespace coding-agents -f values.yaml
+     --namespace grey-mother -f values.yaml
    ```
 
 A tag that is not `vX.Y.Z` or `vX.Y.Z-<pre-release>` is refused before anything is published.

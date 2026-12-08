@@ -26,7 +26,7 @@ Options:
   --ticket <id>            the ticket this run belongs to
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
   --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>
-  -n, --namespace <ns>     default: $AGENT_NAMESPACE, else coding-agents
+  -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother
   --context <name>         the kubectl context to use (default: the current context)
   --template-file <path>   read the Job template from a file and not from the cluster
   --no-follow              create the Job and exit
@@ -40,7 +40,7 @@ die() {
 }
 
 AGENT_TYPE='' TASK='' TASK_FILE='' FROM='' INPUT='' TICKET='' MODEL='' RUN_ID=''
-NAMESPACE=${AGENT_NAMESPACE:-coding-agents}
+NAMESPACE=${AGENT_NAMESPACE:-grey-mother}
 CONTEXT='' TEMPLATE_FILE='' FOLLOW=1 DRY_RUN=0
 
 while [ $# -gt 0 ]; do

@@ -32,7 +32,7 @@ Options:
   --pr <url>               review without a code run: this pull request (repeatable)
   --ticket <id>            the ticket this run belongs to
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
-  -n, --namespace <ns>     default: $AGENT_NAMESPACE, else coding-agents
+  -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother
   --template-file <path>   read the Job template from a file and not from the cluster
   --no-follow              start the run and exit
   --dry-run                print the Job and exit
@@ -44,7 +44,7 @@ interface Kubectl {
   stderr: string;
 }
 
-let namespace = 'coding-agents';
+let namespace = 'grey-mother';
 
 function kubectl(args: string[], input?: string): Kubectl {
   const result = spawnSync('kubectl', ['-n', namespace, ...args], { input, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
@@ -155,7 +155,7 @@ async function main(): Promise<void> {
     process.exitCode = values.help ? 0 : 1;
     return;
   }
-  namespace = values.namespace ?? process.env.AGENT_NAMESPACE ?? 'coding-agents';
+  namespace = values.namespace ?? process.env.AGENT_NAMESPACE ?? 'grey-mother';
 
   if (positionals[0] === 'output') {
     if (positionals.length !== 2) fail('usage: agent-launch output <run-id>');
