@@ -14,6 +14,16 @@ So the Helm chart publishes the template as a ConfigMap, and starting a run is t
 The launcher in this repository (`src/launch.ts`) does exactly this. In a software factory a
 controller does it for every request it takes from its queue.
 
+[scripts/create-job.sh](../scripts/create-job.sh) is the same three steps with only bash and
+`kubectl`. Read it to see every Kubernetes call a controller has to make, or use it to test a
+cluster by hand:
+
+```bash
+scripts/create-job.sh plan --task "Add GET /orders/:id/status." --context my-test-cluster
+scripts/create-job.sh code --from <plan-run-id> --context my-test-cluster
+scripts/create-job.sh plan --task "..." --dry-run      # print the Job; create nothing
+```
+
 ## The placeholders
 
 | Placeholder | Value | Allowed |

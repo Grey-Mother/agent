@@ -97,6 +97,7 @@ These rules reduce accidents. They are not the security boundary. See [security.
 ```
 src/prepare.ts, src/run.ts     entry points of the two containers
 src/launch.ts                  the launcher
+scripts/create-job.sh          the launcher's core with bash and kubectl only, for testing
 src/engine/                    the shared engine
 agents/<type>/agent.ts         the hooks of one agent type
 agents/<type>/system-prompt.md its default standing instructions

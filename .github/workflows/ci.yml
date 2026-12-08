@@ -42,6 +42,11 @@ jobs:
           PY
           node src/launch.ts code --template-file job.yaml --model test-model --ticket CI-1 --dry-run > job-rendered.yaml
           python3 -c "import yaml; job = yaml.safe_load(open('job-rendered.yaml')); assert job['kind'] == 'Job', job"
+      - name: scripts/create-job.sh renders the same Job as the launcher
+        run: |
+          run_id="$(awk '/^  name:/ { print $2; exit }' job-rendered.yaml)"
+          scripts/create-job.sh code --template-file job.yaml --model test-model --ticket CI-1 --run-id "$run_id" --dry-run > job-bash.yaml
+          diff job-rendered.yaml job-bash.yaml
 
   image:
     name: Image builds

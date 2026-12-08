@@ -202,6 +202,23 @@ docker build -t ghcr.io/grey-mother/agent:dev .
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Starting a test run with kubectl only
+
+[scripts/create-job.sh](scripts/create-job.sh) starts a run the way a controller would: it reads
+the Job template from the ConfigMap `agent-job-template`, fills in the four placeholders and
+creates the Job. It needs only bash and `kubectl`, so it also tests a cluster where the chart is
+installed without Node.js on your machine.
+
+```bash
+scripts/create-job.sh plan --task "Add GET /orders/:id/status." --context my-test-cluster
+scripts/create-job.sh code --from <plan-run-id> --context my-test-cluster
+scripts/create-job.sh review --from <code-run-id> --context my-test-cluster
+```
+
+It prints the context and namespace it uses before it creates anything. Without `--context` it
+uses kubectl's current context. `--dry-run` prints the Job and creates nothing;
+`scripts/create-job.sh --help` lists all options.
+
 ### Publishing a release candidate
 
 To try a branch on a real cluster before it is released, publish it as a release candidate.
