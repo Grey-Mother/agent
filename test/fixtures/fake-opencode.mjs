@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// A stand-in for the OpenCode CLI in tests. It does what a model would have done for the
+// scenario named in FAKE_OPENCODE_SCENARIO, and prints OpenCode's NDJSON events.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+const scenario = process.env.FAKE_OPENCODE_SCENARIO ?? 'ok';
+const prompt = process.argv.at(-1) ?? '';
+const emit = (event) => console.log(JSON.stringify({ timestamp: Date.now(), sessionID: 's1', ...event }));
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+
+if (process.env.FAKE_OPENCODE_RECORD) {
+  writeFileSync(process.env.FAKE_OPENCODE_RECORD, JSON.stringify({ argv: process.argv.slice(2), prompt, cwd: process.cwd(), env: { ...process.env } }));
+}
+
+emit({ type: 'step_start', part: {} });
+emit({ type: 'tool_use', part: { tool: 'shell', state: { input: { command: 'ls' } } } });
+
+switch (scenario) {
+  case 'plan':
+    mkdirSync('_output', { recursive: true });
+    writeFileSync('_output/plan.md', '## Goal\nAdd an order status endpoint.\n');
+    writeFileSync('_output/plan.json', process.env.FAKE_PLAN_JSON);
+    break;
+  case 'code':
+  case 'code-unpushed':
+    writeFileSync('orders/status.txt', 'new endpoint\n');
+    git('orders', 'add', '-A');
+    git('orders', 'commit', '-m', 'Add order status');
+    if (scenario === 'code') git('orders', 'push', '-u', 'origin', process.env.FAKE_BRANCH);
+    break;
+  case 'review':
+    mkdirSync('_output', { recursive: true });
+    writeFileSync('_output/review.json', JSON.stringify({ reviews: [{ repo: 'acme/orders', verdict: 'request_changes', summary: 'Missing a test.' }] }));
+    break;
+  case 'error':
+    emit({ type: 'error', error: { message: 'model overloaded' } });
+    process.exit(1);
+    break;
+  case 'hang':
+    await new Promise((resolve) => setTimeout(resolve, 60_000));
+    break;
+}
+
+emit({ type: 'step_finish', part: { cost: 0.25, tokens: { input: 1000, output: 200, reasoning: 30, cache: { read: 400, write: 50 } } } });
+emit({ type: 'text', part: { text: 'All done.\nSecond line.' } });
+emit({ type: 'step_finish', part: { cost: 0.05, tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } } } });

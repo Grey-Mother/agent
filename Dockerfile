@@ -1,0 +1,58 @@
+# The agent image, the same for every agent type and for both containers of a run:
+# the engine + OpenCode + git + gh + a Node.js toolchain.
+#
+#   docker build -t ghcr.io/grey-mother/agent:dev .
+#
+# Agents that work on other stacks need their tools too. Build your own image on top of this
+# one (FROM ghcr.io/grey-mother/agent:<version>, install Go, Python, a JDK ...) and point the
+# chart's image.repository at it.
+
+FROM node:24-bookworm-slim AS build
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json tsconfig.build.json ./
+COPY scripts/ scripts/
+COPY src/ src/
+COPY agents/ agents/
+RUN npm run build
+
+FROM node:24-bookworm-slim
+
+# The OpenCode release the engine is tested with. v2 is published as @opencode/cli
+# (the old "opencode-ai" package is v1).
+ARG OPENCODE_VERSION=2.4.3
+
+# git + gh for clone, push and pull requests; ripgrep for code search; build tools for native npm modules.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      git ca-certificates curl jq ripgrep python3 make g++ openssh-client \
+ && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+      -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update && apt-get install -y --no-install-recommends gh \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g @opencode/cli@${OPENCODE_VERSION} \
+ && opencode --version \
+ && corepack enable   # pnpm and yarn, for repositories that use them
+
+# /opt/agent/src = the engine. /opt/agent/agents/<type> = hooks, system prompt and skills of
+# each agent type. The engine has no npm dependencies, so there is no node_modules to copy.
+COPY --from=build /build/dist/ /opt/agent/
+COPY package.json /opt/agent/package.json
+
+# The pod's volumes are owned by root with group 1000, while the containers run as uid 1000:
+# git would refuse a repository directly in /workspace as "dubious ownership". Repositories are
+# cloned into /workspace/<name> (owned by uid 1000), so this only matters if something runs git
+# in /workspace itself.
+RUN git config --system --add safe.directory /workspace \
+ && mkdir -p /workspace /out /etc/opencode \
+ && chown node:node /workspace /out /etc/opencode
+
+# The node image's built-in non-root user (uid 1000).
+USER node
+ENV HOME=/home/node \
+    OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1
+WORKDIR /workspace

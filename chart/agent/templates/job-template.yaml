@@ -1,0 +1,18 @@
+{{- if ge (int .Values.run.activeDeadlineSeconds) 3600 }}
+{{- fail "run.activeDeadlineSeconds must be under 3600: GitHub tokens live one hour" }}
+{{- end }}
+{{- if ge (int .Values.run.timeoutSeconds) (int .Values.run.activeDeadlineSeconds) }}
+{{- fail "run.timeoutSeconds must be lower than run.activeDeadlineSeconds, so the run can still report its result" }}
+{{- end }}
+# The contract with whoever starts runs: read job.yaml, fill in __RUN_ID__, __AGENT_TYPE__,
+# __MODEL__ and __TICKET_ID__, create the Job. See docs/job-template.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-job-template
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+data:
+  default-model: {{ .Values.llm.defaultModel | quote }}
+  job.yaml: |
+    {{- include "agent.job" . | nindent 4 }}

@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createPublicKey, createVerify } from 'node:crypto';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { credentialHelper } from '../src/engine/exec.ts';
+import { agentTypeDir, loadAgentType } from '../src/engine/agent-type.ts';
+import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
+import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
+import { EventSummary } from '../src/engine/opencode.ts';
+import { extractOutputDocument } from '../src/engine/output.ts';
+import { loadSettings } from '../src/engine/settings.ts';
+import { APP_PRIVATE_KEY, mockServer } from './helpers.ts';
+
+test('the App JWT is signed with the private key and lives 9 minutes', () => {
+  const jwt = createAppJwt('12345', APP_PRIVATE_KEY, 1_000_000);
+  const [header, payload, signature] = jwt.split('.') as [string, string, string];
+  assert.deepEqual(JSON.parse(Buffer.from(payload, 'base64url').toString()), { iat: 999_940, exp: 1_000_540, iss: '12345' });
+  const verified = createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(createPublicKey(APP_PRIVATE_KEY), signature, 'base64url');
+  assert.equal(verified, true);
+});
+
+test('mintToken finds an installation on a user account when the owner is not an organization', async () => {
+  const github = await mockServer((request) => {
+    if (request.path === '/users/someone/installation') return { body: { id: 9 } };
+    if (request.path === '/app/installations/9/access_tokens') return { status: 201, body: { token: 'ghs_x', expires_at: 'later', repositories: [{ full_name: 'someone/site' }] } };
+    return undefined;
+  });
+  try {
+    const minted = await mintToken({ apiUrl: github.url, owner: 'someone', repos: ['site'], appId: '1', privateKey: APP_PRIVATE_KEY, permissions: READ_PERMISSIONS });
+    assert.equal(minted.token, 'ghs_x');
+    assert.deepEqual(minted.repositories, ['someone/site']);
+    assert.deepEqual(github.requests.at(-1)?.body, { repositories: ['site'], permissions: READ_PERMISSIONS });
+  } finally {
+    await github.close();
+  }
+});
+
+test('mintToken explains where the App is installed when it is not installed on the owner', async () => {
+  const github = await mockServer((request) => {
+    if (request.path === '/app') return { body: { slug: 'my-agents', owner: { login: 'other' } } };
+    if (request.path.startsWith('/app/installations')) return { body: [{ account: { login: 'other' }, target_type: 'Organization' }] };
+    return undefined;
+  });
+  try {
+    await assert.rejects(
+      mintToken({ apiUrl: github.url, owner: 'acme', appId: '1', privateKey: APP_PRIVATE_KEY, permissions: READ_PERMISSIONS }),
+      /"my-agents" \(owned by other\) is not installed on "acme". It is installed on: other \(Organization\)/,
+    );
+  } finally {
+    await github.close();
+  }
+});
+
+test('the credential helper gives the token to the GitHub host only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-test-'));
+  writeFileSync(join(dir, 'token'), 'ghs_secret');
+  const helper = credentialHelper('github.com', join(dir, 'token')).slice(1);
+  const ask = (input: string, action = 'get'): string => spawnSync('sh', ['-c', `${helper} ${action}`], { input, encoding: 'utf8' }).stdout;
+  assert.equal(ask('protocol=https\nhost=github.com\n'), 'username=x-access-token\npassword=ghs_secret\n');
+  assert.equal(ask('protocol=https\nhost=evil.example\n'), '');
+  assert.equal(ask('protocol=http\nhost=github.com\n'), '');
+  assert.equal(ask('protocol=https\nhost=github.com\n', 'store'), '');
+});
+
+test('renderJob fills the four placeholders', () => {
+  const template = 'name: __RUN_ID__\ntype: __AGENT_TYPE__\nmodel: "__MODEL__"\nticket: "__TICKET_ID__"\nagain: __RUN_ID__\n';
+  const job = renderJob(template, { runId: 'code-1', agentType: 'code', model: 'claude-opus-5-5', ticketId: 'FAC-12' });
+  assert.equal(job, 'name: code-1\ntype: code\nmodel: "claude-opus-5-5"\nticket: "FAC-12"\nagain: code-1\n');
+  assert.match(renderJob(template, { runId: 'plan-1', agentType: 'plan', model: 'm', ticketId: '' }), /ticket: ""/);
+});
+
+test('renderJob refuses values that could change the YAML, and unknown placeholders', () => {
+  const ok = { runId: 'code-1', agentType: 'code', model: 'm', ticketId: '' };
+  assert.throws(() => renderJob('x', { ...ok, model: 'm"\nimage: evil' }), /invalid model name/);
+  assert.throws(() => renderJob('x', { ...ok, ticketId: 'a: b' }), /invalid ticket id/);
+  assert.throws(() => renderJob('x', { ...ok, runId: 'Code_1' }), /invalid run id/);
+  assert.throws(() => renderJob('x', { ...ok, agentType: '../etc' }), /invalid agent type/);
+  assert.throws(() => renderJob('image: __IMAGE__', ok), /does not know: __IMAGE__/);
+});
+
+test('newRunId is a valid Job name', () => {
+  assert.match(newRunId('code', new Date('2026-12-05T10:15:00Z')), /^code-20261205-101500-[0-9a-f]{4}$/);
+});
+
+test('manual inputs for runs without a previous agent', () => {
+  const plan = manualPlan('do it', ['acme/orders@release/1', 'acme/web'], ['acme/types']);
+  assert.deepEqual((plan.result as any).repos, [
+    { repo: 'acme/orders', access: 'write', base: 'release/1', changes: '' },
+    { repo: 'acme/web', access: 'write', base: null, changes: '' },
+    { repo: 'acme/types', access: 'read', base: null, changes: '' },
+  ]);
+  assert.throws(() => manualPlan('t', ['not a repo'], []), /--repo must look like/);
+  const prs = manualPullRequests('t', ['https://github.com/acme/orders/pull/12']);
+  assert.deepEqual((prs.result as any).pull_requests[0], { repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12', title: '', draft: false, state: 'open' });
+  assert.throws(() => manualPullRequests('t', ['https://github.com/acme/orders/issues/12']), /--pr must look like/);
+});
+
+test('EventSummary keeps the final message and adds up usage', () => {
+  const events = new EventSummary('m');
+  assert.equal(events.add('not json'), null);
+  assert.equal(events.add(JSON.stringify({ type: 'text', part: { text: 'first' } })), '[model] first');
+  assert.match(events.add(JSON.stringify({ type: 'tool_use', part: { tool: 'shell', state: { input: { command: 'ls' } } } })) ?? '', /^\[tool\]  shell \{"command":"ls"\}/);
+  events.add(JSON.stringify({ type: 'step_finish', part: { cost: 0.5, tokens: { input: 10, output: 2, reasoning: 1, cache: { read: 4, write: 3 } } } }));
+  events.add(JSON.stringify({ type: 'step_finish', part: { cost: 0.25, tokens: { input: 5, output: 1 } } }));
+  events.add(JSON.stringify({ type: 'text', part: { text: 'last' } }));
+  events.add(JSON.stringify({ type: 'error', error: { message: 'boom' } }));
+  assert.equal(events.summary, 'last');
+  assert.equal(events.lastError, 'boom');
+  assert.deepEqual(events.totals(), { model: 'm', steps: 2, input_tokens: 15, output_tokens: 3, reasoning_tokens: 1, cache_read_tokens: 4, cache_write_tokens: 3, cost: 0.75, errors: 1 });
+});
+
+test('the output document is cut out of a pod log', () => {
+  const log = '[agent] hello\n===== AGENT OUTPUT BEGIN run=x =====\n{\n  "a": 1\n}\n===== AGENT OUTPUT END =====\n[agent] done\n';
+  assert.equal(extractOutputDocument(log), '{\n  "a": 1\n}');
+  assert.equal(extractOutputDocument('[agent] no document here\n'), '');
+});
+
+test('settings: defaults for github.com and for GitHub Enterprise, and input checks', () => {
+  const base = { AGENT_TYPE: 'plan', RUN_ID: 'plan-1' };
+  const settings = loadSettings(base);
+  assert.equal(settings.githubApiUrl, 'https://api.github.com');
+  assert.equal(settings.branch, 'agent/plan-1');
+  assert.equal(settings.timeoutSeconds, 2700);
+  assert.equal(loadSettings({ ...base, GITHUB_HOST: 'git.corp.example' }).githubApiUrl, 'https://git.corp.example/api/v3');
+  assert.throws(() => loadSettings({ ...base, AGENT_TYPE: 'Plan!' }), /invalid AGENT_TYPE/);
+  assert.throws(() => loadSettings({ AGENT_TYPE: 'plan' }), /RUN_ID is required/);
+  assert.throws(() => loadSettings({ ...base, LLM_MODEL_OPTIONS: '[1]' }), /must be a JSON object/);
+});
+
+test('agent types can come from another folder, and one with a built-in name replaces it', async () => {
+  const extra = mkdtempSync(join(tmpdir(), 'agent-test-'));
+  for (const name of ['audit', 'plan']) {
+    mkdirSync(join(extra, name));
+    writeFileSync(join(extra, name, 'agent.mjs'), `export default { input: 'task', marker: '${name}-from-extra', async prepare() {}, prompt() { return ''; }, async result() { return { result: null }; } };`);
+  }
+  const audit = loadSettings({ AGENT_TYPE: 'audit', RUN_ID: 'audit-1', AGENT_TYPES_DIR: extra });
+  assert.equal(((await loadAgentType(audit)) as any).marker, 'audit-from-extra');
+  assert.equal(agentTypeDir(audit), join(extra, 'audit'));
+  const plan = loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', AGENT_TYPES_DIR: extra });
+  assert.equal(((await loadAgentType(plan)) as any).marker, 'plan-from-extra');
+  // Built-in types still load without the extra folder, and unknown ones are refused.
+  assert.equal((await loadAgentType(loadSettings({ AGENT_TYPE: 'review', RUN_ID: 'r-1' }))).input, 'previous');
+  await assert.rejects(loadAgentType(loadSettings({ AGENT_TYPE: 'nope', RUN_ID: 'n-1' })), /unknown agent type 'nope'/);
+  mkdirSync(join(extra, 'broken'));
+  writeFileSync(join(extra, 'broken', 'agent.mjs'), 'export default { input: "task" };');
+  await assert.rejects(loadAgentType(loadSettings({ AGENT_TYPE: 'broken', RUN_ID: 'broken-1', AGENT_TYPES_DIR: extra })), /no prepare\(\) hook/);
+});

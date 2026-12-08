@@ -1,1 +1,207 @@
 # agent
+
+Run AI coding agents as Kubernetes Jobs.
+
+A task goes in. One Job runs. A plan, a set of draft pull requests, or a code review comes out.
+Every agent type shares one engine, one image and one Job template, so a new agent is a folder
+with a prompt and a few small hooks.
+
+- **Two containers per run.** The first holds your GitHub App key, mints 1-hour tokens for this
+  run only, clones the repositories and exits. The second runs the model and never sees that key.
+- **Any model.** Agents call one OpenAI-compatible gateway ([LiteLLM](https://github.com/BerriAI/litellm))
+  with a budget-limited key. Which model answers is a setting.
+- **An existing harness.** The agent loop is [OpenCode](https://opencode.ai). This project adds
+  credentials, limits and checks around it.
+- **Checked results.** When the model stops, the engine looks at what really exists (are the
+  pull requests on GitHub? does the plan name real repositories?) and does not rely on what the
+  model says it did.
+
+## Agent types
+
+| Type | Starts from | GitHub token (1 hour) | Produces |
+|---|---|---|---|
+| `plan` | a task in plain words | read-only, every repository the App is installed on | a design, and the list of repositories to change |
+| `code` | a plan | write, only the repositories the plan marks for change | one draft pull request per changed repository |
+| `review` | the pull requests of a code run | read code, comment on those pull requests | a review comment on each pull request, and a verdict |
+
+Each run ends with one [output document](docs/output.md), the same shape for every type. It is
+the input of the next agent.
+
+## How a run works
+
+```
+whoever starts runs ──▶ Job (from the published template)
+                          │
+                          ├─ prepare (init container)      holds: GitHub App key
+                          │    get the previous agent's output, mint tokens, clone, exit
+                          │
+                          └─ agent (main container)         holds: 1-hour GitHub token, gateway key
+                               report "started" ─▶ run OpenCode ─▶ check the result ─▶ report "finished"
+```
+
+"Whoever starts runs" is the launcher in this repository when you try things by hand, and your
+own controller in a software factory. Both do the same thing: read the Job template the chart
+published, fill in four values, create the Job. See [docs/job-template.md](docs/job-template.md).
+
+Reports go to a **State API**, a small HTTP contract this project defines and you implement
+([api/state-api.openapi.yaml](api/state-api.openapi.yaml), [docs/state-api.md](docs/state-api.md)).
+It is optional. Without one, a run prints its output document in the pod log and the launcher
+hands it to the next agent.
+
+## Requirements
+
+- A Kubernetes cluster with a CNI that enforces NetworkPolicy
+- An OpenAI-compatible LLM gateway reachable from the cluster. The defaults assume LiteLLM in
+  the namespace `litellm`
+- A GitHub organization (or user account) where you can create a GitHub App
+- On your machine: `kubectl`, `helm`, and Node.js 24 or newer for the launcher
+
+## Quick start
+
+### 1. Create a GitHub App
+
+Its private key is the only long-lived GitHub credential in the system.
+
+1. Organization settings → Developer settings → GitHub Apps → New GitHub App.
+   Uncheck Webhook → Active.
+2. Repository permissions: **Contents**, **Pull requests** and **Issues**: Read and write.
+   Add **Workflows**: Read and write only if agents may change `.github/workflows/`.
+3. Note the App ID and generate a private key (`.pem`).
+4. Install the App on the organization. Agents can read every repository it is installed on,
+   so install it only on repositories agents should see.
+
+Protect your main branches with branch protection. A code agent's token can push to the
+repositories of its run, and branch protection is what stops it from pushing to `main` or merging.
+
+### 2. Create the namespace and its two Secrets
+
+```bash
+kubectl create namespace coding-agents
+
+kubectl -n coding-agents create secret generic github-app \
+  --from-literal=app-id=123456 \
+  --from-literal=org=my-org \
+  --from-file=private-key.pem=./my-app.private-key.pem
+
+# A LiteLLM virtual key with a budget. Not a provider key.
+kubectl -n coding-agents create secret generic litellm-agent-key \
+  --from-literal=LLM_API_KEY=sk-...
+```
+
+### 3. Install the chart
+
+```bash
+helm install agent oci://ghcr.io/grey-mother/charts/agent \
+  --namespace coding-agents \
+  --set llm.baseUrl=http://litellm.litellm.svc:4000/v1 \
+  --set llm.defaultModel=claude-opus-5-5
+```
+
+The chart installs no running workload. It publishes the Job template, your prompt overrides
+and organization docs as ConfigMaps, and a NetworkPolicy for agent pods. All settings are in
+[chart/agent/values.yaml](chart/agent/values.yaml).
+
+To run from source instead of a release, build and push the image yourself and install the
+chart from your clone:
+
+```bash
+docker build -t <your-registry>/agent:dev . && docker push <your-registry>/agent:dev
+helm install agent ./chart/agent --namespace coding-agents \
+  --set image.repository=<your-registry>/agent --set image.tag=dev \
+  --set llm.defaultModel=claude-opus-5-5
+```
+
+If your gateway is not LiteLLM in the namespace `litellm`, set `networkPolicy.llm` so agent pods
+may reach it.
+
+### 4. Run
+
+```bash
+git clone https://github.com/Grey-Mother/agent.git && cd agent
+
+# Plan: investigate the organization's code, design the change, list the repositories
+node src/launch.ts plan --task "Add the ability to create new user types. Audit everything they do."
+
+# Code: implement that plan, open a draft pull request in every repository it lists
+node src/launch.ts code --from <plan-run-id>
+
+# Review: review those pull requests
+node src/launch.ts review --from <code-run-id>
+```
+
+Review the plan before you run `code` on it: the plan decides which repositories get a write token.
+
+Without a plan or a code run, name the targets yourself:
+
+```bash
+node src/launch.ts code --repo my-org/orders-service --context-repo my-org/shared-types \
+  --task "Add GET /orders/:id/status."
+node src/launch.ts review --pr https://github.com/my-org/orders-service/pull/12 \
+  --task "Add GET /orders/:id/status."
+```
+
+`node src/launch.ts --help` lists all options. The launcher has no dependencies, so there is
+nothing to install. Finished runs are kept for 24 hours:
+`kubectl -n coding-agents get jobs`, `node src/launch.ts output <run-id>`.
+
+## Make it yours
+
+| You want to | Do this | Image build? |
+|---|---|---|
+| Change what an agent is told | Set `agents.<type>.systemPrompt` in your Helm values | No |
+| Add a skill (a recipe the agent opens when a task calls for it) | Set `agents.<type>.skills.<id>` | No |
+| Give agents your architecture notes and conventions | Set `context.<name>.md` | No |
+| Use another model | `--model`, or `llm.defaultModel` | No |
+| Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent` and set `image.repository` | Yes |
+| Add an agent type | Add `agents/<type>/` ([docs/agent-types.md](docs/agent-types.md)) | Yes |
+
+The image ships default prompts for the three agent types. Keep your own prompts, skills and
+context docs in your own repository, next to your Helm values:
+
+```bash
+helm upgrade agent oci://ghcr.io/grey-mother/charts/agent -n coding-agents -f values.yaml \
+  --set-file agents.code.systemPrompt=prompts/code.md \
+  --set-file 'context.architecture\.md=docs/architecture.md'
+```
+
+The next run uses the new text. [examples/skills/](examples/skills/) has a skill to start from.
+
+## Limits and guardrails
+
+- **GitHub access is the token, not the prompt.** The agent can read its own token; it has to,
+  in order to push. What it can do is what the token allows, for one hour.
+- **The App key never meets a model.** It exists only in the prepare container, which exits
+  before the agent container starts.
+- **Network.** Agent pods accept no inbound traffic. Outbound: DNS, the LLM gateway, the State
+  API, and public HTTPS (GitHub, package registries). Other cluster services and the cloud
+  metadata address are blocked.
+- **Time and money.** OpenCode is stopped after 45 minutes and the pod after 55. Spend is capped
+  by the gateway key's budget. A failed run is never retried automatically.
+- **No root, no Kubernetes access.** uid 1000, all capabilities dropped, no service account token.
+
+What this does not protect against, and what you must set up yourself, is in
+[docs/security.md](docs/security.md). Read it before you run agents on code you care about.
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md): the pod, the two containers, the life of a run
+- [docs/output.md](docs/output.md): the output document and each agent type's result
+- [docs/state-api.md](docs/state-api.md): the contract for the service runs report to
+- [docs/job-template.md](docs/job-template.md): the contract for whoever starts runs
+- [docs/agent-types.md](docs/agent-types.md): adding an agent type
+- [docs/security.md](docs/security.md): the security model and its limits
+
+## Development
+
+```bash
+npm ci
+npm run typecheck
+npm test          # runs the two containers locally against a fake OpenCode and mock servers
+docker build -t ghcr.io/grey-mother/agent:dev .
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[Apache-2.0](LICENSE)

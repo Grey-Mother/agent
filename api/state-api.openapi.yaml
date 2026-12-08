@@ -1,0 +1,280 @@
+openapi: 3.1.0
+info:
+  title: Agent State API
+  version: 1.0.0
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+  description: |
+    The contract between an agent run and the service that tracks the work of a software factory.
+    This project defines the contract and implements the client. You implement the server.
+
+    A run makes at most three calls, all from the engine and never from the model:
+
+    1. `GET  /v1/tickets/{ticketId}/input`: the prepare container fetches the previous agent's
+       output. Agent types that start from a task (plan) skip this call.
+    2. `POST /v1/tickets/{ticketId}/runs/{runId}/started`: the agent container reports that
+       the work begins, after it checked that the LLM gateway answers.
+    3. `POST /v1/tickets/{ticketId}/runs/{runId}/finished`: the agent container reports the
+       final status together with all outputs of the run. The body is the run's output document.
+       It is what the next agent receives from call 1.
+
+    What a server must expect:
+
+    - `finished` can arrive without `started`. When preparation fails (for example the plan
+      names a repository outside the organization), the agent container never starts, and the
+      prepare container reports the run as finished with status `failed`.
+    - Neither call may arrive at all. A pod that is killed (out of memory, node lost, the Job's
+      deadline) reports nothing. Whoever creates the Jobs must watch them for that case.
+    - The client retries a call up to 3 times on a network error or a 5xx answer, so the same
+      report can arrive more than once. Treat `runId` as the idempotency key.
+    - A 4xx answer is not retried. On `started` it stops the run before any model is called.
+      On `finished` the run exits with an error; the output document is still in the pod log.
+
+    The server decides what "the previous agent's output" means for a ticket and an agent type.
+    In a plan, code, review chain: a code run gets the plan run's document, a review run gets
+    the code run's document.
+servers:
+  - url: http://state-api.example.svc:8080
+    description: Set the real address with the chart value stateApi.url
+security:
+  - {}
+  - bearer: []
+paths:
+  /v1/tickets/{ticketId}/input:
+    get:
+      operationId: getInput
+      summary: The previous agent's output for this ticket
+      parameters:
+        - $ref: '#/components/parameters/ticketId'
+        - name: agent_type
+          in: query
+          required: true
+          description: The agent type that asks, for example `code`.
+          schema: { $ref: '#/components/schemas/AgentType' }
+        - name: run_id
+          in: query
+          required: true
+          description: The run that asks.
+          schema: { $ref: '#/components/schemas/RunId' }
+      responses:
+        '200':
+          description: The output document of the run this agent continues from. Its status must be `succeeded`; the client refuses any other.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OutputDocument' }
+        '404':
+          description: The ticket has no previous output. The run fails.
+  /v1/tickets/{ticketId}/runs/{runId}/started:
+    post:
+      operationId: reportStarted
+      summary: The run begins its work
+      parameters:
+        - $ref: '#/components/parameters/ticketId'
+        - $ref: '#/components/parameters/runId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StartedReport' }
+      responses:
+        '2XX':
+          description: Recorded. The body is ignored.
+  /v1/tickets/{ticketId}/runs/{runId}/finished:
+    post:
+      operationId: reportFinished
+      summary: The run is over; here are its status and outputs
+      parameters:
+        - $ref: '#/components/parameters/ticketId'
+        - $ref: '#/components/parameters/runId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OutputDocument' }
+      responses:
+        '2XX':
+          description: Recorded. The body is ignored.
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Optional. Sent when the chart value stateApi.tokenSecret names a Secret.
+  parameters:
+    ticketId:
+      name: ticketId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/TicketId' }
+    runId:
+      name: runId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/RunId' }
+  schemas:
+    TicketId:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
+      examples: [FAC-12]
+    RunId:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
+      description: Also the name of the run's Kubernetes Job.
+      examples: [code-20261205-101500-a3f2]
+    AgentType:
+      type: string
+      pattern: '^[a-z][a-z0-9-]*$'
+      examples: [plan, code, review]
+    StartedReport:
+      type: object
+      required: [version, run_id, ticket_id, agent_type, model, started_at]
+      properties:
+        version: { const: 1 }
+        run_id: { $ref: '#/components/schemas/RunId' }
+        ticket_id: { $ref: '#/components/schemas/TicketId' }
+        agent_type: { $ref: '#/components/schemas/AgentType' }
+        model: { type: string, description: The model name the run asks the LLM gateway for. }
+        started_at: { type: string, format: date-time }
+    OutputDocument:
+      type: object
+      description: What every run produces, whatever its agent type.
+      required: [version, run_id, ticket_id, agent_type, status, error, task, summary, result, artifacts, usage, started_at, finished_at]
+      properties:
+        version: { const: 1 }
+        run_id: { $ref: '#/components/schemas/RunId' }
+        ticket_id:
+          oneOf:
+            - { $ref: '#/components/schemas/TicketId' }
+            - { type: 'null' }
+          description: Null only for runs started by hand without a ticket; those never call this API.
+        agent_type: { $ref: '#/components/schemas/AgentType' }
+        status:
+          type: string
+          enum: [succeeded, incomplete, failed]
+          description: |
+            `succeeded`: the work is done and was checked.
+            `incomplete`: the agent finished, but the check found work that was not delivered
+            (code: commits without a pull request; review: a pull request without a review).
+            `failed`: the run did not finish (timeout, model error, invalid output, failed preparation).
+        error:
+          type: [string, 'null']
+          description: Why the status is not `succeeded`.
+        task:
+          type: string
+          description: The task in plain words. Later agents inherit it from the first one.
+        summary:
+          type: string
+          description: The agent's final message.
+        result:
+          description: |
+            Defined by the agent type. Null when the run failed before a result existed.
+            A failed run can still carry a result, for example pull requests it already opened.
+          oneOf:
+            - { $ref: '#/components/schemas/PlanResult' }
+            - { $ref: '#/components/schemas/CodeResult' }
+            - { $ref: '#/components/schemas/ReviewResult' }
+            - { type: object, description: The result of an agent type you added. }
+            - { type: 'null' }
+        artifacts:
+          type: array
+          description: Named files an agent type hands over with its result. The built-in types send none.
+          items: { $ref: '#/components/schemas/Artifact' }
+        usage:
+          oneOf:
+            - { $ref: '#/components/schemas/Usage' }
+            - { type: 'null' }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+    Artifact:
+      type: object
+      required: [name, media_type, content]
+      properties:
+        name: { type: string }
+        media_type: { type: string, examples: [text/markdown] }
+        content: { type: string }
+    Usage:
+      type: object
+      required: [model, steps, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost, errors]
+      properties:
+        model: { type: string }
+        steps: { type: integer, description: Model calls made. }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        reasoning_tokens: { type: integer }
+        cache_read_tokens: { type: integer }
+        cache_write_tokens: { type: integer }
+        cost: { type: number, description: 'US dollars, as the harness computes it from the gateway''s prices.' }
+        errors: { type: integer }
+    PlanResult:
+      type: object
+      required: [title, repos, plan_md]
+      properties:
+        title: { type: string }
+        repos:
+          type: array
+          description: The repositories the code agent gets access to, and nothing else.
+          items:
+            type: object
+            required: [repo, access, base, changes]
+            properties:
+              repo: { type: string, description: owner/name, examples: [acme/orders-service] }
+              access: { type: string, enum: [write, read], description: 'write: change it and open a pull request. read: reference only.' }
+              base: { type: [string, 'null'], description: Branch to start from. Null means the default branch. }
+              changes: { type: string }
+        plan_md: { type: string, description: The design, in Markdown. }
+    CodeResult:
+      type: object
+      required: [branch, pull_requests, unpublished]
+      properties:
+        branch: { type: string, examples: [agent/code-20261205-101500-a3f2] }
+        pull_requests:
+          type: array
+          items:
+            type: object
+            required: [repo, number, url, title, draft, state]
+            properties:
+              repo: { type: string }
+              number: { type: integer }
+              url: { type: string, format: uri }
+              title: { type: string }
+              draft: { type: boolean }
+              state: { type: string, enum: [open, closed, merged] }
+        unpublished:
+          type: array
+          description: Repositories with work that did not reach a pull request. Not empty means status `incomplete`.
+          items:
+            type: object
+            required: [repo, problem]
+            properties:
+              repo: { type: string }
+              problem: { type: string }
+    ReviewResult:
+      type: object
+      required: [reviews, missing]
+      properties:
+        reviews:
+          type: array
+          items:
+            type: object
+            required: [repo, number, url, verdict, summary, review_url]
+            properties:
+              repo: { type: string }
+              number: { type: integer }
+              url: { type: string, format: uri }
+              verdict:
+                type: string
+                enum: [approve, request_changes, comment]
+                description: The agent's opinion. On GitHub it only comments; it never approves or blocks a pull request.
+              summary: { type: string }
+              review_url: { type: string, format: uri }
+        missing:
+          type: array
+          description: Pull requests without a review. Not empty means status `incomplete`.
+          items:
+            type: object
+            required: [repo, url, problem]
+            properties:
+              repo: { type: string }
+              url: { type: string, format: uri }
+              problem: { type: string }

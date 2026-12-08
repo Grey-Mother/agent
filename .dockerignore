@@ -1,0 +1,12 @@
+# The image is built from package files, tsconfig, scripts/, src/ and agents/ only.
+.git
+.github
+node_modules
+dist
+chart
+docs
+api
+examples
+test
+**/*.pem
+.DS_Store

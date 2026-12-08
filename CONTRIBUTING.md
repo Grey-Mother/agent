@@ -1,0 +1,57 @@
+# Contributing
+
+Thanks for helping. Issues and pull requests are welcome.
+
+## Set up
+
+You need Node.js 24 or newer and git. Docker and Helm are needed only when you change the
+image or the chart.
+
+```bash
+npm ci
+npm run typecheck
+npm test
+```
+
+The tests run both containers of a run on your machine. A fake OpenCode binary
+(`test/fixtures/fake-opencode.mjs`) plays the model, and small HTTP servers play GitHub, the
+LLM gateway and the State API. No cluster, no keys and no network are needed.
+
+## How the code is organized
+
+- `src/engine/` is the shared engine. It has **no npm dependencies**, on purpose: the prepare
+  container holds a GitHub App private key, and every dependency is code that runs next to it.
+  Please keep it that way. Node's standard library has `fetch`, `crypto` and a test runner.
+- `agents/<type>/` is one agent type. See [docs/agent-types.md](docs/agent-types.md).
+- `chart/agent/` is the Helm chart. `templates/_job.tpl` is the Job template.
+- Source files are TypeScript that Node runs directly, so use only erasable syntax (no enums,
+  no parameter properties) and write imports with the `.ts` extension. `npm run typecheck`
+  catches both.
+
+## Pull requests
+
+- Add or update tests for the behaviour you change.
+- Changes to what a token can do, to input validation or to the pod's security settings need a
+  test that shows the unsafe case is refused, and an update to [docs/security.md](docs/security.md)
+  if the model changes.
+- Changes to the output document, the State API or the Job template placeholders are changes
+  to a contract other systems rely on. Say so in the pull request, and update
+  `api/state-api.openapi.yaml` and the docs with the code.
+- Before you push: `npm run typecheck && npm test`, and `helm lint chart/agent` if you touched the chart.
+
+## Changing a default prompt
+
+The prompts in `agents/<type>/system-prompt.md` are the defaults everyone gets. Keep them free
+of one company's conventions, languages and tools; those belong in a deployment's own Helm
+values. When you change a prompt, describe in the pull request what you ran and how the
+agent's behaviour changed.
+
+## Releases
+
+A tag `vX.Y.Z` publishes the image `ghcr.io/grey-mother/agent:X.Y.Z` and the chart with the
+same version, so a chart release always names the image built from the same commit.
+
+## License
+
+By contributing you agree that your contributions are licensed under the
+[Apache License 2.0](LICENSE).

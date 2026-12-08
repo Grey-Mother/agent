@@ -1,0 +1,26 @@
+{{- /* One ConfigMap per agent type that has overrides. ConfigMaps are flat, so a skill travels
+       as the key skill.<id>.md; the engine turns it back into skills/<id>/SKILL.md. */ -}}
+{{- range $type, $agent := .Values.agents }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]*$" $type) }}
+{{- fail (printf "agents.%s: an agent type is lowercase letters, digits and dashes" $type) }}
+{{- end }}
+{{- if or $agent.systemPrompt $agent.skills }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-{{ $type }}
+  labels:
+    {{- include "agent.labels" $ | nindent 4 }}
+data:
+  {{- with $agent.systemPrompt }}
+  system-prompt.md: {{ . | quote }}
+  {{- end }}
+  {{- range $id, $skill := $agent.skills }}
+  {{- if not (regexMatch "^[a-z0-9][a-z0-9._-]*$" $id) }}
+  {{- fail (printf "agents.%s.skills.%s: a skill id is lowercase letters, digits, dots and dashes" $type $id) }}
+  {{- end }}
+  skill.{{ $id }}.md: {{ $skill | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}

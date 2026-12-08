@@ -1,0 +1,49 @@
+{{- if .Values.networkPolicy.enabled }}
+# Agent pods: no inbound traffic at all. Outbound only to DNS, the LLM gateway, the State API
+# (when there is one) and public HTTPS. Needs a CNI that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-run
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "agent.podSelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.networkPolicy.llm.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.llm.podSelector | nindent 12 }}
+      ports:
+        - { port: {{ .Values.networkPolicy.llm.port }}, protocol: TCP }
+    {{- /* Empty selectors would mean every pod in the cluster, so the rule needs at least one. */}}
+    {{- if and .Values.stateApi.url (or .Values.networkPolicy.stateApi.namespaceSelector .Values.networkPolicy.stateApi.podSelector) }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.networkPolicy.stateApi.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.stateApi.podSelector | nindent 12 }}
+      ports:
+        - { port: {{ .Values.networkPolicy.stateApi.port }}, protocol: TCP }
+    {{- end }}
+    {{- if .Values.networkPolicy.publicHttps.enabled }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml .Values.networkPolicy.publicHttps.except | nindent 14 }}
+      ports:
+        - { port: 443, protocol: TCP }
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

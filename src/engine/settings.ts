@@ -1,0 +1,139 @@
+// Everything a run reads from its environment. Every path can be overridden, which is how the
+// tests run the two containers on a laptop without Kubernetes.
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fail } from './log.ts';
+
+export interface Settings {
+  agentType: string;
+  runId: string;
+  /** The ticket this run belongs to. Empty when the run is started by hand without one. */
+  ticketId: string;
+  /** The branch a run pushes to: agent/<run-id>. */
+  branch: string;
+  /** Folders that hold agent types (<dir>/<type>/agent.js). Later folders win. */
+  agentsDirs: string[];
+
+  /** Shared volume: the cloned repositories and the three folders below. */
+  workspace: string;
+  /** Organization docs and the repository catalog, for the agent to read. */
+  contextDir: string;
+  /** The previous agent's output, as files. */
+  agentInputDir: string;
+  /** Files the agent must produce. */
+  agentOutputDir: string;
+  /** Written by prepare, read-only in the agent container. */
+  metaDir: string;
+  /** The agent container's own files: events, logs, output.json. */
+  outDir: string;
+  /** ConfigMap agent-<type>: overrides for the system prompt and extra skills. Optional. */
+  configDir: string;
+  /** ConfigMap org-context: organization docs. Optional. */
+  contextSrcDir: string;
+  /** Per-run ConfigMap: task and, without a State API, input.json. Optional. */
+  runInputDir: string;
+  /** Secret github-app: app-id, private-key.pem, org. Mounted in prepare only. */
+  githubAppDir: string;
+  /** The short-lived token the agent container uses. On a memory-backed volume. */
+  githubTokenFile: string;
+  githubHost: string;
+  githubApiUrl: string;
+  /** Clone URL = <gitBaseUrl>/<owner>/<name>.git */
+  gitBaseUrl: string;
+  terminationLog: string;
+  home: string;
+
+  stateApiUrl: string;
+  stateApiToken: string;
+
+  llmBaseUrl: string;
+  llmApiKey: string;
+  llmModel: string;
+  /** Extra OpenCode options for the model entry, for example {"compatibility":{"cacheFormat":"anthropic"}}. */
+  llmModelOptions: Record<string, unknown>;
+  /** Seconds OpenCode may run before it is stopped. */
+  timeoutSeconds: number;
+
+  opencodeBin: string;
+  /** System-level OpenCode config. It wins over any opencode.json inside a cloned repository. */
+  opencodeSystemDir: string;
+  gitAuthorName: string;
+  gitAuthorEmail: string;
+}
+
+const HOST = /^[A-Za-z0-9.-]+(:[0-9]+)?$/;
+export const AGENT_TYPE = /^[a-z][a-z0-9-]*$/;
+export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const TICKET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+
+const builtInAgents = resolve(dirname(fileURLToPath(import.meta.url)), '../../agents');
+
+export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
+  const get = (name: string, fallback = ''): string => {
+    const value = env[name];
+    return value === undefined || value === '' ? fallback : value;
+  };
+  const required = (name: string): string => get(name) || fail(`${name} is required`);
+
+  const agentType = required('AGENT_TYPE');
+  if (!AGENT_TYPE.test(agentType)) fail(`invalid AGENT_TYPE '${agentType}'`);
+  const runId = required('RUN_ID');
+  if (!RUN_ID.test(runId)) fail(`invalid RUN_ID '${runId}'`);
+  const ticketId = get('TICKET_ID');
+  if (ticketId && !TICKET_ID.test(ticketId)) fail(`invalid TICKET_ID '${ticketId}'`);
+  const githubHost = get('GITHUB_HOST', 'github.com');
+  if (!HOST.test(githubHost)) fail(`invalid GITHUB_HOST '${githubHost}'`);
+
+  let llmModelOptions: Record<string, unknown> = {};
+  const rawOptions = get('LLM_MODEL_OPTIONS');
+  if (rawOptions) {
+    try {
+      const parsed: unknown = JSON.parse(rawOptions);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object');
+      llmModelOptions = parsed as Record<string, unknown>;
+    } catch (err) {
+      fail(`LLM_MODEL_OPTIONS must be a JSON object: ${(err as Error).message}`);
+    }
+  }
+
+  const timeoutSeconds = Number(get('AGENT_TIMEOUT', '2700'));
+  if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) fail('AGENT_TIMEOUT must be a positive number of seconds');
+
+  const workspace = get('WORKSPACE', '/workspace');
+  const extraAgents = get('AGENT_TYPES_DIR');
+  return {
+    agentType,
+    runId,
+    ticketId,
+    branch: get('BRANCH', `agent/${runId}`),
+    agentsDirs: extraAgents ? [builtInAgents, ...extraAgents.split(':').filter(Boolean)] : [builtInAgents],
+    workspace,
+    contextDir: join(workspace, '_context'),
+    agentInputDir: join(workspace, '_input'),
+    agentOutputDir: join(workspace, '_output'),
+    metaDir: get('META_DIR', '/meta'),
+    outDir: get('OUT_DIR', '/out'),
+    configDir: get('CONFIG_DIR', '/config'),
+    contextSrcDir: get('CONTEXT_SRC_DIR', '/context'),
+    runInputDir: get('INPUT_DIR', '/input'),
+    githubAppDir: get('GITHUB_APP_DIR', '/secrets/github-app'),
+    githubTokenFile: get('GITHUB_TOKEN_FILE', '/secrets/github/token'),
+    githubHost,
+    githubApiUrl: get('GITHUB_API_URL', githubHost === 'github.com' ? 'https://api.github.com' : `https://${githubHost}/api/v3`),
+    gitBaseUrl: get('GIT_BASE_URL', `https://${githubHost}`),
+    terminationLog: get('TERMINATION_LOG', '/dev/termination-log'),
+    home: get('HOME', homedir()),
+    stateApiUrl: get('STATE_API_URL').replace(/\/+$/, ''),
+    stateApiToken: get('STATE_API_TOKEN'),
+    llmBaseUrl: get('LLM_BASE_URL').replace(/\/+$/, ''),
+    llmApiKey: get('LLM_API_KEY'),
+    llmModel: get('LLM_MODEL'),
+    llmModelOptions,
+    timeoutSeconds,
+    opencodeBin: get('OPENCODE_BIN', 'opencode'),
+    opencodeSystemDir: get('OC_SYSTEM_DIR', '/etc/opencode'),
+    gitAuthorName: get('GIT_AUTHOR_NAME', 'grey-mother-agent'),
+    gitAuthorEmail: get('GIT_AUTHOR_EMAIL', 'grey-mother-agent@users.noreply.github.com'),
+  };
+}
