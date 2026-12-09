@@ -1,7 +1,7 @@
-# A tag vX.Y.Z publishes the image and the chart with that version, so a chart release always
-# names the image built from the same commit.
+# A tag vX.Y.Z publishes the image ghcr.io/grey-mother/agent/tags:vX.Y.Z and the chart with
+# version X.Y.Z, so a chart release always names the image built from the same commit.
 # A pre-release tag such as v0.1.0-rc.1 publishes the same way, for testing before a release.
-# It does not move the image tag "latest".
+# The image name follows the other Grey-Mother services: <repository>/tags:<git tag>.
 name: Release
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Version and image tags from the git tag
+      - name: Chart version and image name from the git tag
         id: version
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -26,13 +26,7 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          {
-            echo "tags<<EOF"
-            echo "ghcr.io/grey-mother/agent:$version"
-            # Only a full release becomes what "latest" points at.
-            if [[ "$version" != *-* ]]; then echo "ghcr.io/grey-mother/agent:latest"; fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/grey-mother/agent/tags:$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
         with:
@@ -54,15 +48,16 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.version.outputs.tags }}
+          tags: ${{ steps.version.outputs.image }}
           labels: |
             org.opencontainers.image.source=https://github.com/Grey-Mother/agent
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
 
       - uses: azure/setup-helm@v5
+      # The chart's appVersion is the image tag, which is the chart's default image.
       - name: Publish the chart
         run: |
-          helm package chart/agent --version "${{ steps.version.outputs.version }}" --app-version "${{ steps.version.outputs.version }}"
+          helm package chart/agent --version "${{ steps.version.outputs.version }}" --app-version "$GITHUB_REF_NAME"
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm push "agent-${{ steps.version.outputs.version }}.tgz" oci://ghcr.io/grey-mother/charts

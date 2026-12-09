@@ -95,7 +95,7 @@ pull request. Tests run both containers locally against a fake OpenCode and mock
 **In your own image.** Keep private agent types out of this repository:
 
 ```dockerfile
-FROM ghcr.io/grey-mother/agent:0.1.0
+FROM ghcr.io/grey-mother/agent/tags:v0.1.0
 COPY agents/ /opt/agent/extra-agents/
 ENV AGENT_TYPES_DIR=/opt/agent/extra-agents
 ```

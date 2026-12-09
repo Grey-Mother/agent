@@ -152,7 +152,7 @@ nothing to install. Finished runs are kept for 24 hours:
 | Add a skill (a recipe the agent opens when a task calls for it) | Set `agents.<type>.skills.<id>` | No |
 | Give agents your architecture notes and conventions | Set `context.<name>.md` | No |
 | Use another model | `--model`, or `llm.defaultModel` | No |
-| Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent` and set `image.repository` | Yes |
+| Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent/tags:<version>` and set `image.repository` and `image.tag` | Yes |
 | Add an agent type | Add `agents/<type>/` ([docs/agent-types.md](docs/agent-types.md)) | Yes |
 
 The image ships default prompts for the three agent types. Keep your own prompts, skills and
@@ -197,7 +197,7 @@ What this does not protect against, and what you must set up yourself, is in
 npm ci
 npm run typecheck
 npm test          # runs the two containers locally against a fake OpenCode and mock servers
-docker build -t ghcr.io/grey-mother/agent:dev .
+docker build -t agent:dev .
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -242,11 +242,9 @@ repository to push a tag.
 
 3. Wait for the **Release** run in the repository's Actions tab. It runs the tests, then
    publishes:
-   - the image `ghcr.io/grey-mother/agent:0.2.0-rc.1`
+   - the image `ghcr.io/grey-mother/agent/tags:v0.2.0-rc.1`
    - the chart `oci://ghcr.io/grey-mother/charts/agent`, version `0.2.0-rc.1`, whose Job
      template names that image
-
-   A release candidate does not move the image tag `latest`.
 
 4. Install it on your test cluster. Give the version explicitly; Helm skips pre-release
    versions otherwise.

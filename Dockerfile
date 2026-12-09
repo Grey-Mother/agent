@@ -1,10 +1,10 @@
 # The agent image, the same for every agent type and for both containers of a run:
 # the engine + OpenCode + git + gh + a Node.js toolchain.
 #
-#   docker build -t ghcr.io/grey-mother/agent:dev .
+#   docker build -t agent:dev .
 #
 # Agents that work on other stacks need their tools too. Build your own image on top of this
-# one (FROM ghcr.io/grey-mother/agent:<version>, install Go, Python, a JDK ...) and point the
+# one (FROM ghcr.io/grey-mother/agent/tags:<version>, install Go, Python, a JDK ...) and point the
 # chart's image.repository at it.
 
 FROM node:26-bookworm-slim AS build

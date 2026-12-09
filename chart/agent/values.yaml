@@ -6,8 +6,9 @@
 #   litellm-agent-key   key:  LLM_API_KEY
 
 image:
-  repository: ghcr.io/grey-mother/agent
-  # Default: the chart's appVersion, so the Job template always names the image of the same release.
+  repository: ghcr.io/grey-mother/agent/tags
+  # Default: the chart's appVersion (the release's git tag, such as v0.1.0), so the Job template
+  # always names the image of the same release.
   tag: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
