@@ -35,6 +35,8 @@ info:
       status, and any report on a run that has already ended, with 200 and change nothing.
     - A 4xx answer is not retried. On call 1 or 2 it stops the run before any model is called. On
       call 3 the run exits with an error; the output document is still in the pod log.
+    - The calls carry no credential. The pod and forge share a namespace, and these routes are
+      not exposed outside the cluster.
 
     Forge decides what a run starts from. In a plan, code, review chain: a plan run gets a
     task built from the ticket, a code run gets the plan run's document, a review run gets the
@@ -42,9 +44,6 @@ info:
 servers:
   - url: http://forge.grey-mother.svc:3000
     description: Set the real address with the chart value forge.url
-security:
-  - {}
-  - bearer: []
 paths:
   /v1/tickets/{ticketId}/runs/{runId}/input:
     get:
@@ -94,11 +93,6 @@ paths:
             Recorded, or already known: a repeated status and a report on a run that has ended
             change nothing. The body is ignored.
 components:
-  securitySchemes:
-    bearer:
-      type: http
-      scheme: bearer
-      description: Optional. Sent when the chart value forge.tokenSecret names a Secret.
   parameters:
     ticketId:
       name: ticketId

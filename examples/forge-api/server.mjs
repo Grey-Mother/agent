@@ -5,7 +5,7 @@
 // It is an example, not something to run a factory on: that is what forge itself is for.
 //
 //   node examples/forge-api/server.mjs            # listens on :8080
-//   PORT=9000 FORGE_API_TOKEN=secret node examples/forge-api/server.mjs
+//   PORT=9000 node examples/forge-api/server.mjs
 //
 // A run reports on a run the server already knows. How runs come to exist is the server's own
 // business and not part of the contract; this example has one extra call for it:
@@ -16,7 +16,6 @@
 import { createServer } from 'node:http';
 
 const PORT = Number(process.env.PORT ?? 8080);
-const TOKEN = process.env.FORGE_API_TOKEN ?? '';
 /** Which agent type's output a new run continues from. */
 const PREVIOUS = { code: 'plan', review: 'code' };
 const ENDED = ['succeeded', 'incomplete', 'failed'];
@@ -36,7 +35,6 @@ createServer((req, res) => {
   req.on('end', () => {
     const url = new URL(req.url, 'http://localhost');
     console.log(`${req.method} ${url.pathname}`);
-    if (TOKEN && req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'bad token' });
     let body;
     if (raw) {
       try {

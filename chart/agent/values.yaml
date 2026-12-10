@@ -44,10 +44,6 @@ llm:
 # output document is printed in the pod log.
 forge:
   url: ""
-  # Secret with the bearer token forge expects from agent runs. Runs send no token without it.
-  tokenSecret:
-    name: ""
-    key: token
 
 run:
   # Seconds OpenCode may work before it is stopped.

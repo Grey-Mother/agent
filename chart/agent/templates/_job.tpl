@@ -98,10 +98,6 @@ spec:
             - { name: GITHUB_API_URL, value: {{ . | quote }} }
             {{- end }}
             - { name: FORGE_API_URL, value: {{ .Values.forge.url | quote }} }
-            {{- if .Values.forge.tokenSecret.name }}
-            - name: FORGE_API_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ .Values.forge.tokenSecret.name }}, key: {{ .Values.forge.tokenSecret.key }} } }
-            {{- end }}
           volumeMounts:
             - { name: workspace, mountPath: /workspace }
             - { name: meta, mountPath: /meta }
@@ -139,10 +135,6 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ .Values.llm.keySecret.name }}, key: {{ .Values.llm.keySecret.key }} } }
             - { name: AGENT_TIMEOUT, value: {{ .Values.run.timeoutSeconds | quote }} }
             - { name: FORGE_API_URL, value: {{ .Values.forge.url | quote }} }
-            {{- if .Values.forge.tokenSecret.name }}
-            - name: FORGE_API_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ .Values.forge.tokenSecret.name }}, key: {{ .Values.forge.tokenSecret.key }} } }
-            {{- end }}
             {{- with .Values.run.agent.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -45,7 +45,6 @@ export interface Settings {
   home: string;
 
   forgeApiUrl: string;
-  forgeApiToken: string;
 
   llmBaseUrl: string;
   llmApiKey: string;
@@ -125,7 +124,6 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     terminationLog: get('TERMINATION_LOG', '/dev/termination-log'),
     home: get('HOME', homedir()),
     forgeApiUrl: get('FORGE_API_URL').replace(/\/+$/, ''),
-    forgeApiToken: get('FORGE_API_TOKEN'),
     llmBaseUrl: get('LLM_BASE_URL').replace(/\/+$/, ''),
     llmApiKey: get('LLM_API_KEY'),
     llmModel: get('LLM_MODEL'),

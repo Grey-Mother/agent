@@ -35,7 +35,6 @@ async function request(settings: Settings, method: 'GET' | 'PATCH', path: string
         headers: {
           Accept: 'application/json',
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          ...(settings.forgeApiToken ? { Authorization: `Bearer ${settings.forgeApiToken}` } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(30_000),

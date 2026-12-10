@@ -184,7 +184,7 @@ export interface OpenCodeRun {
   usage: Usage;
 }
 
-/** The environment OpenCode and the commands it runs get. The token for forge is left out. */
+/** The environment OpenCode and the commands it runs get. */
 export function childEnv(settings: Settings, githubToken: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -196,7 +196,6 @@ export function childEnv(settings: Settings, githubToken: string): NodeJS.Proces
     GH_NO_UPDATE_NOTIFIER: '1',
     OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: '1',
   };
-  delete env.FORGE_API_TOKEN;
   if (githubToken) {
     env.GH_TOKEN = githubToken;
     env.GH_HOST = settings.githubHost;

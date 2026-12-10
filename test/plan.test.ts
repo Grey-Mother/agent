@@ -36,7 +36,7 @@ after(async () => {
 });
 
 function planSandbox(extra: Record<string, string> = {}): Sandbox {
-  const box = sandbox('plan', { GITHUB_API_URL: github.url, LLM_BASE_URL: `${llm.url}/v1`, FORGE_API_URL: forge.url, FORGE_API_TOKEN: 'forge-secret', TICKET_ID: 'FAC-12', ...extra });
+  const box = sandbox('plan', { GITHUB_API_URL: github.url, LLM_BASE_URL: `${llm.url}/v1`, FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12', ...extra });
   writeFileSync(join(box.dir, 'input', 'task'), 'Add an order status endpoint.');
   writeFileSync(join(box.dir, 'context', 'architecture.md'), '# Architecture\n');
   return box;
@@ -64,7 +64,7 @@ test('plan: with forge and no task in the request, the task comes from forge', a
   forge.requests.length = 0;
   await prepare(box.settings());
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path}`), [`GET ${RUN_PATH}/input`]);
-  assert.equal(forge.requests[0]?.headers.authorization, 'Bearer forge-secret');
+  assert.equal(forge.requests[0]?.headers.authorization, undefined);
   assert.equal(readFileSync(join(box.dir, 'meta', 'task'), 'utf8'), 'Add an order status endpoint, from the ticket.');
 });
 
@@ -88,7 +88,6 @@ test('plan: the run reports running and then its output document, and the result
   process.env.FAKE_OPENCODE_SCENARIO = 'plan';
   process.env.FAKE_PLAN_JSON = JSON.stringify({ title: 'Order status', repos: [{ repo: 'acme/orders', access: 'write', changes: 'Add the endpoint.' }] });
   process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
-  process.env.FORGE_API_TOKEN = 'must-not-reach-opencode';
 
   const document = await run(box.settings());
 
@@ -104,7 +103,6 @@ test('plan: the run reports running and then its output document, and the result
 
   const [running, ended] = forge.requests;
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path}`), [`PATCH ${RUN_PATH}`, `PATCH ${RUN_PATH}`]);
-  assert.equal(running?.headers.authorization, 'Bearer forge-secret');
   assert.deepEqual(running?.body, { status: 'running' });
   assert.deepEqual(ended?.body, JSON.parse(JSON.stringify(document)));
   assert.equal(readFileSync(join(box.dir, 'termination-log'), 'utf8'), 'plan ready: 1 repo(s) to change: acme/Orders');
@@ -114,7 +112,6 @@ test('plan: the run reports running and then its output document, and the result
   assert.deepEqual(call.argv.slice(0, 10), ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', 'gateway/test-model', '--title', 'plan-20261208-101500-a3f2']);
   assert.match(call.prompt, /^Add an order status endpoint\.\n\n---\nRun context/);
   assert.match(call.prompt, /git clone --depth 1 https:\/\/github\.com\/acme\/<name>\.git/);
-  assert.equal(call.env.FORGE_API_TOKEN, undefined);
   assert.equal(call.env.LLM_API_KEY, 'sk-virtual');
   assert.match(call.env.GH_TOKEN, /^ghs_test_/);
 

@@ -58,9 +58,12 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   (`networkPolicy.extraEgress`).
 - **Installing dependencies runs their code.** `npm ci` in a repository executes that
   repository's install scripts inside the agent container, with the agent's token within reach.
-- **The agent container can read the LLM gateway key and the token for forge.** The first is
-  why the gateway key should be a budget-limited virtual key. For the second, give the token no
-  more rights than a run's three calls need. A run that reads it could report on other runs.
+- **The agent container can read the LLM gateway key.** That is why the gateway key should be
+  a budget-limited virtual key.
+- **The agent container can call forge.** It has to, to report on its run, and forge asks for
+  no credential on those calls. A steered agent could report on another run, or call anything
+  else forge serves on that port. Do not expose forge outside the cluster, and keep other pods
+  away from it with a network policy of its own.
 - **A review is an opinion.** The review agent only comments, and its verdict is advice. Keep a
   human approval on pull requests that agents write.
 

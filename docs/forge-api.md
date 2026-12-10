@@ -60,9 +60,6 @@ Call 1 returns what the run starts from, and **forge decides what that is**:
 # Helm values
 forge:
   url: http://forge.grey-mother.svc:3000
-  tokenSecret:            # sent as "Authorization: Bearer <token>"; forge requires it
-    name: forge-api-token
-    key: token
 networkPolicy:
   forge:                  # where forge runs, so agent pods may reach it
     namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: grey-mother } }
@@ -75,9 +72,10 @@ part of every path. Whoever creates the Job passes them in (`__TICKET_ID__` and 
 the Job template; `--ticket` and `--run-id` in the launcher). They are forge's own IDs, and
 both are UUIDs.
 
-The token is present in both containers. The agent container removes it from the environment
-of OpenCode and of the commands the model runs, but that is not a hard boundary: treat the token
-as something a run could read, and give it no more rights than these three calls need.
+The calls carry no credential: forge does not ask for one on these routes. Forge runs in the
+same namespace as the agent pods and is not exposed outside the cluster, so what limits who can
+make these calls is the network, not a token. See [security.md](security.md) for what that
+leaves open.
 
 ## Without forge
 
