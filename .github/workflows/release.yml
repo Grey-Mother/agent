@@ -1,11 +1,19 @@
-# A tag vX.Y.Z publishes the image ghcr.io/grey-mother/agent/tags:vX.Y.Z and the chart with
-# version X.Y.Z, so a chart release always names the image built from the same commit.
-# A pre-release tag such as v0.1.0-rc.1 publishes the same way, for testing before a release.
+# Publishes the image ghcr.io/grey-mother/agent/tags:vX.Y.Z and the chart with version X.Y.Z,
+# so a chart release always names the image built from the same commit. It runs in two cases:
+#   - a release: the release:tag workflow (release-tag.yml) calls it with the version it worked out
+#   - a release candidate: someone pushes a pre-release tag such as v0.2.0-rc.1, for testing
+# A plain tag vX.Y.Z pushed by hand publishes nothing: releases go through release:tag.
 # The image name follows the other Grey-Mother services: <repository>/tags:<git tag>.
 name: Release
 on:
   push:
-    tags: ['v*.*.*']
+    tags: ['v*.*.*-*']
+  workflow_call:
+    inputs:
+      tag:
+        description: The version to publish, as a tag name (vX.Y.Z). The commit is the caller's.
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -14,19 +22,22 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      # The version asked for by release:tag, or the pushed tag.
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
       - name: Chart version and image name from the git tag
         id: version
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           # Helm accepts only semantic versions, so refuse anything else before publishing.
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
-            echo "::error::Tag '$GITHUB_REF_NAME' is not vX.Y.Z or vX.Y.Z-<pre-release>"
+          if ! [[ "$TAG" == v* && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::Tag '$TAG' is not vX.Y.Z or vX.Y.Z-<pre-release>"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/grey-mother/agent/tags:$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/grey-mother/agent/tags:$TAG" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
         with:
@@ -42,7 +53,7 @@ jobs:
       - name: Check the chart
         run: |
           helm lint chart/agent
-          helm package chart/agent --version "${{ steps.version.outputs.version }}" --app-version "$GITHUB_REF_NAME" --destination "$RUNNER_TEMP/chart-check"
+          helm package chart/agent --version "${{ steps.version.outputs.version }}" --app-version "$TAG" --destination "$RUNNER_TEMP/chart-check"
 
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
@@ -50,7 +61,7 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -65,6 +76,6 @@ jobs:
       # The chart's appVersion is the image tag, which is the chart's default image.
       - name: Publish the chart
         run: |
-          helm package chart/agent --version "${{ steps.version.outputs.version }}" --app-version "$GITHUB_REF_NAME"
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm package chart/agent --version "${{ steps.version.outputs.version }}" --app-version "$TAG"
+          echo "${{ github.token }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm push "agent-${{ steps.version.outputs.version }}.tgz" oci://ghcr.io/grey-mother/charts

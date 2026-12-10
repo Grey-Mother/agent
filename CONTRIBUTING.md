@@ -48,11 +48,17 @@ agent's behaviour changed.
 
 ## Releases
 
-A tag `vX.Y.Z` publishes the image `ghcr.io/grey-mother/agent/tags:vX.Y.Z` and the chart with
+A release publishes the image `ghcr.io/grey-mother/agent/tags:vX.Y.Z` and the chart with
 version `X.Y.Z`, so a chart release always names the image built from the same commit.
 
+An admin makes a release by starting the `release:tag` workflow. It takes the version from the
+commit messages since the previous release: a message that starts with `feat:` gives the next
+minor version, anything else the next patch version. So start the message of a commit that adds
+a feature with `feat:`, and with a squash merge give the pull request that title. The details
+are in the README, under [Publishing a release](README.md#publishing-a-release).
+
 To test a branch on a real cluster before a release, publish a release candidate: a tag such
-as `v0.2.0-rc.1`. The steps are in the README, under
+as `v0.2.0-rc.1`. Anyone with write access can push one. The steps are in the README, under
 [Publishing a release candidate](README.md#publishing-a-release-candidate).
 
 ## License

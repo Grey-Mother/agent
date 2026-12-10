@@ -254,8 +254,41 @@ repository to push a tag.
      --namespace grey-mother -f values.yaml
    ```
 
-A tag that is not `vX.Y.Z` or `vX.Y.Z-<pre-release>` is refused before anything is published.
-The real release is the same steps with a plain tag, `v0.2.0`, on `main`.
+A tag that is not `vX.Y.Z-<pre-release>` publishes nothing: a plain tag `vX.Y.Z` pushed by hand
+is ignored, because releases are made by the workflow below.
+
+### Publishing a release
+
+A release is made by the [release:tag workflow](.github/workflows/release-tag.yml). An admin of
+this repository starts it; everything after that is automatic.
+
+1. Start it, from `main`: in the repository's Actions tab choose **release:tag**, then
+   **Run workflow**. Or from a terminal:
+
+   ```bash
+   gh workflow run release-tag.yml --ref main
+   ```
+
+2. The workflow then:
+   - works out the next version from the commit messages on `main` since the previous release
+     (see below)
+   - runs the tests
+   - publishes the image `ghcr.io/grey-mother/agent/tags:vX.Y.Z` and the chart
+     `oci://ghcr.io/grey-mother/charts/agent`, version `X.Y.Z`, whose Job template names that
+     image
+   - creates the tag `vX.Y.Z` and the GitHub release, with notes generated from the merged
+     pull requests
+
+**The version comes from the commit messages.** If any commit since the previous release
+starts with `feat:` or `feat(scope):`, the release is the next minor version (`0.1.3` becomes
+`0.2.0`). Otherwise, whatever the messages say, it is the next patch version (`0.1.3` becomes
+`0.1.4`). Major versions are not raised automatically. To see what the next release would be
+without making it, run `scripts/next-version.sh` on an up-to-date `main`.
+
+The workflow refuses to run for anyone who is not an admin, from any branch other than `main`,
+and when there is no commit since the previous release. The tag is created last, so a tag
+`vX.Y.Z` always means a published release. If a job fails, fix the cause and choose
+**Re-run failed jobs** on the same run: it keeps the version it worked out.
 
 ## License
 
