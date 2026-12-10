@@ -1,0 +1,153 @@
+// Test helpers: a sandbox folder that stands in for the pod's volumes, and small HTTP servers
+// that stand in for GitHub, the LLM gateway and forge.
+import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadSettings } from '../src/engine/settings.ts';
+import type { Settings } from '../src/engine/settings.ts';
+
+export interface Recorded {
+  method: string;
+  path: string;
+  headers: IncomingMessage['headers'];
+  body: any;
+}
+
+export interface MockServer {
+  url: string;
+  requests: Recorded[];
+  close(): Promise<void>;
+}
+
+export type Route = (request: Recorded) => { status?: number; body?: unknown } | undefined;
+
+/** An HTTP server that records every request and answers with the first route that returns something. */
+export async function mockServer(...routes: Route[]): Promise<MockServer> {
+  const requests: Recorded[] = [];
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => (raw += chunk));
+    req.on('end', () => {
+      const recorded: Recorded = { method: req.method ?? '', path: req.url ?? '', headers: req.headers, body: raw ? JSON.parse(raw) : undefined };
+      requests.push(recorded);
+      let answer: ReturnType<Route>;
+      for (const route of routes) {
+        answer = route(recorded);
+        if (answer) break;
+      }
+      res.writeHead(answer?.status ?? (answer ? 200 : 404), { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(answer?.body ?? (answer ? {} : { message: 'Not Found' })));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** The login GitHub shows for what the test App posts. */
+export const APP_LOGIN = 'acme-agents[bot]';
+
+/** GitHub App endpoints: the App "acme-agents" is installed on the organization "acme". Every minted token is recorded. */
+export const githubAppRoutes: Route = (request) => {
+  if (request.method === 'GET' && request.path === '/app') return { body: { slug: 'acme-agents', owner: { login: 'acme' } } };
+  if (request.method === 'GET' && request.path === '/orgs/acme/installation') return { body: { id: 7 } };
+  if (request.method === 'POST' && request.path === '/app/installations/7/access_tokens') {
+    return {
+      status: 201,
+      body: {
+        token: `ghs_test_${JSON.stringify(request.body.permissions).length}_${(request.body.repositories ?? ['all']).join('_')}`,
+        expires_at: '2030-01-01T00:00:00Z',
+        permissions: request.body.permissions,
+        repositories: (request.body.repositories ?? []).map((name: string) => ({ full_name: `acme/${name}` })),
+      },
+    };
+  }
+  return undefined;
+};
+
+export const llmRoutes: Route = (request) =>
+  request.method === 'GET' && request.path === '/v1/models' ? { body: { data: [{ id: 'test-model' }] } } : undefined;
+
+export interface Sandbox {
+  dir: string;
+  env: Record<string, string>;
+  settings(): Settings;
+}
+
+const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+export const APP_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+/** The folders of one run, in a temp folder. `extra` adds or overrides environment variables. */
+export function sandbox(agentType: string, extra: Record<string, string> = {}): Sandbox {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-test-'));
+  for (const sub of ['workspace', 'meta', 'out', 'config', 'context', 'input', 'github-app', 'token', 'home', 'etc-opencode', 'remotes']) {
+    mkdirSync(join(dir, sub), { recursive: true });
+  }
+  writeFileSync(join(dir, 'github-app', 'app-id'), '12345\n');
+  writeFileSync(join(dir, 'github-app', 'org'), 'acme\n');
+  writeFileSync(join(dir, 'github-app', 'private-key.pem'), APP_PRIVATE_KEY);
+  const env: Record<string, string> = {
+    AGENT_TYPE: agentType,
+    RUN_ID: `${agentType}-20261208-101500-a3f2`,
+    WORKSPACE: join(dir, 'workspace'),
+    META_DIR: join(dir, 'meta'),
+    OUT_DIR: join(dir, 'out'),
+    CONFIG_DIR: join(dir, 'config'),
+    CONTEXT_SRC_DIR: join(dir, 'context'),
+    INPUT_DIR: join(dir, 'input'),
+    GITHUB_APP_DIR: join(dir, 'github-app'),
+    GITHUB_TOKEN_FILE: join(dir, 'token', 'token'),
+    GIT_BASE_URL: `file://${join(dir, 'remotes')}`,
+    TERMINATION_LOG: join(dir, 'termination-log'),
+    HOME: join(dir, 'home'),
+    OC_SYSTEM_DIR: join(dir, 'etc-opencode'),
+    OPENCODE_BIN: join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-opencode.mjs'),
+    LLM_API_KEY: 'sk-virtual',
+    LLM_MODEL: 'test-model',
+    ...extra,
+  };
+  return { dir, env, settings: () => loadSettings(env) };
+}
+
+/**
+ * A bare repository at <sandbox>/remotes/acme/<name>.git with one commit on main.
+ * Returns the commit's sha.
+ */
+export function createRemote(box: Sandbox, name: string): string {
+  const seed = join(box.dir, `seed-${name}`);
+  const env = { ...process.env, HOME: join(box.dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+  const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  mkdirSync(seed, { recursive: true });
+  git(seed, 'init', '--quiet', '-b', 'main');
+  writeFileSync(join(seed, 'README.md'), `# ${name}\n`);
+  git(seed, 'add', '-A');
+  git(seed, 'commit', '--quiet', '-m', 'Initial commit');
+  mkdirSync(join(box.dir, 'remotes', 'acme'), { recursive: true });
+  git(box.dir, 'clone', '--quiet', '--bare', seed, join(box.dir, 'remotes', 'acme', `${name}.git`));
+  return git(seed, 'rev-parse', 'HEAD');
+}
+
+/** Adds a commit to the bare repository as refs/pull/<number>/head, the way GitHub exposes a pull request. */
+export function createPullRequestRef(box: Sandbox, name: string, number: number): string {
+  const seed = join(box.dir, `seed-${name}`);
+  const env = { ...process.env, HOME: join(box.dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+  const git = (...args: string[]): string => execFileSync('git', args, { cwd: seed, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  git('checkout', '--quiet', '-b', `change-${number}`);
+  writeFileSync(join(seed, 'feature.txt'), 'proposed change\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'Proposed change');
+  git('push', '--quiet', join(box.dir, 'remotes', 'acme', `${name}.git`), `HEAD:refs/pull/${number}/head`);
+  const sha = git('rev-parse', 'HEAD');
+  git('checkout', '--quiet', 'main');
+  return sha;
+}

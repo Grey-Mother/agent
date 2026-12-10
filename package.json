@@ -1,0 +1,21 @@
+{
+  "name": "@grey-mother/agent",
+  "version": "0.1.0",
+  "description": "Run AI coding agents as Kubernetes Jobs: one engine, many agent types, short-lived GitHub tokens, any model through an OpenAI-compatible gateway.",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/Grey-Mother/agent.git" },
+  "type": "module",
+  "engines": { "node": ">=26" },
+  "bin": { "agent-launch": "dist/src/launch.js" },
+  "files": ["dist", "agents/**/*.md", "api", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "launch": "node src/launch.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,128 @@
+# Values for the agent chart.
+#
+# The chart does not create Secrets. Create these two in the release namespace first
+# (see the README):
+#   github-app          keys: app-id, org, private-key.pem
+#   litellm-agent-key   key:  LLM_API_KEY
+
+image:
+  repository: ghcr.io/grey-mother/agent/tags
+  # Default: the chart's appVersion (the release's git tag, such as v0.1.0), so the Job template
+  # always names the image of the same release.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+github:
+  # github.com, or the host name of a GitHub Enterprise Server.
+  host: github.com
+  # Default: https://api.github.com, or https://<host>/api/v3 for GitHub Enterprise Server.
+  apiUrl: ""
+  # Secret with the GitHub App: app-id, org (the organization or user the App is installed on)
+  # and private-key.pem. Mounted in the prepare container only.
+  appSecret: github-app
+  # The author of the agents' commits.
+  authorName: grey-mother-agent
+  authorEmail: grey-mother-agent@users.noreply.github.com
+
+llm:
+  # An OpenAI-compatible gateway. LiteLLM is what this project is tested with.
+  baseUrl: http://litellm.litellm.svc:4000/v1
+  # Secret with the gateway key the agent container uses. Use a budget-limited virtual key.
+  keySecret:
+    name: litellm-agent-key
+    key: LLM_API_KEY
+  # The model the launcher uses when --model is not given. A model name your gateway offers.
+  defaultModel: ""
+  # Extra OpenCode options for the model, for example:
+  #   modelOptions: { compatibility: { cacheFormat: anthropic } }
+  modelOptions: {}
+
+# Forge: the Grey-Mother API, which runs get their input from and report to
+# (api/forge-api.openapi.yaml). For example http://forge.grey-mother.svc:3000
+# Leave url empty to run without forge: the input then comes from the run's ConfigMap and the
+# output document is printed in the pod log.
+forge:
+  url: ""
+
+run:
+  # Seconds OpenCode may work before it is stopped.
+  timeoutSeconds: 2700
+  # Hard stop for the whole pod. Keep it under 3600: GitHub tokens live one hour.
+  activeDeadlineSeconds: 3300
+  # How long a finished Job, its pod and its log are kept.
+  ttlSecondsAfterFinished: 86400
+  workspaceSize: 10Gi
+  prepare:
+    resources:
+      requests: { cpu: 250m, memory: 256Mi }
+      limits: { memory: 1Gi }
+  agent:
+    resources:
+      requests: { cpu: "1", memory: 2Gi }
+      limits: { memory: 6Gi }
+    # Extra environment variables for the agent container (a list of Kubernetes env entries).
+    extraEnv: []
+  podLabels: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Per agent type: replace the system prompt the image ships, and add skills.
+# A change here needs no image build; the next run uses it. With a values file:
+#   agents:
+#     code:
+#       systemPrompt: |
+#         # Coding agent: our rules ...
+#       skills:
+#         add-http-endpoint: |
+#           ---
+#           description: Use when the task adds or changes an HTTP endpoint.
+#           ---
+#           ...
+# or from files:  --set-file agents.code.systemPrompt=prompts/code.md
+agents: {}
+
+# Organization docs every agent can read in _context/ (architecture notes, conventions).
+# File name (must end in .md) to content. With --set-file: context.architecture\.md=docs/architecture.md
+context: {}
+
+networkPolicy:
+  enabled: true
+  # Where the cluster's DNS runs. Agent pods may reach these peers on port 53, and nothing else
+  # on that port. A list of NetworkPolicy peers; it must not be empty.
+  # The default matches CoreDNS and kube-dns as most clusters run them. Check yours with:
+  #   kubectl -n kube-system get pods -l k8s-app=kube-dns
+  # If pods resolve through NodeLocal DNSCache, add its address, for example:
+  #   - ipBlock: { cidr: 169.254.20.10/32 }
+  # A DNS server on another port (OpenShift: 5353) needs its own rule in extraEgress.
+  dns:
+    to:
+      - namespaceSelector:
+          matchLabels: { kubernetes.io/metadata.name: kube-system }
+        podSelector:
+          matchLabels: { k8s-app: kube-dns }
+  # Where the LLM gateway runs. Agent pods may reach it on this port.
+  llm:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: litellm }
+    podSelector:
+      matchLabels: { app.kubernetes.io/name: litellm }
+    port: 4000
+  # Where forge runs in the cluster, so agent pods may reach it. Used only when forge.url is
+  # set. For example:
+  #   namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: grey-mother } }
+  #   podSelector: { matchLabels: { app.kubernetes.io/name: forge } }
+  # Leave both selectors empty when forge is reached over public HTTPS.
+  forge:
+    namespaceSelector: {}
+    podSelector: {}
+    port: 3000
+  # Public HTTPS (GitHub, package registries). Private ranges and the cloud metadata address
+  # are excluded, so agent pods cannot reach other cluster services or node credentials.
+  publicHttps:
+    enabled: true
+    except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+  # More egress rules, for example a GitHub Enterprise Server or a package registry on a private address.
+  extraEgress: []

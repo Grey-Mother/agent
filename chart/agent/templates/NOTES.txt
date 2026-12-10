@@ -1,0 +1,17 @@
+The agent Job template is published as ConfigMap "agent-job-template" in namespace {{ .Release.Namespace }}.
+
+Before the first run, this namespace needs two Secrets (the chart does not create them):
+  {{ .Values.github.appSecret }}   keys: app-id, org, private-key.pem
+  {{ .Values.llm.keySecret.name }}   key:  {{ .Values.llm.keySecret.key }}
+
+Start a run by hand (from a clone of https://github.com/Grey-Mother/agent, Node 26+):
+  node src/launch.ts plan -n {{ .Release.Namespace }} --task "Describe the change you want"
+{{- if not .Values.llm.defaultModel }}
+
+llm.defaultModel is empty: pass --model <name> to the launcher, or set it in your values.
+{{- end }}
+{{- if not .Values.forge.url }}
+
+forge.url is empty: runs print their output document in the pod log, and the launcher
+passes it to the next agent (--from <run-id>).
+{{- end }}

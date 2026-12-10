@@ -1,0 +1,15 @@
+{{- if .Values.context }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: org-context
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+data:
+  {{- range $name, $content := .Values.context }}
+  {{- if not (regexMatch "^[A-Za-z0-9._-]+\\.md$" $name) }}
+  {{- fail (printf "context.%s: use only letters, digits, . _ - in the file name, and end it with .md" $name) }}
+  {{- end }}
+  {{ $name }}: {{ $content | quote }}
+  {{- end }}
+{{- end }}

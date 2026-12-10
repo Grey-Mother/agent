@@ -1,0 +1,120 @@
+# Adding an agent type
+
+An agent type is a folder:
+
+```
+agents/<type>/agent.ts            the hooks: the only code that differs per agent type
+agents/<type>/system-prompt.md    the agent's standing instructions
+agents/<type>/skills/<id>/SKILL.md  optional recipes for recurring jobs
+```
+
+Everything else is shared: the pod, the credentials, OpenCode, the limits, the reports. The
+folder name is the type's name: lowercase letters, digits and dashes.
+
+## The hooks
+
+`agent.ts` default-exports an object ([`AgentType`](../src/engine/types.ts)):
+
+| Hook | Runs in | What it decides |
+|---|---|---|
+| `input` | | `'task'`: the type starts from a task. `'previous'`: it starts from the previous agent's output. The engine fetches either one |
+| `prepare(ctx)` | prepare | Which tokens to mint and what to clone |
+| `permissions(ctx)` | agent | Optional. Extra OpenCode permission rules for this type |
+| `prompt(ctx)` | agent | The facts of this run, added after the task: repositories, branch, where to write the output |
+| `result(ctx)` | agent | After OpenCode exits: check what really exists and build the result |
+| `show(ctx, result)` | agent | Optional. A readable summary of the result for the log |
+
+Hooks get everything they need through `ctx`: `ctx.mintToken`, `ctx.cloneRepo`,
+`ctx.writeRepoCatalog`, `ctx.github`, `ctx.git`, `ctx.readOutputFile`, `ctx.fail` and more.
+[`PrepareContext` and `RunContext`](../src/engine/types.ts) list them all.
+
+## An example
+
+An `audit` type that reads the organization's code and writes a report:
+
+```ts
+import { READ_PERMISSIONS } from '../../src/index.ts';
+import type { AgentType } from '../../src/index.ts';
+
+const audit: AgentType = {
+  input: 'task',
+
+  async prepare(ctx) {
+    if (!ctx.task.trim()) ctx.fail('the audit agent needs a task');
+    // The token the agent container will hold: read-only, every repository of the installation.
+    const tokenFile = await ctx.writeRunToken(await ctx.mintToken(READ_PERMISSIONS));
+    await ctx.writeRepoCatalog(tokenFile);
+  },
+
+  permissions() {
+    return [{ action: 'shell', resource: '*git push*', effect: 'deny' }];
+  },
+
+  prompt(ctx) {
+    return `Run context (automated, no human is watching):
+- You are in ${ctx.settings.workspace}. _context/REPOS.md lists every repository of ${ctx.owner}.
+- Clone what you need: git clone --depth 1 https://${ctx.settings.githubHost}/${ctx.owner}/<name>.git
+- Write your report to _output/report.md. The run fails if it is missing.`;
+  },
+
+  async result(ctx) {
+    const report = ctx.readOutputFile('report.md');
+    if (!report?.trim()) return ctx.fail('the agent did not write _output/report.md');
+    return { result: { report_md: report }, message: 'report ready' };
+  },
+};
+
+export default audit;
+```
+
+[agents/plan/agent.ts](../agents/plan/agent.ts) is the shortest built-in type and a good one to copy.
+
+## Rules for hooks
+
+- **Mint the narrowest token.** `prepare` is the only place a token can be created. Ask for
+  the repositories and permissions this run needs and nothing more. `ctx.mintToken(permissions)`
+  without a list means every repository of the installation; an empty list fails the run, so a
+  list that was filtered down to nothing can never turn into access to everything.
+- **Validate before you mint.** When the input decides which repositories get a token, check
+  every entry first: the repository belongs to `ctx.owner`, the names match a strict pattern.
+  The input was written by a model. See `validatePlan` in [agents/code/agent.ts](../agents/code/agent.ts).
+- **Only one token reaches the agent.** `ctx.writeRunToken` hands a token to the agent
+  container. For anything else use `ctx.withTempToken`, which removes the token when it is done.
+- **Check reality in `result`.** Ask GitHub and git what exists. Do not parse the model's final
+  message. Return `status: 'incomplete'` when work was done but not delivered, and call
+  `ctx.fail` when the output is unusable.
+- **Succeed only with something the next agent can start from.** A run that succeeds is handed
+  to the next agent, whose `prepare` refuses an input it cannot use. So the plan type returns
+  `incomplete` for a plan that changes no repository, and does not leave that for the code run
+  to fail on.
+- **Check against what the model cannot edit.** Files written with `ctx.writeMeta` in `prepare`
+  are read-only in the agent container. Files in the workspace are not, and that includes each
+  clone's `.git/config`: ask the GitHub API what was pushed, not the clone's remote.
+- **Permission rules are a seat belt.** They stop the model wasting steps on things the token
+  forbids anyway. The token is the control.
+
+## Ship it
+
+**In this repository.** Add the folder, add tests next to the existing ones in `test/`, open a
+pull request. Tests run both containers locally against a fake OpenCode and mock servers; see
+[test/plan.test.ts](../test/plan.test.ts).
+
+**In your own image.** Keep private agent types out of this repository:
+
+```dockerfile
+FROM ghcr.io/grey-mother/agent/tags:v0.1.0
+COPY agents/ /opt/agent/extra-agents/
+ENV AGENT_TYPES_DIR=/opt/agent/extra-agents
+```
+
+Each folder in `AGENT_TYPES_DIR` is an agent type. The hooks file may be `agent.js`, `agent.mjs`
+or `agent.ts` (Node runs TypeScript directly when it uses only erasable syntax, so there is
+no build step). A type with the name of a built-in one replaces it. In the image, import the
+engine's exports by path:
+
+```ts
+import { READ_PERMISSIONS } from '/opt/agent/src/index.js';
+```
+
+Then point the chart's `image.repository` at your image and start runs with your type's name.
+The Job template works for every type as it is.

@@ -1,0 +1,83 @@
+# Security model
+
+An agent is a model that runs shell commands, reads code it did not write, and holds
+credentials. This page says what limits it, and what does not.
+
+## The controls
+
+**The GitHub App key never meets a model.** It is mounted only in the prepare container, an
+init container that exits before the agent container starts. The two containers share no
+process, and the key's volume is not mounted in the second one.
+
+**What the agent can do on GitHub is what its token allows.** The token is created for one
+run: only the repositories that run needs, only the permissions its agent type needs, for one
+hour. It sits on a memory-backed volume and is never written to disk. It is passed to git
+through a credential helper that answers only for your GitHub host, so it is not stored in
+`.git/config` or in a remote URL.
+
+**Model-written input is validated before it becomes access.** The plan decides which
+repositories the code agent may write to. prepare checks every entry before it mints anything:
+the repository must belong to your organization and match a strict name pattern. The same holds
+for the pull requests a review run is given.
+
+**The network is closed.** Agent pods accept no inbound traffic. Outbound they reach the
+cluster's DNS servers on port 53, the LLM gateway, forge, and public HTTPS. Private
+address ranges and the cloud metadata address are excluded, so an agent cannot call other
+services in your cluster or fetch node credentials. This needs a CNI that enforces
+NetworkPolicy. Where DNS runs is the chart value `networkPolicy.dns.to`; the default matches
+CoreDNS and kube-dns in `kube-system`.
+
+**The pod has no privileges.** It runs as uid 1000 with all Linux capabilities dropped, no
+privilege escalation, the default seccomp profile, and no Kubernetes service account token.
+
+**Runs end.** OpenCode is stopped after 45 minutes and the pod after 55, before the tokens
+expire. A failed run is never retried automatically. Spend is capped by the budget of the LLM
+gateway key, which is a virtual key: provider keys stay in the gateway.
+
+**Results are checked, not believed.** After the model stops, the engine asks GitHub and git
+what exists. Unpublished work makes a run `incomplete`, whatever the model's final message says.
+
+## What this does not protect against
+
+- **The agent can read its own GitHub token.** It has to, in order to push. The limit is what
+  that token can do and for how long.
+- **A code token can push to any branch of its repositories, and merge.** Nothing in this
+  project stops that. **Branch protection on your repositories is a requirement**: require
+  pull requests and reviews on the branches you care about.
+- **OpenCode's permission rules are a seat belt.** The rules that deny force-push, merge and
+  `sudo` reduce accidents. A model that wants to get around a pattern match on a shell command
+  can. Do not count them as a boundary.
+- **Prompt injection.** The plan agent reads all code the App is installed on, and text inside
+  a repository, an issue or a pull request can try to steer any agent. An agent that is steered
+  can use everything its token and its network access allow. Install the App only on
+  repositories agents should read, and keep secrets out of repositories.
+- **Data can leave over HTTPS.** Agents need the internet on port 443 for GitHub and package
+  registries, and the network policy cannot tell those from any other site. A steered agent
+  could send code it can read to another server. If that matters to you, disable
+  `networkPolicy.publicHttps` and allow only an egress proxy with an allowlist
+  (`networkPolicy.extraEgress`).
+- **Installing dependencies runs their code.** `npm ci` in a repository executes that
+  repository's install scripts inside the agent container, with the agent's token within reach.
+- **The agent container can read the LLM gateway key.** That is why the gateway key should be
+  a budget-limited virtual key.
+- **The agent container can call forge.** It has to, to report on its run, and forge asks for
+  no credential on those calls. A steered agent could report on another run, or call anything
+  else forge serves on that port. Do not expose forge outside the cluster, and keep other pods
+  away from it with a network policy of its own.
+- **A review is an opinion.** The review agent only comments, and its verdict is advice. Keep a
+  human approval on pull requests that agents write.
+
+## What you must set up
+
+1. Branch protection on every repository agents may write to.
+2. The GitHub App installed only on repositories agents should read.
+3. A virtual key with a budget in your LLM gateway. Rotate it if it leaks.
+4. A CNI that enforces NetworkPolicy. Check that a pod in the agents' namespace cannot reach
+   another service in your cluster, and that it can still resolve names: if your cluster's DNS
+   is not CoreDNS or kube-dns in `kube-system` (NodeLocal DNSCache, OpenShift), set
+   `networkPolicy.dns.to`.
+5. A namespace used for agent runs only, where few people can read Secrets.
+
+## Reporting a vulnerability
+
+See [../SECURITY.md](../SECURITY.md).

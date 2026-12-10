@@ -1,0 +1,62 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Engine (typecheck, tests, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  chart:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: helm lint chart/agent
+      - name: The published Job template works with the launcher
+        run: |
+          helm template ci chart/agent --set llm.defaultModel=test-model --show-only templates/job-template.yaml > rendered.yaml
+          python3 - <<'PY'
+          import yaml
+          config_map = yaml.safe_load(open('rendered.yaml'))
+          open('job.yaml', 'w').write(config_map['data']['job.yaml'])
+          PY
+          node src/launch.ts code --template-file job.yaml --model test-model --ticket CI-1 --dry-run > job-rendered.yaml
+          python3 -c "import yaml; job = yaml.safe_load(open('job-rendered.yaml')); assert job['kind'] == 'Job', job"
+      - name: scripts/create-job.sh renders the same Job as the launcher
+        run: |
+          run_id="$(awk '/^  name:/ { print $2; exit }' job-rendered.yaml)"
+          scripts/create-job.sh code --template-file job.yaml --model test-model --ticket CI-1 --run-id "$run_id" --dry-run > job-bash.yaml
+          diff job-rendered.yaml job-bash.yaml
+
+  image:
+    name: Image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

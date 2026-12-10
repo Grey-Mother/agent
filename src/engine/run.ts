@@ -1,0 +1,176 @@
+// Container 2 (main): run OpenCode headless on the task, check the work, report the result.
+// The same code for every agent type; what differs comes from the type's hooks.
+// This container holds the short-lived GitHub token prepare minted and the LLM gateway key.
+// It never sees the GitHub App key.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { agentTypeDir, loadAgentType } from './agent-type.ts';
+import { credentialHelper, exec, gitTry } from './exec.ts';
+import { githubGet } from './github.ts';
+import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
+import { childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
+import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
+import type { Settings } from './settings.ts';
+import { checkForge, reportEnded, reportRunning, forgeEnabled } from './forge-api.ts';
+import type { AgentResult, AgentType, OutputDocument, RunContext } from './types.ts';
+
+function readIfExists(file: string): string | null {
+  return existsSync(file) ? readFileSync(file, 'utf8') : null;
+}
+
+function createContext(settings: Settings, startedAt: string, env: NodeJS.ProcessEnv): RunContext {
+  const inputText = readIfExists(join(settings.metaDir, 'input.json'));
+  return {
+    settings,
+    owner: (readIfExists(join(settings.metaDir, 'owner')) ?? '').trim(),
+    task: readIfExists(join(settings.metaDir, 'task')) ?? '',
+    input: inputText ? parseOutputDocument(inputText, 'the input prepare saved') : null,
+    repos: readRepos(settings.metaDir),
+    startedAt,
+    log,
+    fail,
+    readOutputFile: (name) => readIfExists(join(settings.agentOutputDir, name)),
+    readMeta: (name) => readIfExists(join(settings.metaDir, name)),
+    git: (args, cwd) => gitTry(args, { cwd, env }),
+    github: (path) => githubGet(settings.githubApiUrl, settings.githubTokenFile, path),
+  };
+}
+
+/** git and gh use the short-lived token. git sends it only to https://<the GitHub host>. */
+async function configureGit(settings: Settings, env: NodeJS.ProcessEnv): Promise<void> {
+  const set = async (key: string, value: string): Promise<void> => {
+    const result = await exec('git', ['config', '--global', key, value], { env });
+    if (result.code !== 0) fail(`git config ${key} failed: ${result.stderr.trim()}`);
+  };
+  await set('user.name', settings.gitAuthorName);
+  await set('user.email', settings.gitAuthorEmail);
+  if (existsSync(settings.githubTokenFile)) {
+    await set(`credential.https://${settings.githubHost}.helper`, credentialHelper(settings.githubHost, settings.githubTokenFile));
+  }
+}
+
+interface Outcome {
+  status: OutputDocument['status'];
+  error: string | null;
+  message: string;
+  summary: string;
+  result: unknown;
+  artifacts: OutputDocument['artifacts'];
+  usage: OutputDocument['usage'];
+}
+
+async function work(settings: Settings, type: AgentType, startedAt: string): Promise<Outcome> {
+  for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey], ['LLM_MODEL', settings.llmModel]] as const) {
+    if (!value) fail(`${name} is required`);
+  }
+  const githubToken = (readIfExists(settings.githubTokenFile) ?? '').trim();
+  const env = childEnv(settings, githubToken);
+  const ctx = createContext(settings, startedAt, env);
+  if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, 'task')})`);
+  mkdirSync(settings.outDir, { recursive: true });
+
+  await configureGit(settings, env);
+  const skills = installPromptAndSkills(settings, agentTypeDir(settings));
+  writeOpenCodeConfig(settings, type.permissions?.(ctx) ?? []);
+  log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
+
+  // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
+  const prompt = `${ctx.task}\n\n---\n${type.prompt(ctx)}`;
+
+  await preflight(settings);
+  if (forgeEnabled(settings)) await reportRunning(settings);
+
+  log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
+  const run = await runOpenCode(settings, prompt, env);
+  writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
+  writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
+  log(`usage: ${JSON.stringify(run.usage)}`);
+
+  let runError = '';
+  if (run.timedOut) {
+    runError = `the agent timed out after ${settings.timeoutSeconds}s`;
+  } else if (run.exitCode !== 0) {
+    const tail = opencodeLogTail(settings);
+    if (tail) process.stdout.write(`${tail}\n`);
+    runError = `opencode exited with code ${run.exitCode}${run.lastError ? `: ${run.lastError}` : ''}`;
+  } else if (run.lastError) {
+    runError = `opencode reported an error: ${run.lastError}`;
+  } else if (!run.summary.trim()) {
+    runError = 'the agent produced no final message';
+  }
+
+  // The agent type checks what really exists. It does not rely on what the model says it did.
+  let checked: AgentResult | null = null;
+  let checkError = '';
+  try {
+    checked = await type.result(ctx);
+  } catch (err) {
+    checkError = err instanceof Fatal ? err.message : errorMessage(err);
+  }
+
+  const base = { summary: run.summary, usage: run.usage, artifacts: checked?.artifacts ?? [] };
+  if (runError) {
+    // The run failed, but still report what got done (for example pull requests already opened).
+    return { ...base, status: 'failed', error: runError, message: runError, result: checked?.result ?? null };
+  }
+  if (!checked) return { ...base, status: 'failed', error: checkError, message: checkError, result: null };
+
+  const shown = type.show?.(ctx, checked.result);
+  if (shown) process.stdout.write(`${shown.trimEnd()}\n`);
+  const status = checked.status ?? 'succeeded';
+  return {
+    ...base,
+    status,
+    error: status === 'succeeded' ? null : (checked.message ?? 'the work is incomplete'),
+    message: checked.message ?? '',
+    result: checked.result,
+  };
+}
+
+/** Runs the agent container from start to finish. Returns the output document; throws when the run did not succeed. */
+export async function run(settings: Settings): Promise<OutputDocument> {
+  const startedAt = new Date().toISOString();
+  checkForge(settings);
+  const type = await loadAgentType(settings);
+
+  let outcome: Outcome;
+  try {
+    outcome = await work(settings, type, startedAt);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : errorMessage(err);
+    if (!(err instanceof Fatal)) log(`ERROR: ${errorMessage(err)}`);
+    outcome = { status: 'failed', error: message, message, summary: '', result: null, artifacts: [], usage: null };
+  }
+
+  // One output document, the same shape for every agent type.
+  const document: OutputDocument = {
+    version: 1,
+    run_id: settings.runId,
+    ticket_id: settings.ticketId || null,
+    agent_type: settings.agentType,
+    status: outcome.status,
+    error: outcome.error,
+    task: readIfExists(join(settings.metaDir, 'task')) ?? '',
+    summary: outcome.summary,
+    result: outcome.result,
+    artifacts: outcome.artifacts,
+    usage: outcome.usage,
+    started_at: startedAt,
+    finished_at: new Date().toISOString(),
+  };
+  try {
+    mkdirSync(settings.outDir, { recursive: true });
+    writeFileSync(join(settings.outDir, 'output.json'), JSON.stringify(document, null, 2));
+  } catch {
+    // The log and forge still get the document.
+  }
+  printOutputDocument(document);
+  if (forgeEnabled(settings)) await reportEnded(settings, document);
+
+  if (document.status === 'succeeded') {
+    writeTerminationMessage(settings.terminationLog, outcome.message || 'done');
+    log(`done${outcome.message ? `: ${outcome.message}` : ''}`);
+    return document;
+  }
+  return fail(document.status === 'failed' ? outcome.message || 'see the log' : `${document.status}: ${outcome.message || 'see the log'}`);
+}
