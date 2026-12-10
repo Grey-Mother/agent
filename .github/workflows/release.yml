@@ -11,7 +11,11 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: The version to publish, as a tag name (vX.Y.Z). The commit is the caller's.
+        description: The version to publish, as a tag name (vX.Y.Z).
+        type: string
+        required: true
+      ref:
+        description: The commit to build.
         type: string
         required: true
 
@@ -26,7 +30,10 @@ jobs:
       # The version asked for by release:tag, or the pushed tag.
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
+      # The commit release:tag asks for. Empty for a pushed tag, which checks out that tag.
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - name: Chart version and image name from the git tag
         id: version
         run: |

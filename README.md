@@ -272,12 +272,13 @@ this repository starts it; everything after that is automatic.
 2. The workflow then:
    - works out the next version from the commit messages on `main` since the previous release
      (see below)
-   - runs the tests
+   - writes that version into `package.json`, `package-lock.json` and
+     `chart/agent/Chart.yaml`, and pushes the commit `chore(release): vX.Y.Z` to `main`
+   - runs the tests on that commit
    - publishes the image `ghcr.io/grey-mother/agent/tags:vX.Y.Z` and the chart
      `oci://ghcr.io/grey-mother/charts/agent`, version `X.Y.Z`, whose Job template names that
      image
-   - creates the tag `vX.Y.Z` and the GitHub release, with notes generated from the merged
-     pull requests
+   - creates the tag `vX.Y.Z` on that commit, and the GitHub release with generated notes
 
 **The version comes from the commit messages.** If any commit since the previous release
 starts with `feat:` or `feat(scope):`, the release is the next minor version (`0.1.3` becomes
@@ -288,7 +289,24 @@ without making it, run `scripts/next-version.sh` on an up-to-date `main`.
 The workflow refuses to run for anyone who is not an admin, from any branch other than `main`,
 and when there is no commit since the previous release. The tag is created last, so a tag
 `vX.Y.Z` always means a published release. If a job fails, fix the cause and choose
-**Re-run failed jobs** on the same run: it keeps the version it worked out.
+**Re-run failed jobs** on the same run: it keeps the version and the commit.
+
+#### One-time setup
+
+`main` takes only pull requests, and the workflow has to push its version commit there. It
+pushes with a deploy key that is allowed to bypass the rule. An admin sets this up once:
+
+1. Create an SSH key pair without a passphrase: `ssh-keygen -t ed25519 -N "" -f release-key`.
+2. Add `release-key.pub` to the repository as a deploy key with write access
+   (Settings, Deploy keys).
+3. Create an environment named `release` (Settings, Environments), limit its deployment
+   branches to `main`, and add the content of `release-key` as its secret
+   `RELEASE_DEPLOY_KEY`. Then delete both files.
+4. In the ruleset for `main` (Settings, Rules), add **Deploy keys** to the bypass list.
+
+Only a workflow run on `main` can read the key, and a workflow on `main` changes only through
+a reviewed pull request. Keep it the only deploy key with write access: the bypass covers every
+deploy key of the repository.
 
 ## License
 

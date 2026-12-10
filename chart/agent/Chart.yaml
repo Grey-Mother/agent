@@ -3,7 +3,7 @@ name: agent
 description: Run AI coding agents as Kubernetes Jobs. Installs the Job template, prompt overrides, organization context and the network policy for agent pods.
 type: application
 version: 0.1.0
-# The tag of the image released with the chart. The release workflow sets both versions.
+# The tag of the image released with the chart. The release:tag workflow sets both versions.
 appVersion: "v0.1.0"
 home: https://github.com/Grey-Mother/agent
 sources:

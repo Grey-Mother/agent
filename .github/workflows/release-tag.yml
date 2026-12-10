@@ -1,10 +1,17 @@
 # The whole release, started by hand (Actions tab, "release:tag", Run workflow) by an admin:
 #   1. works out the next version from the commits on main since the previous release
 #      (scripts/next-version.sh: a "feat:" commit gives a minor version, anything else a patch)
-#   2. tests, then publishes the image and the chart with that version (release.yml)
-#   3. creates the tag vX.Y.Z and the GitHub release with its notes
+#   2. writes that version into package.json, package-lock.json and Chart.yaml, and pushes the
+#      commit to main (scripts/set-version.mjs)
+#   3. tests that commit, then publishes the image and the chart with that version (release.yml)
+#   4. creates the tag vX.Y.Z on that commit, and the GitHub release with its notes
 # The tag is created last, so a tag vX.Y.Z always means a published release. If a job fails,
-# fix the cause and use "Re-run failed jobs": the run keeps the version it worked out.
+# fix the cause and use "Re-run failed jobs": the run keeps the version and the commit.
+#
+# Step 2 pushes straight to main, which otherwise takes only pull requests. It pushes with a
+# deploy key, and deploy keys are on the bypass list of main's ruleset. The key is the secret
+# RELEASE_DEPLOY_KEY of the environment "release", which only a run on main can read. The
+# one-time setup is in the README, under "Publishing a release".
 name: 'release:tag'
 run-name: 'release:tag by ${{ github.actor }}'
 on:
@@ -22,8 +29,10 @@ jobs:
   version:
     name: Next version
     runs-on: ubuntu-latest
+    environment: release
     outputs:
       tag: ${{ steps.next.outputs.tag }}
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Only an admin may release, and only from the default branch
         env:
@@ -39,12 +48,40 @@ jobs:
             echo "::error::Only an admin of this repository can release. $GITHUB_TRIGGERING_ACTOR has '$permission' access."
             exit 1
           fi
+      - name: The deploy key is set
+        env:
+          KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::The environment 'release' has no secret RELEASE_DEPLOY_KEY. See 'Publishing a release' in the README."
+            exit 1
+          fi
+      # The branch as it is now, not as it was when the run was started: the version commit
+      # must go on top of it. The deploy key is what the push below is made with.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
       - name: Work out the next version
         id: next
         run: scripts/next-version.sh >> "$GITHUB_OUTPUT"
+      # Nothing is committed when the files already name this version, as on a run that is
+      # started again. Either way the commit that is built and tagged is the one checked out here.
+      - name: Write the version into the source and push it
+        id: commit
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          node scripts/set-version.mjs "$TAG"
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --all --message "chore(release): $TAG"
+            git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   publish:
     name: Publish
@@ -55,6 +92,7 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
+      ref: ${{ needs.version.outputs.sha }}
 
   tag:
     name: Tag and release notes
@@ -68,5 +106,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
+          SHA: ${{ needs.version.outputs.sha }}
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --generate-notes
