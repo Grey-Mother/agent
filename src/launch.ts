@@ -17,7 +17,7 @@ const USAGE = `Start an agent run and follow it.
   agent-launch code   --repo acme/orders@main --task "..." no plan: you name the repositories
   agent-launch review --from <code-run-id>                 review the pull requests of that run
   agent-launch review --pr https://github.com/acme/orders/pull/12 --task "..."
-  agent-launch <type> --ticket <id> --run-id <id>          with a State API: a run it already knows;
+  agent-launch <type> --ticket <id> --run-id <id>          with forge: a run it already knows;
                                                            the task and the input come from it
   agent-launch output <run-id>                             print a finished run's output document
 
@@ -32,7 +32,7 @@ Options:
   --context-repo org/name  with --repo: a repository the agent may only read (repeatable)
   --pr <url>               review without a code run: this pull request (repeatable)
   --ticket <id>            the ticket this run belongs to
-  --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With a State API, the
+  --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
   -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother

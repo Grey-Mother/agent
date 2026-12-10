@@ -10,8 +10,8 @@ Start a run by hand (from a clone of https://github.com/Grey-Mother/agent, Node 
 
 llm.defaultModel is empty: pass --model <name> to the launcher, or set it in your values.
 {{- end }}
-{{- if not .Values.stateApi.url }}
+{{- if not .Values.forge.url }}
 
-No State API is configured: runs print their output document in the pod log, and the launcher
+forge.url is empty: runs print their output document in the pod log, and the launcher
 passes it to the next agent (--from <run-id>).
 {{- end }}

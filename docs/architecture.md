@@ -12,18 +12,18 @@ The same six stages happen for every run.
    ([job-template.md](job-template.md)). For a run started by hand, the task text goes into a
    ConfigMap named `<run-id>-input`.
 3. **prepare gets the run ready.** It gets what the run starts from: the task and, for agent
-   types that continue earlier work, the previous agent's output. Both come from the State API
+   types that continue earlier work, the previous agent's output. Both come from forge
    (forge, in Grey-Mother) when there is one, and from the input ConfigMap otherwise. It
    validates that output, mints the GitHub tokens this run needs, clones the repositories,
    copies the organization docs into the workspace, and exits.
 4. **The agent container starts.** It installs the agent type's system prompt, skills and
    permission rules into OpenCode, checks that the LLM gateway answers and offers the model,
-   and reports the run as `running` to the State API.
+   and reports the run as `running` to forge.
 5. **OpenCode does the work.** It asks the model what to do, runs the tool the model picked,
    sends the result back, and repeats until the task is done or the timeout hits.
 6. **The work is checked and reported.** A check written for the agent type looks at what
    really exists. The engine builds the [output document](output.md), prints it, and reports
-   it to the State API, which ends the run there.
+   it to forge, which ends the run there.
 
 ## The two containers
 
@@ -36,7 +36,7 @@ shell commands. So the key lives in a container that finishes before the model s
 | Does | Gets the input, mints tokens, clones, exits | Runs OpenCode, checks the result, reports |
 | Holds | The GitHub App private key | A 1-hour GitHub token for this run, and the LLM gateway key |
 | Never has | The LLM gateway key. No model runs here | The GitHub App key. Any Kubernetes access |
-| Talks to | GitHub, the State API | The LLM gateway, GitHub, the State API, public HTTPS |
+| Talks to | GitHub, forge | The LLM gateway, GitHub, forge, public HTTPS |
 | Default size | 0.25 CPU, up to 1 GiB | 1 CPU, up to 6 GiB, 45 minutes |
 
 This is also why prepare, and not the agent container, gets the previous output: for the code
@@ -67,7 +67,7 @@ and the reason the pod's deadline must stay under an hour.
 | `/out` | emptyDir | not mounted | write | OpenCode's events and log, `output.json` |
 | `/config` | ConfigMap `agent-<type>`, optional | not mounted | read-only | Overrides: the system prompt, extra skills |
 | `/context` | ConfigMap `org-context`, optional | read-only | not mounted | Organization docs |
-| `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | For runs started by hand: the task and, without a State API, the previous output |
+| `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | For runs started by hand: the task and, without forge, the previous output |
 
 ## What an agent is told
 
@@ -105,5 +105,5 @@ src/engine/                    the shared engine
 agents/<type>/agent.ts         the hooks of one agent type
 agents/<type>/system-prompt.md its default standing instructions
 chart/agent/                   the Helm chart, including the Job template
-api/state-api.openapi.yaml     the State API contract
+api/forge-api.openapi.yaml     forge contract
 ```

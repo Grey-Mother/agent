@@ -87,10 +87,10 @@ during the run; a review by anyone else does not count. Any entry makes the run 
 
 ## Where it goes
 
-- To the State API, as the body of the report that ends the run, when one is configured.
+- To forge, as the body of the report that ends the run, when `forge.url` is set.
 - To the pod log, between the lines `===== AGENT OUTPUT BEGIN` and `===== AGENT OUTPUT END`.
   `node src/launch.ts output <run-id>` prints it. If you read the log yourself, take the last
   such block: text the model wrote earlier in the log can contain the same lines.
 - The first line of the outcome is the pod's termination message, visible in `kubectl describe pod`.
 
-The JSON Schema of the document is in [../api/state-api.openapi.yaml](../api/state-api.openapi.yaml).
+The JSON Schema of the document is in [../api/forge-api.openapi.yaml](../api/forge-api.openapi.yaml).

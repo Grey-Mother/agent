@@ -15,7 +15,7 @@ npm test
 
 The tests run both containers of a run on your machine. A fake OpenCode binary
 (`test/fixtures/fake-opencode.mjs`) plays the model, and small HTTP servers play GitHub, the
-LLM gateway and the State API. No cluster, no keys and no network are needed.
+LLM gateway and forge. No cluster, no keys and no network are needed.
 
 ## How the code is organized
 
@@ -34,9 +34,9 @@ LLM gateway and the State API. No cluster, no keys and no network are needed.
 - Changes to what a token can do, to input validation or to the pod's security settings need a
   test that shows the unsafe case is refused, and an update to [docs/security.md](docs/security.md)
   if the model changes.
-- Changes to the output document, the State API or the Job template placeholders are changes
+- Changes to the output document, the calls to forge or the Job template placeholders are changes
   to a contract other systems rely on. Say so in the pull request, and update
-  `api/state-api.openapi.yaml` and the docs with the code.
+  `api/forge-api.openapi.yaml` and the docs with the code.
 - Before you push: `npm run typecheck && npm test`, and `helm lint chart/agent` if you touched the chart.
 
 ## Changing a default prompt

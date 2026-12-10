@@ -18,7 +18,7 @@ export function parseOutputDocument(text: string, where: string): OutputDocument
   return value as OutputDocument;
 }
 
-/** Prints the document between marker lines. Without a State API, the launcher reads it back from the pod log. */
+/** Prints the document between marker lines. Without forge, the launcher reads it back from the pod log. */
 export function printOutputDocument(document: OutputDocument): void {
   process.stdout.write(`${OUTPUT_BEGIN_MARK} run=${document.run_id} =====\n${JSON.stringify(document, null, 2)}\n${OUTPUT_END_MARK} =====\n`);
 }

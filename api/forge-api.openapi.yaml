@@ -1,16 +1,17 @@
 openapi: 3.1.0
 info:
-  title: Agent State API
+  title: Forge API for agent runs
   version: 1.0.0
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
   description: |
-    The contract between an agent run and the service that tracks the work of a software factory:
-    where each ticket stands, and what one agent hands to the next. In Grey-Mother that service is
-    forge. This project defines the contract and implements the client.
+    The part of forge's API that an agent run calls. Forge is the Grey-Mother service that
+    tracks the work of the software factory: where each ticket stands, and what one agent hands
+    to the next. This project holds the contract and implements the client; forge implements
+    the server.
 
-    A run is a resource of its ticket. The server creates it before the run's Job starts, so it
+    A run is a resource of its ticket. Forge creates it before the run's Job starts, so it
     already knows the run's ticket and agent type; the pod only reads and reports on the run it
     was started for. A run makes at most three calls, all from the engine and never from the model:
 
@@ -22,7 +23,7 @@ info:
     3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
        status together with all outputs of the run. It is what the next agent receives from call 1.
 
-    What a server must expect:
+    What forge must expect:
 
     - A run can end without `running` first. When preparation fails (for example the plan names
       a repository outside the organization), the agent container never starts, and the prepare
@@ -35,12 +36,12 @@ info:
     - A 4xx answer is not retried. On call 1 or 2 it stops the run before any model is called. On
       call 3 the run exits with an error; the output document is still in the pod log.
 
-    The server decides what a run starts from. In a plan, code, review chain: a plan run gets a
+    Forge decides what a run starts from. In a plan, code, review chain: a plan run gets a
     task built from the ticket, a code run gets the plan run's document, a review run gets the
     code run's document.
 servers:
   - url: http://forge.grey-mother.svc:3000
-    description: Set the real address with the chart value stateApi.url
+    description: Set the real address with the chart value forge.url
 security:
   - {}
   - bearer: []
@@ -66,7 +67,7 @@ paths:
                   - { $ref: '#/components/schemas/OutputDocument' }
         '404':
           description: |
-            The run has no input: the server does not know it, it has already ended, or there is
+            The run has no input: forge does not know it, it has already ended, or there is
             nothing to continue from. The run fails without calling a model, so a pod that starts
             late does not repeat finished work.
   /v1/tickets/{ticketId}/runs/{runId}:
@@ -97,7 +98,7 @@ components:
     bearer:
       type: http
       scheme: bearer
-      description: Optional. Sent when the chart value stateApi.tokenSecret names a Secret.
+      description: Optional. Sent when the chart value forge.tokenSecret names a Secret.
   parameters:
     ticketId:
       name: ticketId
@@ -113,13 +114,13 @@ components:
     TicketId:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
-      description: The ID the server knows the ticket by. Forge uses the ticket's UUID.
+      description: The ID forge knows the ticket by, the ticket's UUID.
       examples: [35c396a1-bff2-46c2-9354-3b5216996597, FAC-12]
     RunId:
       type: string
       pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
       description: |
-        The ID the server gave the run. Also the name of the run's Kubernetes Job and the suffix
+        The ID forge gave the run, a UUID. Also the name of the run's Kubernetes Job and the suffix
         of its branch, `agent/<run id>`. A lowercase UUID fits the pattern.
       examples: [5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30, code-20261205-101500-a3f2]
     AgentType:

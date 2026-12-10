@@ -81,7 +81,7 @@ spec:
           configMap: { name: agent-__AGENT_TYPE__, optional: true }
         - name: context                 # organization docs
           configMap: { name: org-context, optional: true }
-        - name: input                   # runs started by hand: the task and, without a State API, the previous agent's output
+        - name: input                   # runs started by hand: the task and, without forge, the previous agent's output
           configMap: { name: __RUN_ID__-input, optional: true }
 
       initContainers:
@@ -97,10 +97,10 @@ spec:
             {{- with .Values.github.apiUrl }}
             - { name: GITHUB_API_URL, value: {{ . | quote }} }
             {{- end }}
-            - { name: STATE_API_URL, value: {{ .Values.stateApi.url | quote }} }
-            {{- if .Values.stateApi.tokenSecret.name }}
-            - name: STATE_API_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ .Values.stateApi.tokenSecret.name }}, key: {{ .Values.stateApi.tokenSecret.key }} } }
+            - { name: FORGE_API_URL, value: {{ .Values.forge.url | quote }} }
+            {{- if .Values.forge.tokenSecret.name }}
+            - name: FORGE_API_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.forge.tokenSecret.name }}, key: {{ .Values.forge.tokenSecret.key }} } }
             {{- end }}
           volumeMounts:
             - { name: workspace, mountPath: /workspace }
@@ -138,10 +138,10 @@ spec:
             - name: LLM_API_KEY
               valueFrom: { secretKeyRef: { name: {{ .Values.llm.keySecret.name }}, key: {{ .Values.llm.keySecret.key }} } }
             - { name: AGENT_TIMEOUT, value: {{ .Values.run.timeoutSeconds | quote }} }
-            - { name: STATE_API_URL, value: {{ .Values.stateApi.url | quote }} }
-            {{- if .Values.stateApi.tokenSecret.name }}
-            - name: STATE_API_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ .Values.stateApi.tokenSecret.name }}, key: {{ .Values.stateApi.tokenSecret.key }} } }
+            - { name: FORGE_API_URL, value: {{ .Values.forge.url | quote }} }
+            {{- if .Values.forge.tokenSecret.name }}
+            - name: FORGE_API_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.forge.tokenSecret.name }}, key: {{ .Values.forge.tokenSecret.key }} } }
             {{- end }}
             {{- with .Values.run.agent.extraEnv }}
             {{- toYaml . | nindent 12 }}

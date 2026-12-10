@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// A minimal State API server (api/state-api.openapi.yaml), for trying the contract out.
+// A minimal stand-in for forge: the calls an agent run makes to it (api/forge-api.openapi.yaml),
+// for trying the agent out without the real service.
 // It keeps everything in memory and knows one chain: plan -> code -> review.
-// It is an example, not something to run a factory on. In Grey-Mother the State API is forge.
+// It is an example, not something to run a factory on: that is what forge itself is for.
 //
-//   node examples/state-api/server.mjs            # listens on :8080
-//   PORT=9000 STATE_API_TOKEN=secret node examples/state-api/server.mjs
+//   node examples/forge-api/server.mjs            # listens on :8080
+//   PORT=9000 FORGE_API_TOKEN=secret node examples/forge-api/server.mjs
 //
 // A run reports on a run the server already knows. How runs come to exist is the server's own
 // business and not part of the contract; this example has one extra call for it:
@@ -15,7 +16,7 @@
 import { createServer } from 'node:http';
 
 const PORT = Number(process.env.PORT ?? 8080);
-const TOKEN = process.env.STATE_API_TOKEN ?? '';
+const TOKEN = process.env.FORGE_API_TOKEN ?? '';
 /** Which agent type's output a new run continues from. */
 const PREVIOUS = { code: 'plan', review: 'code' };
 const ENDED = ['succeeded', 'incomplete', 'failed'];
@@ -88,4 +89,4 @@ createServer((req, res) => {
     }
     return send(res, 404, { error: 'not found' });
   });
-}).listen(PORT, () => console.log(`State API example listening on :${PORT}`));
+}).listen(PORT, () => console.log(`forge stand-in listening on :${PORT}`));

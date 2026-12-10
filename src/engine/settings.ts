@@ -31,7 +31,7 @@ export interface Settings {
   configDir: string;
   /** ConfigMap org-context: organization docs. Optional. */
   contextSrcDir: string;
-  /** Per-run ConfigMap: task and, without a State API, input.json. Optional. */
+  /** Per-run ConfigMap: task and, without forge, input.json. Optional. */
   runInputDir: string;
   /** Secret github-app: app-id, private-key.pem, org. Mounted in prepare only. */
   githubAppDir: string;
@@ -44,8 +44,8 @@ export interface Settings {
   terminationLog: string;
   home: string;
 
-  stateApiUrl: string;
-  stateApiToken: string;
+  forgeApiUrl: string;
+  forgeApiToken: string;
 
   llmBaseUrl: string;
   llmApiKey: string;
@@ -124,8 +124,8 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     gitBaseUrl: get('GIT_BASE_URL', `https://${githubHost}`),
     terminationLog: get('TERMINATION_LOG', '/dev/termination-log'),
     home: get('HOME', homedir()),
-    stateApiUrl: get('STATE_API_URL').replace(/\/+$/, ''),
-    stateApiToken: get('STATE_API_TOKEN'),
+    forgeApiUrl: get('FORGE_API_URL').replace(/\/+$/, ''),
+    forgeApiToken: get('FORGE_API_TOKEN'),
     llmBaseUrl: get('LLM_BASE_URL').replace(/\/+$/, ''),
     llmApiKey: get('LLM_API_KEY'),
     llmModel: get('LLM_MODEL'),

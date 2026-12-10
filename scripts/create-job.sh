@@ -15,7 +15,7 @@ Start an agent run from the Job template in the cluster, and follow it.
   scripts/create-job.sh code   --from <plan-run-id>
   scripts/create-job.sh review --from <code-run-id>
   scripts/create-job.sh <type> --ticket <id> --run-id <id>
-                                                    with a State API: a run it already knows; the
+                                                    with forge: a run it already knows; the
                                                     task and the input come from it
 
 The first argument is the agent type: plan, code, review, or one you added.
@@ -27,7 +27,7 @@ Options:
   --input <file>           the same, from a saved output document
   --ticket <id>            the ticket this run belongs to
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
-  --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With a State API, the
+  --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created
   -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother
   --context <name>         the kubectl context to use (default: the current context)
@@ -122,7 +122,7 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
-# The run's input: its task, and without a State API the previous agent's output document.
+# The run's input: its task, and without forge the previous agent's output document.
 # Both go in the ConfigMap <run-id>-input, which the Job mounts.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

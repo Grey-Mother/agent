@@ -38,12 +38,13 @@ llm:
   #   modelOptions: { compatibility: { cacheFormat: anthropic } }
   modelOptions: {}
 
-# The State API: the service runs report to and get their input from (api/state-api.openapi.yaml).
-# Leave url empty to run without one: the input then comes from the run's ConfigMap and the
+# Forge: the Grey-Mother API, which runs get their input from and report to
+# (api/forge-api.openapi.yaml). For example http://forge.grey-mother.svc:3000
+# Leave url empty to run without forge: the input then comes from the run's ConfigMap and the
 # output document is printed in the pod log.
-stateApi:
+forge:
   url: ""
-  # Optional Secret with a bearer token for the State API.
+  # Secret with the bearer token forge expects from agent runs. Runs send no token without it.
   tokenSecret:
     name: ""
     key: token
@@ -113,12 +114,15 @@ networkPolicy:
     podSelector:
       matchLabels: { app.kubernetes.io/name: litellm }
     port: 4000
-  # Where the State API runs in the cluster. Used only when stateApi.url is set. Leave both
-  # selectors empty when the State API is reached over public HTTPS.
-  stateApi:
+  # Where forge runs in the cluster, so agent pods may reach it. Used only when forge.url is
+  # set. For example:
+  #   namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: grey-mother } }
+  #   podSelector: { matchLabels: { app.kubernetes.io/name: forge } }
+  # Leave both selectors empty when forge is reached over public HTTPS.
+  forge:
     namespaceSelector: {}
     podSelector: {}
-    port: 8080
+    port: 3000
   # Public HTTPS (GitHub, package registries). Private ranges and the cloud metadata address
   # are excluded, so agent pods cannot reach other cluster services or node credentials.
   publicHttps:

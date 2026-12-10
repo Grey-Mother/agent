@@ -1,6 +1,6 @@
 // Container 1 (init): prepare the run. The only container that holds the GitHub App key.
 //   1. load what the run starts from: its task and, for agent types that continue earlier work,
-//      the previous agent's output. With a State API both come from there
+//      the previous agent's output. With forge both come from there
 //   2. copy the organization context docs into the workspace
 //   3. run the agent type's own preparation: mint the short-lived tokens it needs, clone repositories
 // It exits before the agent container starts, so the App key is gone before any model runs.
@@ -14,8 +14,8 @@ import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
 import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import type { Settings } from './settings.ts';
-import { checkStateApi, fetchInput, reportEnded, stateApiEnabled } from './state-api.ts';
-import type { RunInput } from './state-api.ts';
+import { checkForge, fetchInput, reportEnded, forgeEnabled } from './forge-api.ts';
+import type { RunInput } from './forge-api.ts';
 import type { AgentType, CloneRequest, OutputDocument, PrepareContext, RepoRecord } from './types.ts';
 
 const REPO_DIR = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -25,16 +25,16 @@ function readTrimmed(file: string): string {
 }
 
 /**
- * What the run starts from. With a State API it comes from there, whatever the agent type.
+ * What the run starts from. With forge it comes from there, whatever the agent type.
  * Without one, an agent type that continues earlier work reads the previous agent's output from
  * the run's input ConfigMap.
  */
 async function loadInput(settings: Settings, type: AgentType): Promise<RunInput | null> {
-  if (stateApiEnabled(settings)) {
+  if (forgeEnabled(settings)) {
     const input = await fetchInput(settings);
-    // Also what stops a pod that starts late: the server has no input for a run that has ended.
+    // Also what stops a pod that starts late: forge has no input for a run that has ended.
     if (!input) {
-      fail(`the State API has no input for run ${settings.runId} of ticket ${settings.ticketId}: it does not know the run, the run has ended, or there is nothing to continue from`);
+      fail(`forge has no input for run ${settings.runId} of ticket ${settings.ticketId}: it does not know the run, the run has ended, or there is nothing to continue from`);
     }
     return input;
   }
@@ -135,7 +135,7 @@ function createContext(settings: Settings, owner: string, task: string, input: O
 }
 
 async function prepareRun(settings: Settings): Promise<void> {
-  checkStateApi(settings);
+  checkForge(settings);
   const type = await loadAgentType(settings);
   log(`agent type: ${settings.agentType}   run: ${settings.runId}${settings.ticketId ? `   ticket: ${settings.ticketId}` : ''}`);
 
@@ -148,13 +148,13 @@ async function prepareRun(settings: Settings): Promise<void> {
   writeFileSync(join(settings.metaDir, 'owner'), owner);
 
   // 1. Input. Only an agent type that continues earlier work treats it as a previous output;
-  // for one that starts from a task, the State API's document just carries that task.
+  // for one that starts from a task, forge's document just carries that task.
   const taskFile = join(settings.runInputDir, 'task');
   let task = existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '';
   const loaded = await loadInput(settings, type);
   let input: OutputDocument | null = null;
   if (type.input === 'previous') {
-    if (!loaded) fail(`the ${settings.agentType} agent needs the previous agent's output (input.json in the run's input ConfigMap, or a State API)`);
+    if (!loaded) fail(`the ${settings.agentType} agent needs the previous agent's output (input.json in the run's input ConfigMap, or forge)`);
     if (loaded.status !== undefined && loaded.status !== 'succeeded') {
       fail(`the previous run did not succeed (run ${loaded.run_id ?? '?'}, status: ${loaded.status}); refusing to continue from it`);
     }
@@ -187,14 +187,14 @@ async function prepareRun(settings: Settings): Promise<void> {
 
 /**
  * Prepares the run. When preparation fails, the agent container never starts, so this is the
- * only place that can tell the State API: it reports the run's output document with status failed.
+ * only place that can tell forge: it reports the run's output document with status failed.
  */
 export async function prepare(settings: Settings): Promise<void> {
   const startedAt = new Date().toISOString();
   try {
     await prepareRun(settings);
   } catch (err) {
-    if (stateApiEnabled(settings) && settings.ticketId) {
+    if (forgeEnabled(settings) && settings.ticketId) {
       const taskFile = join(settings.metaDir, 'task');
       const document: OutputDocument = {
         version: 1,
@@ -215,7 +215,7 @@ export async function prepare(settings: Settings): Promise<void> {
       try {
         await reportEnded(settings, document);
       } catch (reportError) {
-        log(`WARNING: could not report the failure to the State API: ${errorMessage(reportError)}`);
+        log(`WARNING: could not report the failure to forge: ${errorMessage(reportError)}`);
       }
     }
     throw err;

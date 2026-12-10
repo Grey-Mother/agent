@@ -43,10 +43,10 @@ whoever starts runs ──▶ Job (from the published template)
 own controller in a software factory. Both do the same thing: read the Job template the chart
 published, fill in four values, create the Job. See [docs/job-template.md](docs/job-template.md).
 
-A run gets its input from, and reports to, a **State API**. In Grey-Mother that is forge. The
-contract is small and defined here ([api/state-api.openapi.yaml](api/state-api.openapi.yaml),
-[docs/state-api.md](docs/state-api.md)). It is optional. Without one, a run prints its output
-document in the pod log and the launcher hands it to the next agent.
+A run gets its input from, and reports to, **forge**, the Grey-Mother API. The calls are few
+and their contract is kept here ([api/forge-api.openapi.yaml](api/forge-api.openapi.yaml),
+[docs/forge-api.md](docs/forge-api.md)). Forge is optional for a run. Without it, a run prints
+its output document in the pod log and the launcher hands it to the next agent.
 
 ## Requirements
 
@@ -173,7 +173,7 @@ The next run uses the new text. [examples/skills/](examples/skills/) has a skill
 - **The App key never meets a model.** It exists only in the prepare container, which exits
   before the agent container starts.
 - **Network.** Agent pods accept no inbound traffic. Outbound: the cluster's DNS servers, the
-  LLM gateway, the State API, and public HTTPS (GitHub, package registries). Other cluster
+  LLM gateway, forge, and public HTTPS (GitHub, package registries). Other cluster
   services and the cloud metadata address are blocked.
 - **Time and money.** OpenCode is stopped after 45 minutes and the pod after 55. Spend is capped
   by the gateway key's budget. A failed run is never retried automatically.
@@ -186,7 +186,7 @@ What this does not protect against, and what you must set up yourself, is in
 
 - [docs/architecture.md](docs/architecture.md): the pod, the two containers, the life of a run
 - [docs/output.md](docs/output.md): the output document and each agent type's result
-- [docs/state-api.md](docs/state-api.md): the contract with the service runs get their input from and report to (forge)
+- [docs/forge-api.md](docs/forge-api.md): the contract with the service runs get their input from and report to (forge)
 - [docs/job-template.md](docs/job-template.md): the contract for whoever starts runs
 - [docs/agent-types.md](docs/agent-types.md): adding an agent type
 - [docs/security.md](docs/security.md): the security model and its limits

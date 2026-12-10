@@ -1,5 +1,5 @@
 // Test helpers: a sandbox folder that stands in for the pod's volumes, and small HTTP servers
-// that stand in for GitHub, the LLM gateway and the State API.
+// that stand in for GitHub, the LLM gateway and forge.
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';

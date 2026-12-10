@@ -1,22 +1,23 @@
-# The State API
+# The forge API
 
 In a software factory, something has to know where each ticket stands and carry one agent's
-output to the next. This project calls that service the State API. **In Grey-Mother it is
-forge**: an agent run calls forge to get its input and to report its state.
+output to the next. In Grey-Mother that service is **forge**: an agent run calls forge to get
+its input and to report its state.
 
-This project defines the contract and implements the client. The contract is
-[../api/state-api.openapi.yaml](../api/state-api.openapi.yaml).
-[../examples/state-api/server.mjs](../examples/state-api/server.mjs) is a small in-memory server
-you can read, and try the agent against without forge.
+This page is about the part of forge's API an agent run calls. This project holds that
+contract and implements the client; forge implements the server. The contract is
+[../api/forge-api.openapi.yaml](../api/forge-api.openapi.yaml).
+[../examples/forge-api/server.mjs](../examples/forge-api/server.mjs) is a small in-memory
+stand-in you can read, and try the agent against without the real service.
 
-The State API is optional. Without one, runs still work: see [Without a State API](#without-a-state-api).
+Forge is optional for a run. Without it, runs still work: see [Without forge](#without-forge).
 
 ## A run is a resource
 
-The server creates a run before its Job starts. In Grey-Mother, forge creates the run and then
-asks the controller for a Job with that run's ID. So the server already knows which ticket and
-which agent type a run belongs to, and the pod only reads and reports on the run it was started
-for: `/v1/tickets/{ticketId}/runs/{runId}`.
+Forge creates a run before its Job starts: it creates the run, and then asks the controller
+for a Job with that run's ID. So forge already knows which ticket and which agent type a run
+belongs to, and the pod only reads and reports on the run it was started for:
+`/v1/tickets/{ticketId}/runs/{runId}`.
 
 ## The three calls
 
@@ -29,21 +30,18 @@ to make them.
 | 2 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway check passed, before OpenCode starts |
 | 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | After the result was checked. Its `status` is `succeeded`, `incomplete` or `failed` |
 
-Call 1 returns what the run starts from, and **the server decides what that is**:
+Call 1 returns what the run starts from, and **forge decides what that is**:
 
 - For an agent type that starts from a task (plan): a document with a `task`, for example
   built from the ticket. Whoever starts the Job never writes task text.
 - For an agent type that continues earlier work: the output document of the run it continues
   from. In a plan, code, review chain, a code run gets the plan run's document and a review run
   gets the code run's document. Its status must be `succeeded`.
-- 404 when the run has no input: the server does not know the run, the run has already ended,
+- 404 when the run has no input: forge does not know the run, the run has already ended,
   or there is nothing to continue from. The run then fails before any token is minted or any
   model is called, so a pod that starts late does not repeat finished work.
 
-If your system uses its own state names, such as `finish-coding`, map them on the server: a run
-of the code agent that reports `succeeded` is "finished coding".
-
-## What a server must expect
+## What forge must expect
 
 - **An end without `running`.** When preparation fails, the agent container never starts. The
   prepare container then reports the output document with status `failed`. The same happens when
@@ -60,30 +58,30 @@ of the code agent that reports `succeeded` is "finished coding".
 
 ```yaml
 # Helm values
-stateApi:
+forge:
   url: http://forge.grey-mother.svc:3000
-  tokenSecret:            # sent as "Authorization: Bearer <token>". Optional in the contract; forge requires it
-    name: state-api-token
+  tokenSecret:            # sent as "Authorization: Bearer <token>"; forge requires it
+    name: forge-api-token
     key: token
 networkPolicy:
-  stateApi:               # where it runs, so agent pods may reach it
+  forge:                  # where forge runs, so agent pods may reach it
     namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: grey-mother } }
     podSelector: { matchLabels: { app.kubernetes.io/name: forge } }
     port: 3000
 ```
 
-With a State API configured, every run needs a ticket ID and a run ID the server knows: both
-are part of every path. Whoever creates the Job passes them in (`__TICKET_ID__` and
-`__RUN_ID__` in the Job template; `--ticket` and `--run-id` in the launcher). They are the
-server's own IDs. Forge uses UUIDs for both.
+With forge configured, every run needs a ticket ID and a run ID that forge knows: both are
+part of every path. Whoever creates the Job passes them in (`__TICKET_ID__` and `__RUN_ID__` in
+the Job template; `--ticket` and `--run-id` in the launcher). They are forge's own IDs, and
+both are UUIDs.
 
 The token is present in both containers. The agent container removes it from the environment
 of OpenCode and of the commands the model runs, but that is not a hard boundary: treat the token
 as something a run could read, and give it no more rights than these three calls need.
 
-## Without a State API
+## Without forge
 
-Leave `stateApi.url` empty. Then:
+Leave `forge.url` empty. Then:
 
 - The task comes from the key `task` of the run's input ConfigMap, `<run-id>-input`.
 - The previous agent's output comes from `input.json` in the same ConfigMap. The launcher
