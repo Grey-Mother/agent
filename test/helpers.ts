@@ -54,8 +54,12 @@ export async function mockServer(...routes: Route[]): Promise<MockServer> {
   };
 }
 
-/** GitHub App endpoints: the App is installed on the organization "acme". Every minted token is recorded. */
+/** The login GitHub shows for what the test App posts. */
+export const APP_LOGIN = 'acme-agents[bot]';
+
+/** GitHub App endpoints: the App "acme-agents" is installed on the organization "acme". Every minted token is recorded. */
 export const githubAppRoutes: Route = (request) => {
+  if (request.method === 'GET' && request.path === '/app') return { body: { slug: 'acme-agents', owner: { login: 'acme' } } };
   if (request.method === 'GET' && request.path === '/orgs/acme/installation') return { body: { id: 7 } };
   if (request.method === 'POST' && request.path === '/app/installations/7/access_tokens') {
     return {

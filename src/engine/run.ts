@@ -11,7 +11,7 @@ import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.t
 import { childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
 import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import type { Settings } from './settings.ts';
-import { checkStateApi, reportFinished, reportStarted, stateApiEnabled } from './state-api.ts';
+import { checkStateApi, reportEnded, reportRunning, stateApiEnabled } from './state-api.ts';
 import type { AgentResult, AgentType, OutputDocument, RunContext } from './types.ts';
 
 function readIfExists(file: string): string | null {
@@ -78,7 +78,7 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   const prompt = `${ctx.task}\n\n---\n${type.prompt(ctx)}`;
 
   await preflight(settings);
-  if (stateApiEnabled(settings)) await reportStarted(settings, startedAt);
+  if (stateApiEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
   const run = await runOpenCode(settings, prompt, env);
@@ -165,7 +165,7 @@ export async function run(settings: Settings): Promise<OutputDocument> {
     // The log and the State API still get the document.
   }
   printOutputDocument(document);
-  if (stateApiEnabled(settings)) await reportFinished(settings, document);
+  if (stateApiEnabled(settings)) await reportEnded(settings, document);
 
   if (document.status === 'succeeded') {
     writeTerminationMessage(settings.terminationLog, outcome.message || 'done');

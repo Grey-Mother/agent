@@ -1,18 +1,18 @@
-// Client of the State API: the service a run reports to and gets its input from.
-// The contract is api/state-api.openapi.yaml. All three calls are made by the engine, outside
-// OpenCode, so they never depend on the model remembering to make them.
+// Client of the State API: the service a run gets its input from and reports to.
+// The contract is api/state-api.openapi.yaml. A run is a resource there:
+//   GET   /v1/tickets/{ticketId}/runs/{runId}/input   what the run starts from
+//   PATCH /v1/tickets/{ticketId}/runs/{runId}         {"status": "running"}, then the output document
+// All calls are made by the engine, outside OpenCode, so they never depend on the model
+// remembering to make them.
 import { fail, log } from './log.ts';
 import type { Settings } from './settings.ts';
 import type { OutputDocument } from './types.ts';
 
-export interface StartedReport {
-  version: 1;
-  run_id: string;
-  ticket_id: string;
-  agent_type: string;
-  model: string;
-  started_at: string;
-}
+/**
+ * What a run starts from: the output document of the run it continues from, or, for a run that
+ * starts from a task, a document that carries only that task.
+ */
+export type RunInput = Partial<OutputDocument>;
 
 const ATTEMPTS = 3;
 
@@ -25,7 +25,7 @@ export function checkStateApi(settings: Settings): void {
   if (stateApiEnabled(settings) && !settings.ticketId) fail('STATE_API_URL is set but TICKET_ID is empty: a run needs a ticket to report on');
 }
 
-async function request(settings: Settings, method: 'GET' | 'POST', path: string, body?: unknown): Promise<Response> {
+async function request(settings: Settings, method: 'GET' | 'PATCH', path: string, body?: unknown): Promise<Response> {
   const url = `${settings.stateApiUrl}${path}`;
   let lastError = '';
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
@@ -55,36 +55,34 @@ function runPath(settings: Settings): string {
   return `/v1/tickets/${encodeURIComponent(settings.ticketId)}/runs/${encodeURIComponent(settings.runId)}`;
 }
 
-/** The previous agent's output for this ticket. Null when the ticket has none. */
-export async function fetchInput(settings: Settings): Promise<OutputDocument | null> {
-  const path = `/v1/tickets/${encodeURIComponent(settings.ticketId)}/input?agent_type=${encodeURIComponent(settings.agentType)}&run_id=${encodeURIComponent(settings.runId)}`;
+/**
+ * What this run starts from. Null when the server has none (404): it does not know the run, the
+ * run has already ended, or there is nothing to continue from.
+ */
+export async function fetchInput(settings: Settings): Promise<RunInput | null> {
+  const path = `${runPath(settings)}/input`;
   log(`state api: GET ${path}`);
   const res = await request(settings, 'GET', path);
   if (res.status === 404) return null;
   if (!res.ok) fail(`State API GET ${path} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body: unknown = await res.json();
   if (typeof body !== 'object' || body === null || Array.isArray(body)) fail(`State API GET ${path} did not return a JSON object`);
-  return body as OutputDocument;
+  return body as RunInput;
 }
 
-export async function reportStarted(settings: Settings, startedAt: string): Promise<void> {
-  const path = `${runPath(settings)}/started`;
-  const report: StartedReport = {
-    version: 1,
-    run_id: settings.runId,
-    ticket_id: settings.ticketId,
-    agent_type: settings.agentType,
-    model: settings.llmModel,
-    started_at: startedAt,
-  };
-  log(`state api: POST ${path}`);
-  const res = await request(settings, 'POST', path, report);
-  if (!res.ok) fail(`State API POST ${path} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
+async function report(settings: Settings, body: { status: string }): Promise<void> {
+  const path = runPath(settings);
+  log(`state api: PATCH ${path} (status: ${body.status})`);
+  const res = await request(settings, 'PATCH', path, body);
+  if (!res.ok) fail(`State API PATCH ${path} (status: ${body.status}) returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
 }
 
-export async function reportFinished(settings: Settings, document: OutputDocument): Promise<void> {
-  const path = `${runPath(settings)}/finished`;
-  log(`state api: POST ${path} (status: ${document.status})`);
-  const res = await request(settings, 'POST', path, document);
-  if (!res.ok) fail(`State API POST ${path} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
+/** The work begins. */
+export function reportRunning(settings: Settings): Promise<void> {
+  return report(settings, { status: 'running' });
+}
+
+/** The run is over: its output document, whose status is succeeded, incomplete or failed. */
+export function reportEnded(settings: Settings, document: OutputDocument): Promise<void> {
+  return report(settings, document);
 }

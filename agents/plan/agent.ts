@@ -2,6 +2,8 @@
 //   GitHub access: READ-ONLY on every repository the App is installed on (it clones what it needs itself)
 //   Input:         the task
 //   Output:        result = { title, repos: [{ repo, access, base, changes }], plan_md }
+//                  A plan that changes no repository makes the run incomplete: the code agent has
+//                  nothing to implement, and its prepare would refuse such a plan.
 import { READ_PERMISSIONS } from '../../src/index.ts';
 import type { AgentType, CatalogEntry } from '../../src/index.ts';
 
@@ -69,26 +71,36 @@ const plan: AgentType = {
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) ctx.fail('_output/plan.json is not a JSON object');
 
-    // Repository names exactly as GitHub spells them.
+    // The catalog prepare saved: repository names exactly as GitHub spells them.
     const catalog = JSON.parse(ctx.readMeta('repo-catalog.json') ?? '[]') as CatalogEntry[];
-    const known = new Map(catalog.map((entry) => [entry.repo.toLowerCase(), entry.repo]));
+    const known = new Map(catalog.map((entry) => [entry.repo.toLowerCase(), entry]));
     const errors: string[] = [];
     const repos: PlanRepo[] = [];
     if (!Array.isArray(parsed.repos)) {
       errors.push('"repos" must be a list');
     } else {
+      const listed = new Set<string>();
       for (const entry of parsed.repos) {
-        const name = typeof entry?.repo === 'string' ? known.get(entry.repo.toLowerCase()) : undefined;
+        const found = typeof entry?.repo === 'string' ? known.get(entry.repo.toLowerCase()) : undefined;
         if (typeof entry?.repo !== 'string') errors.push('an entry in "repos" has no "repo"');
-        else if (!name) errors.push(`unknown repository: ${entry.repo}`);
-        else if (entry.access !== 'write' && entry.access !== 'read') errors.push(`${entry.repo}: "access" must be "write" or "read"`);
-        else repos.push({ repo: name, access: entry.access, base: typeof entry.base === 'string' ? entry.base : null, changes: String(entry.changes ?? entry.reason ?? '') });
+        else if (!found) errors.push(`unknown repository: ${entry.repo}`);
+        else if (listed.has(found.repo)) errors.push(`${found.repo} is listed more than once`);
+        else if (entry.access !== 'write' && entry.access !== 'read') errors.push(`${found.repo}: "access" must be "write" or "read"`);
+        // GitHub refuses every push to an archived repository, so the code agent could not deliver.
+        else if (entry.access === 'write' && found.archived) errors.push(`${found.repo} is archived and cannot be changed`);
+        else repos.push({ repo: found.repo, access: entry.access, base: typeof entry.base === 'string' ? entry.base : null, changes: typeof entry.changes === 'string' ? entry.changes : '' });
+        if (found) listed.add(found.repo);
       }
     }
     if (errors.length) ctx.fail(`_output/plan.json is not valid: ${errors.join('; ')}`);
 
     const result: PlanResult = { title: typeof parsed.title === 'string' ? parsed.title : '', repos, plan_md: planMd };
     const toChange = repos.filter((r) => r.access === 'write').map((r) => r.repo);
+    if (!toChange.length) {
+      // The plan itself is kept: it says why nothing changes. But the run must not count as a
+      // success, or the next agent would be started on a plan its prepare refuses.
+      return { result, status: 'incomplete', message: 'the plan changes no repository, so there is nothing for the code agent to implement' };
+    }
     return { result, message: `plan ready: ${toChange.length} repo(s) to change: ${toChange.join(', ')}` };
   },
 

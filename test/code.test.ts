@@ -13,9 +13,17 @@ let github: MockServer;
 let llm: MockServer;
 let state: MockServer;
 /** What GitHub answers when asked for the pull request of the run's branch. */
-let pullRequests: unknown[] = [];
+let pullRequests: () => unknown[] = () => [];
 /** What the State API answers when asked for the input of a code run. */
 let stateInput: unknown = null;
+const BRANCH = 'agent/code-20261208-101500-a3f2';
+const RUN_PATH = '/v1/tickets/FAC-12/runs/code-20261208-101500-a3f2';
+const pr12 = { number: 12, html_url: 'https://github.com/acme/orders/pull/12', title: '[agent] Order status', draft: true, state: 'open', merged_at: null };
+
+/** The commit a branch of the bare repository acme/<name> points at: what GitHub would have. */
+function remoteSha(box: Sandbox, name: string, branch: string): string {
+  return execFileSync('git', ['rev-parse', `refs/heads/${branch}`], { cwd: join(box.dir, 'remotes', 'acme', `${name}.git`) }).toString().trim();
+}
 
 const planOutput = (repos: unknown[]): unknown => ({
   version: 1,
@@ -27,11 +35,11 @@ const planOutput = (repos: unknown[]): unknown => ({
 });
 
 before(async () => {
-  github = await mockServer(githubAppRoutes, (request) => (request.path.startsWith('/repos/acme/orders/pulls?') ? { body: pullRequests } : undefined));
+  github = await mockServer(githubAppRoutes, (request) => (request.path.startsWith('/repos/acme/orders/pulls?') ? { body: pullRequests() } : undefined));
   llm = await mockServer(llmRoutes);
   state = await mockServer((request) => {
-    if (request.method === 'POST') return { status: 204 };
-    if (request.path.startsWith('/v1/tickets/FAC-12/input?')) return stateInput ? { body: stateInput } : undefined;
+    if (request.method === 'PATCH' && request.path === RUN_PATH) return { body: { status: request.body.status } };
+    if (request.method === 'GET' && request.path === `${RUN_PATH}/input`) return stateInput ? { body: stateInput } : undefined;
     return undefined;
   });
 });
@@ -87,6 +95,7 @@ test('code: a plan that reaches outside the organization gets no token at all', 
     [[{ repo: 'acme/../x', access: 'write' }], /bad repository name/],
     [[{ repo: 'acme/orders', access: 'write', base: '--upload-pack=evil' }], /bad base branch/],
     [[{ repo: 'acme/types', access: 'read' }], /no repository to change/],
+    [[{ repo: 'acme/orders', access: 'write' }, { repo: 'acme/Orders', access: 'read' }], /acme\/Orders is listed more than once/],
     [[], /lists no repositories/],
   ] as const) {
     const box = codeSandbox(planOutput([...repos]));
@@ -99,30 +108,34 @@ test('code: a plan that reaches outside the organization gets no token at all', 
 test('code: prepare refuses to continue from a run that did not succeed, or without any input', async () => {
   const failed = codeSandbox({ ...(planOutput(twoRepos) as object), status: 'failed' });
   await assert.rejects(prepare(failed.settings()), /the previous run did not succeed \(run plan-1, status: failed\)/);
+  // What a plan run that changes no repository ends as.
+  const nothingToDo = codeSandbox({ ...(planOutput([]) as object), status: 'incomplete' });
+  await assert.rejects(prepare(nothingToDo.settings()), /the previous run did not succeed \(run plan-1, status: incomplete\)/);
+  assert.equal(github.requests.length, 0);
   const none = codeSandbox(null);
   await assert.rejects(prepare(none.settings()), /the code agent needs the previous agent's output/);
 });
 
-test('code: with a State API, prepare fetches the plan by ticket ID', async () => {
+test('code: with a State API, prepare fetches the plan for its run', async () => {
   stateInput = planOutput([twoRepos[0]]);
   const box = codeSandbox(null, { STATE_API_URL: state.url, TICKET_ID: 'FAC-12' });
   state.requests.length = 0;
   await prepare(box.settings());
-  assert.equal(state.requests[0]?.path, '/v1/tickets/FAC-12/input?agent_type=code&run_id=code-20261208-101500-a3f2');
+  assert.equal(`${state.requests[0]?.method} ${state.requests[0]?.path}`, `GET ${RUN_PATH}/input`);
   assert.ok(existsSync(join(box.dir, 'workspace', 'orders', 'README.md')));
 
   stateInput = null;
   const empty = codeSandbox(null, { STATE_API_URL: state.url, TICKET_ID: 'FAC-12' });
-  await assert.rejects(prepare(empty.settings()), /the State API has no previous output for ticket FAC-12/);
+  await assert.rejects(prepare(empty.settings()), /the State API has no input for run code-20261208-101500-a3f2 of ticket FAC-12/);
 });
 
 test('code: a pushed branch with a pull request on GitHub is a success', async () => {
   const box = codeSandbox(planOutput(twoRepos));
   await prepare(box.settings());
   process.env.FAKE_OPENCODE_SCENARIO = 'code';
-  process.env.FAKE_BRANCH = 'agent/code-20261208-101500-a3f2';
+  process.env.FAKE_BRANCH = BRANCH;
   process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
-  pullRequests = [{ number: 12, html_url: 'https://github.com/acme/orders/pull/12', title: '[agent] Order status', draft: true, state: 'open', merged_at: null }];
+  pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', BRANCH) } }];
   github.requests.length = 0;
 
   const document = await run(box.settings());
@@ -142,13 +155,37 @@ test('code: a pushed branch with a pull request on GitHub is a success', async (
   // The commit was made with the agent's identity.
   const author = execFileSync('git', ['log', '-1', '--format=%an <%ae>'], { cwd: join(box.dir, 'workspace', 'orders') }).toString().trim();
   assert.equal(author, 'grey-mother-agent <grey-mother-agent@users.noreply.github.com>');
+  const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
+  for (const resource of ['*gh pr merge*', '*gh pr ready*']) {
+    assert.ok(config.permissions.some((rule: any) => rule.resource === resource && rule.effect === 'deny'), resource);
+  }
+});
+
+test('code: "pushed" is what GitHub has at the pull request\'s head, not what the clone says about its remote', async () => {
+  const box = codeSandbox(planOutput(twoRepos));
+  const baseSha = remoteSha(box, 'orders', 'main');
+  await prepare(box.settings());
+  // The model commits, does not push, and points "origin" at a repository of its own that has the commit.
+  process.env.FAKE_OPENCODE_SCENARIO = 'code-fake-remote';
+  process.env.FAKE_BRANCH = BRANCH;
+  pullRequests = () => [{ ...pr12, head: { sha: baseSha } }];
+
+  await assert.rejects(run(box.settings()), /incomplete: work left unpublished: acme\/orders has commits that were not pushed/);
+
+  // The clone's own view of "origin" would have passed.
+  const clone = join(box.dir, 'workspace', 'orders');
+  const git = (...args: string[]): string => execFileSync('git', args, { cwd: clone }).toString().trim();
+  assert.equal(git('ls-remote', 'origin', `refs/heads/${BRANCH}`).split('\t')[0], git('rev-parse', 'HEAD'));
+  const document = JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8'));
+  assert.equal(document.status, 'incomplete');
+  assert.equal(document.result.pull_requests.length, 1);
 });
 
 test('code: commits without a pull request make the run incomplete, whatever the model said', async () => {
   const box = codeSandbox(planOutput(twoRepos));
   await prepare(box.settings());
   process.env.FAKE_OPENCODE_SCENARIO = 'code-unpushed';
-  pullRequests = [];
+  pullRequests = () => [];
 
   await assert.rejects(run(box.settings()), /incomplete: work left unpublished: acme\/orders has commits but no pull request/);
 
@@ -162,7 +199,7 @@ test('code: nothing changed is a success with no pull requests', async () => {
   const box = codeSandbox(planOutput(twoRepos));
   await prepare(box.settings());
   process.env.FAKE_OPENCODE_SCENARIO = 'ok';
-  pullRequests = [];
+  pullRequests = () => [];
   const document = await run(box.settings());
   assert.equal(document.status, 'succeeded');
   assert.deepEqual((document.result as any).pull_requests, []);

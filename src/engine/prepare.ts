@@ -1,5 +1,6 @@
 // Container 1 (init): prepare the run. The only container that holds the GitHub App key.
-//   1. load the task and, for agent types that continue earlier work, the previous agent's output
+//   1. load what the run starts from: its task and, for agent types that continue earlier work,
+//      the previous agent's output. With a State API both come from there
 //   2. copy the organization context docs into the workspace
 //   3. run the agent type's own preparation: mint the short-lived tokens it needs, clone repositories
 // It exits before the agent container starts, so the App key is gone before any model runs.
@@ -8,13 +9,14 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import { dirname, join } from 'node:path';
 import { loadAgentType } from './agent-type.ts';
 import { git } from './exec.ts';
-import { mintToken } from './github-app.ts';
+import { appLogin, mintToken } from './github-app.ts';
 import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
 import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import type { Settings } from './settings.ts';
-import { checkStateApi, fetchInput, reportFinished, stateApiEnabled } from './state-api.ts';
-import type { CloneRequest, OutputDocument, PrepareContext, RepoRecord } from './types.ts';
+import { checkStateApi, fetchInput, reportEnded, stateApiEnabled } from './state-api.ts';
+import type { RunInput } from './state-api.ts';
+import type { AgentType, CloneRequest, OutputDocument, PrepareContext, RepoRecord } from './types.ts';
 
 const REPO_DIR = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
@@ -22,19 +24,23 @@ function readTrimmed(file: string): string {
   return readFileSync(file, 'utf8').trim();
 }
 
-/** The previous agent's output: from the State API when there is one, else from the run's input ConfigMap. */
-async function loadInput(settings: Settings): Promise<OutputDocument | null> {
-  let input: OutputDocument | null = null;
-  const file = join(settings.runInputDir, 'input.json');
+/**
+ * What the run starts from. With a State API it comes from there, whatever the agent type.
+ * Without one, an agent type that continues earlier work reads the previous agent's output from
+ * the run's input ConfigMap.
+ */
+async function loadInput(settings: Settings, type: AgentType): Promise<RunInput | null> {
   if (stateApiEnabled(settings)) {
-    input = await fetchInput(settings);
-  } else if (existsSync(file)) {
-    input = parseOutputDocument(readFileSync(file, 'utf8'), 'the input (input.json)');
+    const input = await fetchInput(settings);
+    // Also what stops a pod that starts late: the server has no input for a run that has ended.
+    if (!input) {
+      fail(`the State API has no input for run ${settings.runId} of ticket ${settings.ticketId}: it does not know the run, the run has ended, or there is nothing to continue from`);
+    }
+    return input;
   }
-  if (input && input.status !== undefined && input.status !== 'succeeded') {
-    fail(`the previous run did not succeed (run ${input.run_id ?? '?'}, status: ${input.status}); refusing to continue from it`);
-  }
-  return input;
+  const file = join(settings.runInputDir, 'input.json');
+  if (type.input === 'previous' && existsSync(file)) return parseOutputDocument(readFileSync(file, 'utf8'), 'the input (input.json)');
+  return null;
 }
 
 function createContext(settings: Settings, owner: string, task: string, input: OutputDocument | null): PrepareContext {
@@ -69,6 +75,14 @@ function createContext(settings: Settings, owner: string, task: string, input: O
     input,
     log,
     fail,
+    async appLogin() {
+      if (!existsSync(appFile('private-key.pem'))) fail(`GitHub App key not found in ${settings.githubAppDir} (the github-app Secret)`);
+      try {
+        return await appLogin(settings.githubApiUrl, readTrimmed(appFile('app-id')), readFileSync(appFile('private-key.pem'), 'utf8'));
+      } catch (err) {
+        return fail(`could not read the GitHub App's login: ${(err as Error).message}`);
+      }
+    },
     async mintToken(permissions, repos) {
       if (!existsSync(appFile('private-key.pem'))) fail(`GitHub App key not found in ${settings.githubAppDir} (the github-app Secret)`);
       try {
@@ -133,24 +147,23 @@ async function prepareRun(settings: Settings): Promise<void> {
   const owner = existsSync(ownerFile) ? readTrimmed(ownerFile) : '';
   writeFileSync(join(settings.metaDir, 'owner'), owner);
 
-  // 1. Input. An agent type that starts from a task never asks for a previous output.
+  // 1. Input. Only an agent type that continues earlier work treats it as a previous output;
+  // for one that starts from a task, the State API's document just carries that task.
   const taskFile = join(settings.runInputDir, 'task');
   let task = existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '';
+  const loaded = await loadInput(settings, type);
   let input: OutputDocument | null = null;
   if (type.input === 'previous') {
-    input = await loadInput(settings);
-    if (!input) {
-      fail(
-        stateApiEnabled(settings)
-          ? `the State API has no previous output for ticket ${settings.ticketId}; the ${settings.agentType} agent cannot start without one`
-          : `the ${settings.agentType} agent needs the previous agent's output (input.json in the run's input ConfigMap, or a State API)`,
-      );
+    if (!loaded) fail(`the ${settings.agentType} agent needs the previous agent's output (input.json in the run's input ConfigMap, or a State API)`);
+    if (loaded.status !== undefined && loaded.status !== 'succeeded') {
+      fail(`the previous run did not succeed (run ${loaded.run_id ?? '?'}, status: ${loaded.status}); refusing to continue from it`);
     }
+    input = loaded as OutputDocument;
     log(`input: output of a previous '${input.agent_type ?? '?'}' run (${input.run_id ?? '?'})`);
-    // No task given with the request: continue the previous agent's task.
-    if (!task.trim()) task = String(input.task ?? '');
     writeFileSync(join(settings.metaDir, 'input.json'), JSON.stringify(input, null, 2));
   }
+  // No task given with the request (the run's input ConfigMap): the task comes with the input.
+  if (!task.trim() && typeof loaded?.task === 'string') task = loaded.task;
   writeFileSync(join(settings.metaDir, 'task'), task);
 
   // 2. Organization context docs.
@@ -174,7 +187,7 @@ async function prepareRun(settings: Settings): Promise<void> {
 
 /**
  * Prepares the run. When preparation fails, the agent container never starts, so this is the
- * only place that can tell the State API: it reports the run as finished with status failed.
+ * only place that can tell the State API: it reports the run's output document with status failed.
  */
 export async function prepare(settings: Settings): Promise<void> {
   const startedAt = new Date().toISOString();
@@ -200,7 +213,7 @@ export async function prepare(settings: Settings): Promise<void> {
       };
       printOutputDocument(document);
       try {
-        await reportFinished(settings, document);
+        await reportEnded(settings, document);
       } catch (reportError) {
         log(`WARNING: could not report the failure to the State API: ${errorMessage(reportError)}`);
       }

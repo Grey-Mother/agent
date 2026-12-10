@@ -42,6 +42,7 @@ function validatePlan(ctx: PrepareContext): PlanEntry[] {
     else if ((repo.split('/')[0] as string).toLowerCase() !== ctx.owner.toLowerCase()) errors.push(`${repo} is not in the ${ctx.owner} organization`);
     else if (entry.access !== 'write' && entry.access !== 'read') errors.push(`${repo}: access must be "write" or "read"`);
     else if (entry.base != null && (typeof entry.base !== 'string' || !BRANCH.test(entry.base))) errors.push(`${repo}: bad base branch`);
+    else if (entries.some((e) => e.repo.toLowerCase() === repo.toLowerCase())) errors.push(`${repo} is listed more than once`);
     else entries.push({ repo, access: entry.access, base: entry.base ?? null });
   }
   if (!errors.length && !entries.some((e) => e.access === 'write')) errors.push('the plan has no repository to change (access "write")');
@@ -51,12 +52,16 @@ function validatePlan(ctx: PrepareContext): PlanEntry[] {
 
 const repoName = (repo: string): string => repo.split('/')[1] as string;
 
-async function pullRequestFor(ctx: RunContext, repo: string): Promise<PullRequest | null> {
+/** The pull request of the run's branch as GitHub has it, with the commit GitHub has at its head. */
+async function pullRequestFor(ctx: RunContext, repo: string): Promise<{ pr: PullRequest; headSha: string } | null> {
   const owner = repo.split('/')[0] as string;
   const list = await ctx.github(`/repos/${repo}/pulls?head=${encodeURIComponent(`${owner}:${ctx.settings.branch}`)}&state=all&per_page=1`);
   const pr = Array.isArray(list) ? list[0] : undefined;
   if (!pr) return null;
-  return { repo, number: pr.number, url: pr.html_url, title: pr.title, draft: Boolean(pr.draft), state: pr.merged_at ? 'merged' : pr.state };
+  return {
+    pr: { repo, number: pr.number, url: pr.html_url, title: pr.title, draft: Boolean(pr.draft), state: pr.merged_at ? 'merged' : pr.state },
+    headSha: String(pr.head?.sha ?? ''),
+  };
 }
 
 const code: AgentType = {
@@ -96,6 +101,7 @@ const code: AgentType = {
       { action: 'shell', resource: '*git push* -f*', effect: 'deny' },
       { action: 'shell', resource: '*git push*--delete*', effect: 'deny' },
       { action: 'shell', resource: '*gh pr merge*', effect: 'deny' },
+      { action: 'shell', resource: '*gh pr ready*', effect: 'deny' },
       { action: 'shell', resource: '*gh repo *', effect: 'deny' },
       { action: 'shell', resource: '*gh api *', effect: 'deny' },
     ];
@@ -135,21 +141,25 @@ const code: AgentType = {
 
     for (const r of ctx.repos.filter((repo) => repo.access === 'write')) {
       const dir = `${workspace}/${r.dir}`;
-      const pr = await pullRequestFor(ctx, r.repo);
+      const found = await pullRequestFor(ctx, r.repo);
+      const pr = found?.pr;
       const dirty = (await ctx.git(['status', '--porcelain'], dir)).stdout.trim() !== '';
       const head = (await ctx.git(['rev-parse', 'HEAD'], dir)).stdout.trim();
       let problem = '';
       if (dirty) {
         problem = 'has changes that were not committed';
-      } else if (!pr && head !== r.baseSha) {
+      } else if (!found && head !== r.baseSha) {
         problem = 'has commits but no pull request';
-      } else if (pr) {
-        const remote = (await ctx.git(['ls-remote', 'origin', `refs/heads/${branch}`], dir)).stdout.split('\t')[0]?.trim();
-        if (remote !== head) problem = 'has commits that were not pushed';
+      } else if (found && found.headSha !== head) {
+        // "Pushed" is what GitHub has at the pull request's head. Asking the clone's remote
+        // would go through .git/config, which the model can edit.
+        problem = 'has commits that were not pushed';
       }
       if (pr) {
         pullRequests.push(pr);
         ctx.log(`pull request: ${pr.url}`);
+        // Reported, not enforced: some repositories cannot have draft pull requests at all.
+        if (pr.state === 'open' && !pr.draft) ctx.log(`WARNING: ${pr.url} is not a draft`);
       }
       if (problem) {
         unpublished.push({ repo: r.repo, problem });

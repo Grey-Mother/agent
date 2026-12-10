@@ -23,14 +23,25 @@ export function printOutputDocument(document: OutputDocument): void {
   process.stdout.write(`${OUTPUT_BEGIN_MARK} run=${document.run_id} =====\n${JSON.stringify(document, null, 2)}\n${OUTPUT_END_MARK} =====\n`);
 }
 
-/** The document a run printed, cut out of its pod log. Empty string when there is none. */
+/**
+ * The document a run printed, cut out of its pod log. Empty string when there is none.
+ * It is the last complete block: the engine prints the document after the model has stopped, and
+ * text the model wrote earlier (a plan, for example) can contain the marker lines too.
+ */
 export function extractOutputDocument(podLog: string): string {
-  const lines = podLog.split('\n');
-  const begin = lines.findIndex((line) => line.startsWith(OUTPUT_BEGIN_MARK));
-  if (begin === -1) return '';
-  const end = lines.findIndex((line, index) => index > begin && line.startsWith(OUTPUT_END_MARK));
-  if (end === -1) return '';
-  return lines.slice(begin + 1, end).join('\n');
+  let last = '';
+  let block: string[] | null = null;
+  for (const line of podLog.split('\n')) {
+    if (line.startsWith(OUTPUT_BEGIN_MARK)) {
+      block = [];
+    } else if (line.startsWith(OUTPUT_END_MARK)) {
+      if (block) last = block.join('\n');
+      block = null;
+    } else if (block) {
+      block.push(line);
+    }
+  }
+  return last;
 }
 
 export function readRepos(metaDir: string): RepoRecord[] {

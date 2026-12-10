@@ -27,7 +27,7 @@ Every run ends with one JSON document. Its shape is the same for every agent typ
 | Status | Meaning | Pod exit code |
 |---|---|---|
 | `succeeded` | The work is done and the check passed | 0 |
-| `incomplete` | The agent finished, but the check found work that was not delivered | 1 |
+| `incomplete` | The agent finished, but the check found work that was not delivered. The `result` says what exists | 1 |
 | `failed` | The run did not finish: timeout, model error, invalid output, failed preparation | 1 |
 
 `error` says why the status is not `succeeded`. A failed run can still carry a `result`, for
@@ -46,7 +46,14 @@ example pull requests the agent opened before it timed out.
 ```
 
 `repos` is exactly the access the code agent gets. Repository names are spelled as GitHub
-spells them, and the run fails if the plan names a repository the organization does not have.
+spells them. The run fails if the plan names a repository the organization does not have, names
+one twice, or marks an archived one `write`.
+
+A plan that changes no repository (no entry with access `write`, or an empty list) makes the
+run `incomplete`. It is what the plan agent writes when the task needs no code change or cannot
+be done. The result still carries the plan, which says why, but the run is not a success: the
+code agent has nothing to implement and refuses to start from such a plan. So a succeeded plan
+always has at least one repository to change, and a person decides what happens to the others.
 
 **code**
 
@@ -60,7 +67,8 @@ spells them, and the run fails if the plan names a repository the organization d
 
 `pull_requests` is read from GitHub, not from what the model reported. `unpublished` lists
 repositories with uncommitted changes, commits without a pull request, or commits that were not
-pushed. Any entry makes the run `incomplete`.
+pushed: the pull request's head on GitHub is not the clone's last commit. Any entry makes the
+run `incomplete`. `draft` is reported as GitHub has it and is not enforced.
 
 **review**
 
@@ -74,14 +82,15 @@ pushed. Any entry makes the run `incomplete`.
 
 `verdict` is `approve`, `request_changes` or `comment`. It is the agent's opinion, for you or
 your factory to act on. On GitHub the agent only posts a comment review: it never approves or
-blocks a pull request. `missing` lists pull requests that got no review during the run. Any
-entry makes the run `incomplete`.
+blocks a pull request. `missing` lists pull requests that got no review from the GitHub App
+during the run; a review by anyone else does not count. Any entry makes the run `incomplete`.
 
 ## Where it goes
 
-- To the State API, as the body of the `finished` report, when one is configured.
+- To the State API, as the body of the report that ends the run, when one is configured.
 - To the pod log, between the lines `===== AGENT OUTPUT BEGIN` and `===== AGENT OUTPUT END`.
-  `node src/launch.ts output <run-id>` prints it.
+  `node src/launch.ts output <run-id>` prints it. If you read the log yourself, take the last
+  such block: text the model wrote earlier in the log can contain the same lines.
 - The first line of the outcome is the pod's termination message, visible in `kubectl describe pod`.
 
 The JSON Schema of the document is in [../api/state-api.openapi.yaml](../api/state-api.openapi.yaml).

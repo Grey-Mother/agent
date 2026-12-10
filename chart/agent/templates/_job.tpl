@@ -81,7 +81,7 @@ spec:
           configMap: { name: agent-__AGENT_TYPE__, optional: true }
         - name: context                 # organization docs
           configMap: { name: org-context, optional: true }
-        - name: input                   # this run's task and, without a State API, the previous agent's output
+        - name: input                   # runs started by hand: the task and, without a State API, the previous agent's output
           configMap: { name: __RUN_ID__-input, optional: true }
 
       initContainers:

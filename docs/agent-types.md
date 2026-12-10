@@ -17,7 +17,7 @@ folder name is the type's name: lowercase letters, digits and dashes.
 
 | Hook | Runs in | What it decides |
 |---|---|---|
-| `input` | | `'task'`: the type starts from a task. `'previous'`: it starts from the previous agent's output, and the engine fetches it |
+| `input` | | `'task'`: the type starts from a task. `'previous'`: it starts from the previous agent's output. The engine fetches either one |
 | `prepare(ctx)` | prepare | Which tokens to mint and what to clone |
 | `permissions(ctx)` | agent | Optional. Extra OpenCode permission rules for this type |
 | `prompt(ctx)` | agent | The facts of this run, added after the task: repositories, branch, where to write the output |
@@ -72,7 +72,9 @@ export default audit;
 ## Rules for hooks
 
 - **Mint the narrowest token.** `prepare` is the only place a token can be created. Ask for
-  the repositories and permissions this run needs and nothing more.
+  the repositories and permissions this run needs and nothing more. `ctx.mintToken(permissions)`
+  without a list means every repository of the installation; an empty list fails the run, so a
+  list that was filtered down to nothing can never turn into access to everything.
 - **Validate before you mint.** When the input decides which repositories get a token, check
   every entry first: the repository belongs to `ctx.owner`, the names match a strict pattern.
   The input was written by a model. See `validatePlan` in [agents/code/agent.ts](../agents/code/agent.ts).
@@ -81,8 +83,13 @@ export default audit;
 - **Check reality in `result`.** Ask GitHub and git what exists. Do not parse the model's final
   message. Return `status: 'incomplete'` when work was done but not delivered, and call
   `ctx.fail` when the output is unusable.
+- **Succeed only with something the next agent can start from.** A run that succeeds is handed
+  to the next agent, whose `prepare` refuses an input it cannot use. So the plan type returns
+  `incomplete` for a plan that changes no repository, and does not leave that for the code run
+  to fail on.
 - **Check against what the model cannot edit.** Files written with `ctx.writeMeta` in `prepare`
-  are read-only in the agent container. Files in the workspace are not.
+  are read-only in the agent container. Files in the workspace are not, and that includes each
+  clone's `.git/config`: ask the GitHub API what was pushed, not the clone's remote.
 - **Permission rules are a seat belt.** They stop the model wasting steps on things the token
   forbids anyway. The token is the control.
 

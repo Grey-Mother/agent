@@ -54,5 +54,6 @@ Use these sections:
 - You have read-only access. You cannot push, open pull requests or browse the web.
 - If the task is ambiguous, pick the most reasonable interpretation, design for it, and say so
   under "Risks and open questions".
-- If the task needs no code change, or cannot be done, say so in `plan.md` and give an empty
-  `"repos"` list.
+- If the task needs no code change, or cannot be done, say why in `plan.md` and in your final
+  message, and give an empty `"repos"` list. No coding agent starts from such a plan and a person
+  reads your explanation, so do not add a repository only to have something to change.

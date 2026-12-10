@@ -6,69 +6,76 @@ info:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
   description: |
-    The contract between an agent run and the service that tracks the work of a software factory.
-    This project defines the contract and implements the client. You implement the server.
+    The contract between an agent run and the service that tracks the work of a software factory:
+    where each ticket stands, and what one agent hands to the next. In Grey-Mother that service is
+    forge. This project defines the contract and implements the client.
 
-    A run makes at most three calls, all from the engine and never from the model:
+    A run is a resource of its ticket. The server creates it before the run's Job starts, so it
+    already knows the run's ticket and agent type; the pod only reads and reports on the run it
+    was started for. A run makes at most three calls, all from the engine and never from the model:
 
-    1. `GET  /v1/tickets/{ticketId}/input`: the prepare container fetches the previous agent's
-       output. Agent types that start from a task (plan) skip this call.
-    2. `POST /v1/tickets/{ticketId}/runs/{runId}/started`: the agent container reports that
-       the work begins, after it checked that the LLM gateway answers.
-    3. `POST /v1/tickets/{ticketId}/runs/{runId}/finished`: the agent container reports the
-       final status together with all outputs of the run. The body is the run's output document.
-       It is what the next agent receives from call 1.
+    1. `GET   /v1/tickets/{ticketId}/runs/{runId}/input`: the prepare container fetches what the
+       run starts from. Every agent type makes this call: one that starts from a task (plan) gets
+       the task, one that continues earlier work gets the previous agent's output document.
+    2. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
+       container reports that the work begins, after it checked that the LLM gateway answers.
+    3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
+       status together with all outputs of the run. It is what the next agent receives from call 1.
 
     What a server must expect:
 
-    - `finished` can arrive without `started`. When preparation fails (for example the plan
-      names a repository outside the organization), the agent container never starts, and the
-      prepare container reports the run as finished with status `failed`.
-    - Neither call may arrive at all. A pod that is killed (out of memory, node lost, the Job's
+    - A run can end without `running` first. When preparation fails (for example the plan names
+      a repository outside the organization), the agent container never starts, and the prepare
+      container reports the output document with status `failed`.
+    - No report may arrive at all. A pod that is killed (out of memory, node lost, the Job's
       deadline) reports nothing. Whoever creates the Jobs must watch them for that case.
     - The client retries a call up to 3 times on a network error or a 5xx answer, so the same
-      report can arrive more than once. Treat `runId` as the idempotency key.
-    - A 4xx answer is not retried. On `started` it stops the run before any model is called.
-      On `finished` the run exits with an error; the output document is still in the pod log.
+      report can arrive more than once. Treat `runId` as the idempotency key: answer a repeated
+      status, and any report on a run that has already ended, with 200 and change nothing.
+    - A 4xx answer is not retried. On call 1 or 2 it stops the run before any model is called. On
+      call 3 the run exits with an error; the output document is still in the pod log.
 
-    The server decides what "the previous agent's output" means for a ticket and an agent type.
-    In a plan, code, review chain: a code run gets the plan run's document, a review run gets
-    the code run's document.
+    The server decides what a run starts from. In a plan, code, review chain: a plan run gets a
+    task built from the ticket, a code run gets the plan run's document, a review run gets the
+    code run's document.
 servers:
-  - url: http://state-api.example.svc:8080
+  - url: http://forge.grey-mother.svc:3000
     description: Set the real address with the chart value stateApi.url
 security:
   - {}
   - bearer: []
 paths:
-  /v1/tickets/{ticketId}/input:
+  /v1/tickets/{ticketId}/runs/{runId}/input:
     get:
-      operationId: getInput
-      summary: The previous agent's output for this ticket
+      operationId: getRunInput
+      summary: What the run starts from
       parameters:
         - $ref: '#/components/parameters/ticketId'
-        - name: agent_type
-          in: query
-          required: true
-          description: The agent type that asks, for example `code`.
-          schema: { $ref: '#/components/schemas/AgentType' }
-        - name: run_id
-          in: query
-          required: true
-          description: The run that asks.
-          schema: { $ref: '#/components/schemas/RunId' }
+        - $ref: '#/components/parameters/runId'
       responses:
         '200':
-          description: The output document of the run this agent continues from. Its status must be `succeeded`; the client refuses any other.
+          description: |
+            For a run that starts from a task: a document with that task. The client reads only
+            `task`. For a run that continues earlier work: the output document of the run it
+            continues from. Its status must be `succeeded`; the client refuses any other.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OutputDocument' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskInput' }
+                  - { $ref: '#/components/schemas/OutputDocument' }
         '404':
-          description: The ticket has no previous output. The run fails.
-  /v1/tickets/{ticketId}/runs/{runId}/started:
-    post:
-      operationId: reportStarted
-      summary: The run begins its work
+          description: |
+            The run has no input: the server does not know it, it has already ended, or there is
+            nothing to continue from. The run fails without calling a model, so a pod that starts
+            late does not repeat finished work.
+  /v1/tickets/{ticketId}/runs/{runId}:
+    patch:
+      operationId: reportRun
+      summary: Report the run's progress
+      description: |
+        `{"status": "running"}` when the work begins. The run's output document, whose status is
+        `succeeded`, `incomplete` or `failed`, when the run is over.
       parameters:
         - $ref: '#/components/parameters/ticketId'
         - $ref: '#/components/parameters/runId'
@@ -76,25 +83,15 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/StartedReport' }
+            schema:
+              oneOf:
+                - { $ref: '#/components/schemas/RunningReport' }
+                - { $ref: '#/components/schemas/OutputDocument' }
       responses:
         '2XX':
-          description: Recorded. The body is ignored.
-  /v1/tickets/{ticketId}/runs/{runId}/finished:
-    post:
-      operationId: reportFinished
-      summary: The run is over; here are its status and outputs
-      parameters:
-        - $ref: '#/components/parameters/ticketId'
-        - $ref: '#/components/parameters/runId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/OutputDocument' }
-      responses:
-        '2XX':
-          description: Recorded. The body is ignored.
+          description: |
+            Recorded, or already known: a repeated status and a report on a run that has ended
+            change nothing. The body is ignored.
 components:
   securitySchemes:
     bearer:
@@ -116,26 +113,33 @@ components:
     TicketId:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
-      examples: [FAC-12]
+      description: The ID the server knows the ticket by. Forge uses the ticket's UUID.
+      examples: [35c396a1-bff2-46c2-9354-3b5216996597, FAC-12]
     RunId:
       type: string
       pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
-      description: Also the name of the run's Kubernetes Job.
-      examples: [code-20261205-101500-a3f2]
+      description: |
+        The ID the server gave the run. Also the name of the run's Kubernetes Job and the suffix
+        of its branch, `agent/<run id>`. A lowercase UUID fits the pattern.
+      examples: [5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30, code-20261205-101500-a3f2]
     AgentType:
       type: string
       pattern: '^[a-z][a-z0-9-]*$'
       examples: [plan, code, review]
-    StartedReport:
+    TaskInput:
       type: object
-      required: [version, run_id, ticket_id, agent_type, model, started_at]
+      description: What a run that starts from a task gets. The client reads only `task`.
+      required: [task]
       properties:
-        version: { const: 1 }
-        run_id: { $ref: '#/components/schemas/RunId' }
-        ticket_id: { $ref: '#/components/schemas/TicketId' }
-        agent_type: { $ref: '#/components/schemas/AgentType' }
-        model: { type: string, description: The model name the run asks the LLM gateway for. }
-        started_at: { type: string, format: date-time }
+        task:
+          type: string
+          description: What to do, in plain words. For example Markdown built from the ticket.
+    RunningReport:
+      type: object
+      description: The work begins. The model's name and the start time arrive with the output document.
+      required: [status]
+      properties:
+        status: { const: running }
     OutputDocument:
       type: object
       description: What every run produces, whatever its agent type.
@@ -155,7 +159,8 @@ components:
           description: |
             `succeeded`: the work is done and was checked.
             `incomplete`: the agent finished, but the check found work that was not delivered
-            (code: commits without a pull request; review: a pull request without a review).
+            (plan: a plan that changes no repository; code: commits without a pull request;
+            review: a pull request without a review).
             `failed`: the run did not finish (timeout, model error, invalid output, failed preparation).
         error:
           type: [string, 'null']
@@ -213,7 +218,9 @@ components:
         title: { type: string }
         repos:
           type: array
-          description: The repositories the code agent gets access to, and nothing else.
+          description: |
+            The repositories the code agent gets access to, and nothing else. No repository
+            appears twice. A succeeded plan has at least one with access `write`.
           items:
             type: object
             required: [repo, access, base, changes]

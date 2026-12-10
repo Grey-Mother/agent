@@ -86,8 +86,13 @@ export interface PrepareContext {
   input: OutputDocument | null;
   log(message: string): void;
   fail(message: string): never;
-  /** Mints a 1-hour token. No repository names: every repository the App is installed on. */
+  /**
+   * Mints a 1-hour token for the named repositories (names without the owner). Leave `repos`
+   * out for every repository the App is installed on. An empty list fails the run.
+   */
   mintToken(permissions: Permissions, repos?: string[]): Promise<string>;
+  /** The login the App acts under on GitHub: <app slug>[bot]. */
+  appLogin(): Promise<string>;
   /** Hands this token to the agent container. Call it at most once. */
   writeRunToken(token: string): Promise<string>;
   /** Uses a token that must not reach the agent container. The file is removed afterwards. */

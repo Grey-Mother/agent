@@ -33,20 +33,20 @@ the input of the next agent.
 whoever starts runs ──▶ Job (from the published template)
                           │
                           ├─ prepare (init container)      holds: GitHub App key
-                          │    get the previous agent's output, mint tokens, clone, exit
+                          │    get the task or the previous agent's output, mint tokens, clone, exit
                           │
                           └─ agent (main container)         holds: 1-hour GitHub token, gateway key
-                               report "started" ─▶ run OpenCode ─▶ check the result ─▶ report "finished"
+                               report "running" ─▶ run OpenCode ─▶ check the result ─▶ report the output
 ```
 
 "Whoever starts runs" is the launcher in this repository when you try things by hand, and your
 own controller in a software factory. Both do the same thing: read the Job template the chart
 published, fill in four values, create the Job. See [docs/job-template.md](docs/job-template.md).
 
-Reports go to a **State API**, a small HTTP contract this project defines and you implement
-([api/state-api.openapi.yaml](api/state-api.openapi.yaml), [docs/state-api.md](docs/state-api.md)).
-It is optional. Without one, a run prints its output document in the pod log and the launcher
-hands it to the next agent.
+A run gets its input from, and reports to, a **State API**. In Grey-Mother that is forge. The
+contract is small and defined here ([api/state-api.openapi.yaml](api/state-api.openapi.yaml),
+[docs/state-api.md](docs/state-api.md)). It is optional. Without one, a run prints its output
+document in the pod log and the launcher hands it to the next agent.
 
 ## Requirements
 
@@ -172,9 +172,9 @@ The next run uses the new text. [examples/skills/](examples/skills/) has a skill
   in order to push. What it can do is what the token allows, for one hour.
 - **The App key never meets a model.** It exists only in the prepare container, which exits
   before the agent container starts.
-- **Network.** Agent pods accept no inbound traffic. Outbound: DNS, the LLM gateway, the State
-  API, and public HTTPS (GitHub, package registries). Other cluster services and the cloud
-  metadata address are blocked.
+- **Network.** Agent pods accept no inbound traffic. Outbound: the cluster's DNS servers, the
+  LLM gateway, the State API, and public HTTPS (GitHub, package registries). Other cluster
+  services and the cloud metadata address are blocked.
 - **Time and money.** OpenCode is stopped after 45 minutes and the pod after 55. Spend is capped
   by the gateway key's budget. A failed run is never retried automatically.
 - **No root, no Kubernetes access.** uid 1000, all capabilities dropped, no service account token.
@@ -186,7 +186,7 @@ What this does not protect against, and what you must set up yourself, is in
 
 - [docs/architecture.md](docs/architecture.md): the pod, the two containers, the life of a run
 - [docs/output.md](docs/output.md): the output document and each agent type's result
-- [docs/state-api.md](docs/state-api.md): the contract for the service runs report to
+- [docs/state-api.md](docs/state-api.md): the contract with the service runs get their input from and report to (forge)
 - [docs/job-template.md](docs/job-template.md): the contract for whoever starts runs
 - [docs/agent-types.md](docs/agent-types.md): adding an agent type
 - [docs/security.md](docs/security.md): the security model and its limits

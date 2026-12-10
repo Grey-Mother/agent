@@ -9,20 +9,21 @@ The same six stages happen for every run.
    launcher, or a controller that consumes a queue. The request names an agent type and,
    in a factory, the ticket it belongs to. A request for the plan agent also carries the task.
 2. **The Job is created** from the template the Helm chart published
-   ([job-template.md](job-template.md)). For a run that starts from a task, the task text goes
-   into a ConfigMap named `<run-id>-input`.
-3. **prepare gets the run ready.** For agent types that continue earlier work, it gets the
-   previous agent's output: from the State API by ticket ID, or from the input ConfigMap. It
+   ([job-template.md](job-template.md)). For a run started by hand, the task text goes into a
+   ConfigMap named `<run-id>-input`.
+3. **prepare gets the run ready.** It gets what the run starts from: the task and, for agent
+   types that continue earlier work, the previous agent's output. Both come from the State API
+   (forge, in Grey-Mother) when there is one, and from the input ConfigMap otherwise. It
    validates that output, mints the GitHub tokens this run needs, clones the repositories,
    copies the organization docs into the workspace, and exits.
 4. **The agent container starts.** It installs the agent type's system prompt, skills and
    permission rules into OpenCode, checks that the LLM gateway answers and offers the model,
-   and reports `started` to the State API.
+   and reports the run as `running` to the State API.
 5. **OpenCode does the work.** It asks the model what to do, runs the tool the model picked,
    sends the result back, and repeats until the task is done or the timeout hits.
 6. **The work is checked and reported.** A check written for the agent type looks at what
    really exists. The engine builds the [output document](output.md), prints it, and reports
-   `finished` to the State API with the document as the body.
+   it to the State API, which ends the run there.
 
 ## The two containers
 
@@ -66,7 +67,7 @@ and the reason the pod's deadline must stay under an hour.
 | `/out` | emptyDir | not mounted | write | OpenCode's events and log, `output.json` |
 | `/config` | ConfigMap `agent-<type>`, optional | not mounted | read-only | Overrides: the system prompt, extra skills |
 | `/context` | ConfigMap `org-context`, optional | read-only | not mounted | Organization docs |
-| `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | The task and, without a State API, the previous output |
+| `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | For runs started by hand: the task and, without a State API, the previous output |
 
 ## What an agent is told
 
@@ -85,12 +86,14 @@ OpenCode runs headless: one command, no screen, no person. It starts, works and 
 code, which is the shape of a Kubernetes Job. It speaks the OpenAI-compatible API, so it is not
 tied to one model vendor. Its version is pinned in the Dockerfile.
 
-The engine writes OpenCode's config at system level (`/etc/opencode`), where a config file
+The engine writes OpenCode's config at system level (`/etc/opencode`), so that a config file
 inside a cloned repository cannot loosen it. Rules for every agent type: no questions, no web
 fetch or search, no `sudo`, no files outside the workspace except `/tmp` and the package cache.
 Each agent type adds its own, for example no `gh pr merge` for the code agent.
 
-These rules reduce accidents. They are not the security boundary. See [security.md](security.md).
+These rules reduce accidents. They are not the security boundary: the engine and the model run
+as the same user in the agent container, so that file is not protected from a model that sets
+out to rewrite it. See [security.md](security.md).
 
 ## Source layout
 

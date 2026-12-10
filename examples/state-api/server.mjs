@@ -1,20 +1,28 @@
 #!/usr/bin/env node
 // A minimal State API server (api/state-api.openapi.yaml), for trying the contract out.
 // It keeps everything in memory and knows one chain: plan -> code -> review.
-// It is an example, not something to run a factory on.
+// It is an example, not something to run a factory on. In Grey-Mother the State API is forge.
 //
 //   node examples/state-api/server.mjs            # listens on :8080
 //   PORT=9000 STATE_API_TOKEN=secret node examples/state-api/server.mjs
+//
+// A run reports on a run the server already knows. How runs come to exist is the server's own
+// business and not part of the contract; this example has one extra call for it:
+//
+//   curl -X POST localhost:8080/v1/tickets/FAC-12/runs -H 'Content-Type: application/json' \
+//     -d '{"agent_type": "plan", "task": "Add GET /orders/:id/status."}'
+//   -> {"run_id": "plan-1"}    start the Job with: --ticket FAC-12 --run-id plan-1
 import { createServer } from 'node:http';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const TOKEN = process.env.STATE_API_TOKEN ?? '';
 /** Which agent type's output a new run continues from. */
 const PREVIOUS = { code: 'plan', review: 'code' };
+const ENDED = ['succeeded', 'incomplete', 'failed'];
 
-/** ticket id -> { started: Map<run id, report>, finished: Map<run id, output document> } */
+/** ticket id -> { task, runs: Map<run id, { agent_type, status, output }> } */
 const tickets = new Map();
-const ticket = (id) => tickets.get(id) ?? tickets.set(id, { started: new Map(), finished: new Map() }).get(id);
+const ticket = (id) => tickets.get(id) ?? tickets.set(id, { task: '', runs: new Map() }).get(id);
 
 function send(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -26,30 +34,57 @@ createServer((req, res) => {
   req.on('data', (chunk) => (raw += chunk));
   req.on('end', () => {
     const url = new URL(req.url, 'http://localhost');
-    console.log(`${req.method} ${url.pathname}${url.search}`);
+    console.log(`${req.method} ${url.pathname}`);
     if (TOKEN && req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'bad token' });
-
-    const input = /^\/v1\/tickets\/([^/]+)\/input$/.exec(url.pathname);
-    if (req.method === 'GET' && input) {
-      const previous = PREVIOUS[url.searchParams.get('agent_type')];
-      // The latest successful run of the previous agent type on this ticket.
-      const documents = [...ticket(decodeURIComponent(input[1])).finished.values()];
-      const found = documents.reverse().find((d) => d.agent_type === previous && d.status === 'succeeded');
-      return found ? send(res, 200, found) : send(res, 404, { error: 'no previous output' });
-    }
-
-    const report = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)\/(started|finished)$/.exec(url.pathname);
-    if (req.method === 'POST' && report) {
-      let body;
+    let body;
+    if (raw) {
       try {
         body = JSON.parse(raw);
       } catch {
         return send(res, 400, { error: 'the body is not JSON' });
       }
-      // The run id is the idempotency key: a repeated report replaces the earlier one.
-      ticket(decodeURIComponent(report[1]))[report[3]].set(decodeURIComponent(report[2]), body);
-      if (report[3] === 'finished') console.log(`  ${body.agent_type} run ${body.run_id}: ${body.status}${body.error ? ` (${body.error})` : ''}`);
-      return send(res, 204);
+    }
+
+    // Not part of the contract: create a run, so there is one to start a Job for.
+    const create = /^\/v1\/tickets\/([^/]+)\/runs$/.exec(url.pathname);
+    if (req.method === 'POST' && create) {
+      const found = ticket(decodeURIComponent(create[1]));
+      if (typeof body?.agent_type !== 'string') return send(res, 400, { error: 'agent_type is required' });
+      if (typeof body.task === 'string') found.task = body.task;
+      const runId = `${body.agent_type}-${found.runs.size + 1}`;
+      found.runs.set(runId, { agent_type: body.agent_type, status: 'requested', output: null });
+      return send(res, 201, { run_id: runId });
+    }
+
+    const match = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)(\/input)?$/.exec(url.pathname);
+    if (!match) return send(res, 404, { error: 'not found' });
+    const found = ticket(decodeURIComponent(match[1]));
+    const run = found.runs.get(decodeURIComponent(match[2]));
+    if (!run) return send(res, 404, { error: 'no such run' });
+
+    if (req.method === 'GET' && match[3]) {
+      // A run that has ended has no input, so a pod that starts late does not repeat the work.
+      if (ENDED.includes(run.status)) return send(res, 404, { error: 'the run has ended' });
+      const previous = PREVIOUS[run.agent_type];
+      // A run that starts from a task gets the ticket's task.
+      if (!previous) return found.task ? send(res, 200, { task: found.task }) : send(res, 404, { error: 'the ticket has no task' });
+      // Any other run gets the output of the latest succeeded run of the previous agent type.
+      const outputs = [...found.runs.values()].filter((r) => r.agent_type === previous && r.status === 'succeeded');
+      return outputs.length ? send(res, 200, outputs.at(-1).output) : send(res, 404, { error: 'no previous output' });
+    }
+
+    if (req.method === 'PATCH' && !match[3]) {
+      if (body?.status !== 'running' && !ENDED.includes(body?.status)) return send(res, 400, { error: 'unknown status' });
+      // The run id is the idempotency key: a repeated report, or any report on a run that has
+      // ended, is answered 200 and changes nothing. A run may end without running first.
+      if (!ENDED.includes(run.status)) {
+        run.status = body.status;
+        if (ENDED.includes(body.status)) {
+          run.output = body;
+          console.log(`  ${run.agent_type} run ${match[2]}: ${body.status}${body.error ? ` (${body.error})` : ''}`);
+        }
+      }
+      return send(res, 200, { run_id: decodeURIComponent(match[2]), status: run.status });
     }
     return send(res, 404, { error: 'not found' });
   });

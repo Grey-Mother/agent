@@ -93,6 +93,19 @@ context: {}
 
 networkPolicy:
   enabled: true
+  # Where the cluster's DNS runs. Agent pods may reach these peers on port 53, and nothing else
+  # on that port. A list of NetworkPolicy peers; it must not be empty.
+  # The default matches CoreDNS and kube-dns as most clusters run them. Check yours with:
+  #   kubectl -n kube-system get pods -l k8s-app=kube-dns
+  # If pods resolve through NodeLocal DNSCache, add its address, for example:
+  #   - ipBlock: { cidr: 169.254.20.10/32 }
+  # A DNS server on another port (OpenShift: 5353) needs its own rule in extraEgress.
+  dns:
+    to:
+      - namespaceSelector:
+          matchLabels: { kubernetes.io/metadata.name: kube-system }
+        podSelector:
+          matchLabels: { k8s-app: kube-dns }
   # Where the LLM gateway runs. Agent pods may reach it on this port.
   llm:
     namespaceSelector:

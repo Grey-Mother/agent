@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import { REVIEW_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { createPullRequestRef, createRemote, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
+import { APP_LOGIN, createPullRequestRef, createRemote, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
 import type { MockServer, Sandbox } from './helpers.ts';
 
 let github: MockServer;
@@ -58,6 +58,8 @@ test('review: prepare mints a token that can comment but not push, and checks ou
   assert.equal(readFileSync(join(clone, 'feature.txt'), 'utf8'), 'proposed change\n');
   const targets = JSON.parse(readFileSync(join(box.dir, 'meta', 'pull-requests.json'), 'utf8'));
   assert.deepEqual(targets, [{ repo: 'acme/orders', number: 12, url: pr12.url, dir: 'orders', base: 'main', head_sha: headSha }]);
+  // Who the reviews will be posted as: the check at the end looks for this author.
+  assert.equal(readFileSync(join(box.dir, 'meta', 'app-login'), 'utf8'), APP_LOGIN);
 });
 
 test('review: pull requests outside the organization, or with a URL that does not match the repository, get no token', async () => {
@@ -79,10 +81,12 @@ test('review: a review posted during the run plus a verdict is a success', async
   await prepare(box.settings());
   process.env.FAKE_OPENCODE_SCENARIO = 'review';
   process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
+  const now = new Date(Date.now() + 1000).toISOString();
   reviews = [
-    { submitted_at: '2020-01-01T00:00:00Z', user: { type: 'Bot' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-1' },
-    { submitted_at: new Date(Date.now() + 1000).toISOString(), user: { type: 'User' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-2' },
-    { submitted_at: new Date(Date.now() + 1000).toISOString(), user: { type: 'Bot' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-3' },
+    { submitted_at: '2020-01-01T00:00:00Z', user: { login: APP_LOGIN, type: 'Bot' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-1' },
+    { submitted_at: now, user: { login: 'someone', type: 'User' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-2' },
+    { submitted_at: now, user: { login: 'Acme-Agents[bot]', type: 'Bot' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-3' },
+    { submitted_at: now, user: { login: 'another-app[bot]', type: 'Bot' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-4' },
   ];
 
   const document = await run(box.settings());
@@ -103,7 +107,11 @@ test('review: a verdict without a review on GitHub makes the run incomplete', as
   const box = reviewSandbox(codeOutput([pr12]));
   await prepare(box.settings());
   process.env.FAKE_OPENCODE_SCENARIO = 'review';
-  reviews = [{ submitted_at: '2020-01-01T00:00:00Z', user: { type: 'Bot' }, html_url: 'old' }];
+  // An old review by the App, and one posted during the run by another bot: neither is this run's.
+  reviews = [
+    { submitted_at: '2020-01-01T00:00:00Z', user: { login: APP_LOGIN, type: 'Bot' }, html_url: 'old' },
+    { submitted_at: new Date(Date.now() + 1000).toISOString(), user: { login: 'another-app[bot]', type: 'Bot' }, html_url: 'not ours' },
+  ];
 
   await assert.rejects(run(box.settings()), /incomplete: review missing: https:\/\/github\.com\/acme\/orders\/pull\/12 has no review on GitHub from this run/);
   const document = JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8'));

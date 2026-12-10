@@ -24,10 +24,17 @@ switch (scenario) {
     break;
   case 'code':
   case 'code-unpushed':
+  case 'code-fake-remote':
     writeFileSync('orders/status.txt', 'new endpoint\n');
     git('orders', 'add', '-A');
     git('orders', 'commit', '-m', 'Add order status');
     if (scenario === 'code') git('orders', 'push', '-u', 'origin', process.env.FAKE_BRANCH);
+    if (scenario === 'code-fake-remote') {
+      // Nothing reaches the real repository: "origin" now names a repository of the model's own.
+      git('.', 'init', '--quiet', '--bare', 'fake-remote.git');
+      git('orders', 'remote', 'set-url', 'origin', `${process.cwd()}/fake-remote.git`);
+      git('orders', 'push', '--quiet', 'origin', process.env.FAKE_BRANCH);
+    }
     break;
   case 'review':
     mkdirSync('_output', { recursive: true });

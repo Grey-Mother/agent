@@ -17,7 +17,8 @@ const USAGE = `Start an agent run and follow it.
   agent-launch code   --repo acme/orders@main --task "..." no plan: you name the repositories
   agent-launch review --from <code-run-id>                 review the pull requests of that run
   agent-launch review --pr https://github.com/acme/orders/pull/12 --task "..."
-  agent-launch <type> --ticket <id>                        with a State API: the input comes from it
+  agent-launch <type> --ticket <id> --run-id <id>          with a State API: a run it already knows;
+                                                           the task and the input come from it
   agent-launch output <run-id>                             print a finished run's output document
 
 The first argument is the agent type: plan, code, review, or one you added.
@@ -31,6 +32,8 @@ Options:
   --context-repo org/name  with --repo: a repository the agent may only read (repeatable)
   --pr <url>               review without a code run: this pull request (repeatable)
   --ticket <id>            the ticket this run belongs to
+  --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With a State API, the
+                           ID of the run it created
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
   -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother
   --template-file <path>   read the Job template from a file and not from the cluster
@@ -142,6 +145,7 @@ async function main(): Promise<void> {
       'context-repo': { type: 'string', multiple: true },
       pr: { type: 'string', multiple: true },
       ticket: { type: 'string' },
+      'run-id': { type: 'string' },
       model: { type: 'string' },
       namespace: { type: 'string', short: 'n' },
       'template-file': { type: 'string' },
@@ -175,7 +179,7 @@ async function main(): Promise<void> {
   if (contextRepos.length && !repos.length) fail('--context-repo needs --repo');
 
   let task = values['task-file'] ? readFileSync(values['task-file'], 'utf8') : (values.task ?? '');
-  const runId = newRunId(agentType);
+  const runId = values['run-id'] ?? newRunId(agentType);
   const { template, defaultModel } = loadTemplate(values['template-file']);
   const model = values.model ?? defaultModel;
   if (!model) fail('no model: pass --model, or set llm.defaultModel in the Helm chart');

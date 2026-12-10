@@ -14,7 +14,9 @@ Start an agent run from the Job template in the cluster, and follow it.
   scripts/create-job.sh plan   --task "Add the ability to create new user types"
   scripts/create-job.sh code   --from <plan-run-id>
   scripts/create-job.sh review --from <code-run-id>
-  scripts/create-job.sh <type> --ticket <id>        with a State API: the input comes from it
+  scripts/create-job.sh <type> --ticket <id> --run-id <id>
+                                                    with a State API: a run it already knows; the
+                                                    task and the input come from it
 
 The first argument is the agent type: plan, code, review, or one you added.
 
@@ -25,7 +27,8 @@ Options:
   --input <file>           the same, from a saved output document
   --ticket <id>            the ticket this run belongs to
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
-  --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>
+  --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With a State API, the
+                           ID of the run it created
   -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother
   --context <name>         the kubectl context to use (default: the current context)
   --template-file <path>   read the Job template from a file and not from the cluster
@@ -127,9 +130,14 @@ trap 'rm -rf "$tmp"' EXIT
 if [ -n "$FROM" ]; then
   check 'run id' "$FROM" '^[a-z0-9][a-z0-9-]{0,62}$'
   # The agent container prints the document; when preparation fails, the prepare container does.
+  # Take the last complete block: the engine prints the document after the model has stopped, and
+  # text the model wrote earlier can contain the marker lines too.
   for container in agent prepare; do
     kube logs "job/$FROM" -c "$container" 2>/dev/null |
-      awk '/^===== AGENT OUTPUT BEGIN/ { on = 1; next } /^===== AGENT OUTPUT END/ { exit } on' >"$tmp/input.json" || true
+      awk '/^===== AGENT OUTPUT BEGIN/ { on = 1; block = ""; next }
+           /^===== AGENT OUTPUT END/ { if (on) last = block; on = 0; next }
+           on { block = block $0 "\n" }
+           END { printf "%s", last }' >"$tmp/input.json" || true
     [ ! -s "$tmp/input.json" ] || break
   done
   [ -s "$tmp/input.json" ] || die "no output found for run $FROM (still running, failed early, or its pod is gone)"

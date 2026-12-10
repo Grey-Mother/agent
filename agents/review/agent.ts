@@ -69,15 +69,17 @@ function validatePullRequests(ctx: PrepareContext): { repo: string; number: numb
   return targets;
 }
 
-async function latestReview(ctx: RunContext, target: Target): Promise<any | null> {
-  // A review counts when it was submitted during this run (one minute of clock drift allowed).
+async function latestReview(ctx: RunContext, target: Target, appLogin: string): Promise<any | null> {
+  // A review counts when the App posted it during this run (one minute of clock drift allowed).
+  // Other bots review pull requests too, so the author must be the App itself.
   const since = Date.parse(ctx.startedAt) - 60_000;
   let found: any | null = null;
   for (let page = 1; page <= 10; page++) {
     const reviews = await ctx.github(`/repos/${target.repo}/pulls/${target.number}/reviews?per_page=100&page=${page}`);
     if (!Array.isArray(reviews)) break;
     for (const review of reviews) {
-      if (review?.submitted_at && Date.parse(review.submitted_at) >= since && review.user?.type === 'Bot') found = review;
+      const byApp = typeof review?.user?.login === 'string' && review.user.login.toLowerCase() === appLogin;
+      if (byApp && review.submitted_at && Date.parse(review.submitted_at) >= since) found = review;
     }
     if (reviews.length < 100) break;
   }
@@ -89,6 +91,8 @@ const review: AgentType = {
 
   async prepare(ctx) {
     const pullRequests = validatePullRequests(ctx);
+    // Who the agent's reviews will be posted as, kept where the agent cannot edit it.
+    ctx.writeMeta('app-login', await ctx.appLogin());
     const names = pullRequests.map((pr) => pr.repo.split('/')[1] as string);
     ctx.log(`minting a review token (read code, write pull requests) for: ${names.join(' ')}`);
     const tokenFile = await ctx.writeRunToken(await ctx.mintToken(REVIEW_PERMISSIONS, names));
@@ -151,6 +155,8 @@ const review: AgentType = {
 
   async result(ctx) {
     const targets = JSON.parse(ctx.readMeta('pull-requests.json') ?? '[]') as Target[];
+    const appLogin = (ctx.readMeta('app-login') ?? '').trim().toLowerCase();
+    if (!appLogin) ctx.fail('prepare did not record the GitHub App\'s login');
     const text = ctx.readOutputFile('review.json');
     if (!text?.trim()) ctx.fail('the agent did not write _output/review.json');
     let parsed: any;
@@ -165,7 +171,7 @@ const review: AgentType = {
     const missing: ReviewResult['missing'] = [];
     for (const target of targets) {
       const written = (parsed.reviews as any[]).find((r) => typeof r?.repo === 'string' && r.repo.toLowerCase() === target.repo.toLowerCase());
-      const posted = await latestReview(ctx, target);
+      const posted = await latestReview(ctx, target, appLogin);
       let problem = '';
       if (!posted) problem = 'has no review on GitHub from this run';
       else if (!written) problem = 'has no entry in _output/review.json';

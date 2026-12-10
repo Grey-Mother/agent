@@ -1,6 +1,9 @@
 {{- if .Values.networkPolicy.enabled }}
-# Agent pods: no inbound traffic at all. Outbound only to DNS, the LLM gateway, the State API
-# (when there is one) and public HTTPS. Needs a CNI that enforces NetworkPolicy.
+# Agent pods: no inbound traffic at all. Outbound only to the cluster's DNS, the LLM gateway, the
+# State API (when there is one) and public HTTPS. Needs a CNI that enforces NetworkPolicy.
+{{- if not .Values.networkPolicy.dns.to }}
+{{- fail "networkPolicy.dns.to is empty: that would open port 53 to every address, inside the cluster too. Name where DNS runs." }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -14,7 +17,10 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress: []
   egress:
-    - ports:
+    {{- /* Port 53 only to the DNS servers: open to everyone, it would reach any service in the cluster that listens on 53. */}}
+    - to:
+        {{- toYaml .Values.networkPolicy.dns.to | nindent 8 }}
+      ports:
         - { port: 53, protocol: UDP }
         - { port: 53, protocol: TCP }
     - to:

@@ -47,6 +47,10 @@ RUN npm install -g --allow-scripts=@opencode/cli @opencode/cli@${OPENCODE_VERSIO
 COPY --from=build /build/dist/ /opt/agent/
 COPY package.json /opt/agent/package.json
 
+# /etc/opencode is where the engine writes OpenCode's config when the agent container starts,
+# so uid 1000 owns it. The model runs as that same user: the folder is out of reach of a config
+# file in a cloned repository, not of the model itself (see docs/security.md).
+#
 # The pod's volumes are owned by root with group 1000, while the containers run as uid 1000:
 # git would refuse a repository directly in /workspace as "dubious ownership". Repositories are
 # cloned into /workspace/<name> (owned by uid 1000), so this only matters if something runs git

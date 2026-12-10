@@ -1,7 +1,8 @@
 // Mint a short-lived GitHub token limited to specific repositories and permissions.
 //
 // The master key is a GitHub App's private key (not a personal access token). Each token:
-//   - works only on the repositories asked for (or on every repository the App is installed on)
+//   - works only on the repositories asked for. Every repository the App is installed on only
+//     when no list is given at all; an empty list is an error, never "all"
 //   - has only the permissions asked for, which can never be wider than the App's own
 //   - expires after 1 hour (GitHub's fixed lifetime for these tokens)
 //
@@ -37,7 +38,11 @@ export interface MintRequest {
   apiUrl: string;
   /** The organization (or user account) the App is installed on. */
   owner: string;
-  /** Repository names without the owner. Empty or missing: every repository of the installation. */
+  /**
+   * Repository names without the owner. Leave it out (undefined) for every repository of the
+   * installation. An empty list is refused: a list that was filtered down to nothing must never
+   * turn into access to everything.
+   */
   repos?: string[];
   appId: string;
   privateKey: string;
@@ -115,11 +120,22 @@ async function findInstallation(apiUrl: string, owner: string, jwt: string): Pro
   );
 }
 
+/** The login the App acts under on GitHub (reviews, comments, commits through the API): <slug>[bot]. */
+export async function appLogin(apiUrl: string, appId: string, privateKey: string): Promise<string> {
+  const app = await call(apiUrl, 'GET', '/app', createAppJwt(appId, privateKey));
+  if (typeof app.slug !== 'string' || !app.slug) throw new Error('GitHub did not return the App\'s slug (GET /app)');
+  return `${app.slug}[bot]`;
+}
+
 /** Create a 1-hour token limited to `repos` in `owner`, with `permissions`. */
 export async function mintToken(req: MintRequest): Promise<MintedToken> {
+  const scoped = req.repos !== undefined;
+  // Checked before anything is sent: [] must not be read as "no list", which GitHub takes as all.
+  if (scoped && req.repos?.length === 0) {
+    throw new Error('the list of repositories is empty. An empty list is never "every repository": leave the list out to ask for all of them');
+  }
   const jwt = createAppJwt(req.appId, req.privateKey);
   const installationId = await findInstallation(req.apiUrl, req.owner, jwt);
-  const scoped = Boolean(req.repos?.length);
   const result = await call(req.apiUrl, 'POST', `/app/installations/${installationId}/access_tokens`, jwt, {
     ...(scoped ? { repositories: req.repos } : {}),
     permissions: req.permissions,
