@@ -1,10 +1,13 @@
 // Agent type "code": implement a plan and open draft pull requests.
 //   GitHub access: WRITE on the plan's "write" repositories only. Its "read" repositories are
 //                  cloned for it; the agent gets no token for them.
-//   Input:         the plan agent's output (or a minimal one the launcher builds from --repo)
+//   Input:         the plan agent's output (or a minimal one the launcher builds from --repo).
+//                  Fix mode: forge adds result.fix = { branch, pull_requests: [{ repo, url }] }, the
+//                  pull requests an earlier code run opened. The run then pushes to that branch and
+//                  fixes the pull requests' unresolved review threads instead of opening new ones.
 //   Output:        result = { branch, pull_requests: [{ repo, number, url, title, draft, state }], unpublished: [...] }
 import { READ_PERMISSIONS, WRITE_PERMISSIONS } from '../../src/index.ts';
-import type { AgentType, PrepareContext, RunContext } from '../../src/index.ts';
+import type { AgentType, PermissionRule, PrepareContext, RunContext } from '../../src/index.ts';
 
 export interface PullRequest {
   repo: string;
@@ -52,10 +55,39 @@ function validatePlan(ctx: PrepareContext): PlanEntry[] {
 
 const repoName = (repo: string): string => repo.split('/')[1] as string;
 
+interface Fix {
+  branch: string;
+  /** Lowercased owner/name of the repositories that have a pull request to fix. */
+  repos: Set<string>;
+}
+
+/** Fix mode's input decides which branch gets pushed to, so it is checked as strictly as the plan. */
+function fixOf(ctx: PrepareContext | RunContext): Fix | null {
+  const fix = (ctx.input?.result as any)?.fix;
+  if (fix == null) return null;
+  const errors: string[] = [];
+  if (typeof fix.branch !== 'string' || !BRANCH.test(fix.branch)) errors.push(`bad branch: ${JSON.stringify(fix.branch)}`);
+  const list: unknown[] = Array.isArray(fix.pull_requests) ? fix.pull_requests : [];
+  if (!list.length) errors.push('it lists no pull requests');
+  const repos = new Set<string>();
+  for (const pr of list as any[]) {
+    const repo: unknown = pr?.repo;
+    const prefix = typeof repo === 'string' ? `https://${ctx.settings.githubHost}/${repo}/pull/`.toLowerCase() : '';
+    if (typeof repo !== 'string' || !REPO.test(repo)) errors.push(`bad repository name: ${JSON.stringify(repo)}`);
+    else if (typeof pr.url !== 'string' || !pr.url.toLowerCase().startsWith(prefix)) errors.push(`${repo}: bad pull request URL`);
+    else repos.add(repo.toLowerCase());
+  }
+  if (errors.length) ctx.fail(`cannot use this fix input: ${errors.join('; ')}`);
+  return { branch: fix.branch, repos };
+}
+
+/** The branch this run pushes to: the pull requests' branch in fix mode, else agent/<run-id>. */
+const branchOf = (ctx: RunContext): string => fixOf(ctx)?.branch ?? ctx.settings.branch;
+
 /** The pull request of the run's branch as GitHub has it, with the commit GitHub has at its head. */
 async function pullRequestFor(ctx: RunContext, repo: string): Promise<{ pr: PullRequest; headSha: string } | null> {
   const owner = repo.split('/')[0] as string;
-  const list = await ctx.github(`/repos/${repo}/pulls?head=${encodeURIComponent(`${owner}:${ctx.settings.branch}`)}&state=all&per_page=1`);
+  const list = await ctx.github(`/repos/${repo}/pulls?head=${encodeURIComponent(`${owner}:${branchOf(ctx)}`)}&state=all&per_page=1`);
   const pr = Array.isArray(list) ? list[0] : undefined;
   if (!pr) return null;
   return {
@@ -70,13 +102,25 @@ const code: AgentType = {
   async prepare(ctx) {
     if (!ctx.task.trim()) ctx.fail('no task: the plan has none and the request gave none');
     const entries = validatePlan(ctx);
-    const write = entries.filter((e) => e.access === 'write');
-    const read = entries.filter((e) => e.access === 'read');
+    const fix = fixOf(ctx);
+    if (fix) {
+      const unknown = [...fix.repos].filter((repo) => !entries.some((e) => e.access === 'write' && e.repo.toLowerCase() === repo));
+      if (unknown.length) ctx.fail(`cannot use this fix input: not a repository the plan changes: ${unknown.join(', ')}`);
+      ctx.log(`fix mode: pushing to ${fix.branch}`);
+    }
+    // In fix mode only the repositories with a pull request are changed; the rest are for reference.
+    const writable = (e: PlanEntry): boolean => e.access === 'write' && (!fix || fix.repos.has(e.repo.toLowerCase()));
+    const write = entries.filter(writable);
+    const read = entries.filter((e) => !writable(e));
 
     // One write token for exactly the repositories to change. The agent container gets this one.
     ctx.log(`minting a write token for: ${write.map((e) => repoName(e.repo)).join(' ')}`);
     const tokenFile = await ctx.writeRunToken(await ctx.mintToken(WRITE_PERMISSIONS, write.map((e) => repoName(e.repo))));
-    for (const entry of write) await ctx.cloneRepo({ tokenFile, repo: entry.repo, access: 'write', base: entry.base ?? undefined });
+    for (const entry of write) {
+      // Fix mode checks out the pull request's branch itself: its commits are where the run starts.
+      if (fix) await ctx.cloneRepo({ tokenFile, repo: entry.repo, access: 'write', base: fix.branch, createBranch: false });
+      else await ctx.cloneRepo({ tokenFile, repo: entry.repo, access: 'write', base: entry.base ?? undefined });
+    }
 
     // A read-only token for the reference repositories. It never reaches the agent container.
     if (read.length) {
@@ -93,10 +137,10 @@ const code: AgentType = {
     ctx.writeInputFile('plan.json', JSON.stringify(rest, null, 2));
   },
 
-  permissions() {
+  permissions(ctx) {
     // The agent pushes and opens pull requests itself. These rules are a seat belt, not the real
     // control: that is the token (only this run's repositories, 1 hour) plus branch protection.
-    return [
+    const rules: PermissionRule[] = [
       { action: 'shell', resource: '*git push*--force*', effect: 'deny' },
       { action: 'shell', resource: '*git push* -f*', effect: 'deny' },
       { action: 'shell', resource: '*git push*--delete*', effect: 'deny' },
@@ -105,16 +149,30 @@ const code: AgentType = {
       { action: 'shell', resource: '*gh repo *', effect: 'deny' },
       { action: 'shell', resource: '*gh api *', effect: 'deny' },
     ];
+    if (!fixOf(ctx)) return rules;
+    // Fix mode reads review threads and replies on them. Resolving is the next review's call.
+    return [
+      ...rules,
+      { action: 'shell', resource: '*gh api graphql *', effect: 'allow' },
+      { action: 'shell', resource: '*resolveReviewThread*', effect: 'deny' },
+      { action: 'shell', resource: '*mergePullRequest*', effect: 'deny' },
+      { action: 'shell', resource: '*closePullRequest*', effect: 'deny' },
+      { action: 'shell', resource: '*markPullRequestReadyForReview*', effect: 'deny' },
+    ];
   },
 
   prompt(ctx) {
-    const { workspace, branch, runId } = ctx.settings;
+    const { workspace, runId } = ctx.settings;
+    const branch = branchOf(ctx);
+    const fix = fixOf(ctx);
     const lines = ['Run context (automated, no human is watching):', `- You are in ${workspace}. Run id: ${runId}. The repositories for this task are cloned here:`];
     for (const r of ctx.repos) {
       lines.push(
-        r.access === 'write'
-          ? `    ${r.dir}/   ${r.repo}   CHANGE IT: you are on branch ${branch} (created from ${r.base}). Open a pull request into ${r.base}.`
-          : `    ${r.dir}/   ${r.repo}   READ ONLY: for reference. You cannot push to it.`,
+        r.access !== 'write'
+          ? `    ${r.dir}/   ${r.repo}   READ ONLY: for reference. You cannot push to it.`
+          : fix
+            ? `    ${r.dir}/   ${r.repo}   CHANGE IT: you are on branch ${branch}, the branch of its open pull request.`
+            : `    ${r.dir}/   ${r.repo}   CHANGE IT: you are on branch ${branch} (created from ${r.base}). Open a pull request into ${r.base}.`,
       );
     }
     if ((ctx.input?.result as any)?.plan_md) {
@@ -123,10 +181,32 @@ const code: AgentType = {
         '  If the code shows the plan is wrong somewhere, do what is right and explain it in the pull request.',
       );
     }
+    lines.push('- Each repository may have its own AGENTS.md, CONTRIBUTING.md or README. Follow them.');
+    if (fix) {
+      lines.push(
+        '- FIX MODE. An earlier run implemented the plan and opened the pull requests; reviewers (an agent and',
+        '  people) left review threads on them. Your job is the unresolved threads, not the plan again:',
+        '  1. List each pull request\'s review threads:',
+        '       gh api graphql -f owner=<owner> -f name=<name> -F number=<number> -f query=\'query($owner: String!, $name: String!, $number: Int!) {',
+        '         repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) {',
+        '         nodes { id isResolved path line comments(first: 50) { nodes { author { login } body } } } } } } }\'',
+        '  2. Fix every unresolved thread tagged [blocker] or [should-fix], and every unresolved thread a person',
+        '     opened. A [nit] is up to you. Don\'t change anything no thread asks for.',
+        `  3. Commit and push ${branch}. Don't open another pull request.`,
+        '  4. Reply on every thread you handled: what you changed and the commit, or why you did not change it.',
+        '     Write the reply to a file under /tmp and post it:',
+        '       gh api graphql -f thread=<thread id> -F body=@/tmp/reply.md -f query=\'mutation($thread: ID!, $body: String!) {',
+        '         addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { url } } }\'',
+        '  Never resolve a thread: the next review checks your fix and resolves it.',
+        `- Push only to ${branch}.`,
+      );
+    } else {
+      lines.push(
+        `- You publish your own work: commit, push branch ${branch} and open a DRAFT pull request in every`,
+        `  repository you changed, as your instructions describe. Push only to ${branch}.`,
+      );
+    }
     lines.push(
-      '- Each repository may have its own AGENTS.md, CONTRIBUTING.md or README. Follow them.',
-      `- You publish your own work: commit, push branch ${branch} and open a DRAFT pull request in every`,
-      `  repository you changed, as your instructions describe. Push only to ${branch}.`,
       '- You have no access to any other repository. If you need one, say so in the pull requests.',
       '- Nobody can answer questions. Make reasonable decisions and list them under Notes.',
       '- End with a final message that lists every pull request URL and the order to merge them.',
@@ -135,7 +215,9 @@ const code: AgentType = {
   },
 
   async result(ctx) {
-    const { workspace, branch } = ctx.settings;
+    const { workspace } = ctx.settings;
+    const branch = branchOf(ctx);
+    const fix = fixOf(ctx);
     const pullRequests: PullRequest[] = [];
     const unpublished: CodeResult['unpublished'] = [];
 
@@ -155,6 +237,8 @@ const code: AgentType = {
         // would go through .git/config, which the model can edit.
         problem = 'has commits that were not pushed';
       }
+      // Reported, not enforced: a run may answer every thread without a change worth making.
+      if (fix && !problem && head === r.baseSha) ctx.log(`WARNING: fix mode pushed nothing to ${r.repo}`);
       if (pr) {
         pullRequests.push(pr);
         ctx.log(`pull request: ${pr.url}`);
