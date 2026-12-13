@@ -1,6 +1,7 @@
 // Container 1 (init): prepare the run. The only container that holds the GitHub App key.
 //   1. load what the run starts from: its task and, for agent types that continue earlier work,
-//      the previous agent's output. With forge both come from there
+//      the previous agent's output. With forge both come from there, and so do the artifacts
+//      people attached to the ticket
 //   2. copy the organization context docs into the workspace
 //   3. run the agent type's own preparation: mint the short-lived tokens it needs, clone repositories
 // It exits before the agent container starts, so the App key is gone before any model runs.
@@ -14,8 +15,9 @@ import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
 import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import type { Settings } from './settings.ts';
-import { checkForge, fetchInput, reportEnded, forgeEnabled } from './forge-api.ts';
+import { checkForge, fetchInput, fetchTicketArtifacts, reportEnded, forgeEnabled } from './forge-api.ts';
 import type { RunInput } from './forge-api.ts';
+import { writeTicketArtifacts } from './ticket-artifacts.ts';
 import type { AgentType, CloneRequest, OutputDocument, PrepareContext, RepoRecord } from './types.ts';
 
 const REPO_DIR = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -165,6 +167,13 @@ async function prepareRun(settings: Settings): Promise<void> {
   // No task given with the request (the run's input ConfigMap): the task comes with the input.
   if (!task.trim() && typeof loaded?.task === 'string') task = loaded.task;
   writeFileSync(join(settings.metaDir, 'task'), task);
+
+  // The artifacts of the ticket. They are not in a run's input: forge returns them with the ticket.
+  if (forgeEnabled(settings)) {
+    const artifacts = await fetchTicketArtifacts(settings);
+    writeTicketArtifacts(settings, artifacts);
+    log(`ticket artifacts: ${artifacts.length}`);
+  }
 
   // 2. Organization context docs.
   let docs = 0;

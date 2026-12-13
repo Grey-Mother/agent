@@ -20,9 +20,9 @@ const PORT = Number(process.env.PORT ?? 8080);
 const PREVIOUS = { code: 'plan', review: 'code' };
 const ENDED = ['succeeded', 'incomplete', 'failed'];
 
-/** ticket id -> { task, runs: Map<run id, { agent_type, status, output }> } */
+/** ticket id -> { task, artifacts, runs: Map<run id, { agent_type, status, output }> } */
 const tickets = new Map();
-const ticket = (id) => tickets.get(id) ?? tickets.set(id, { task: '', runs: new Map() }).get(id);
+const ticket = (id) => tickets.get(id) ?? tickets.set(id, { task: '', artifacts: [], runs: new Map() }).get(id);
 
 function send(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -50,9 +50,19 @@ createServer((req, res) => {
       const found = ticket(decodeURIComponent(create[1]));
       if (typeof body?.agent_type !== 'string') return send(res, 400, { error: 'agent_type is required' });
       if (typeof body.task === 'string') found.task = body.task;
+      // Also not part of the contract: the artifacts of the ticket, as [{ type, name, url }].
+      if (Array.isArray(body.artifacts)) found.artifacts = body.artifacts.map((a, i) => ({ id: `artifact-${i + 1}`, ...a }));
       const runId = `${body.agent_type}-${found.runs.size + 1}`;
       found.runs.set(runId, { agent_type: body.agent_type, status: 'requested', output: null });
       return send(res, 201, { run_id: runId });
+    }
+
+    // The ticket, for its artifacts. Forge wants to know who asks.
+    const whole = /^\/v1\/tickets\/([^/]+)$/.exec(url.pathname);
+    if (req.method === 'GET' && whole) {
+      if (!req.headers['x-request-id'] || !req.headers['x-user-id']) return send(res, 400, { error: 'X-Request-Id and X-User-Id are required' });
+      const id = decodeURIComponent(whole[1]);
+      return tickets.has(id) ? send(res, 200, { id, artifacts: tickets.get(id).artifacts }) : send(res, 404, { error: 'no such ticket' });
     }
 
     const match = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)(\/input)?$/.exec(url.pathname);

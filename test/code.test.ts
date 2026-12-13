@@ -40,6 +40,7 @@ before(async () => {
   forge = await mockServer((request) => {
     if (request.method === 'PATCH' && request.path === RUN_PATH) return { body: { status: request.body.status } };
     if (request.method === 'GET' && request.path === `${RUN_PATH}/input`) return forgeInput ? { body: forgeInput } : undefined;
+    if (request.method === 'GET' && request.path === '/v1/tickets/FAC-12') return { body: { id: 'FAC-12', artifacts: [] } };
     return undefined;
   });
 });

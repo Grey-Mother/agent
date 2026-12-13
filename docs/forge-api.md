@@ -19,16 +19,21 @@ for a Job with that run's ID. So forge already knows which ticket and which agen
 belongs to, and the pod only reads and reports on the run it was started for:
 `/v1/tickets/{ticketId}/runs/{runId}`.
 
-## The three calls
+## The four calls
 
-All three are made by the engine, outside OpenCode. They never depend on the model remembering
+All four are made by the engine, outside OpenCode. They never depend on the model remembering
 to make them.
 
 | # | Call | Made by | When |
 |---|---|---|---|
 | 1 | `GET /v1/tickets/{ticketId}/runs/{runId}/input` | prepare | Before any token is minted. Every agent type makes it |
-| 2 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway check passed, before OpenCode starts |
-| 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | After the result was checked. Its `status` is `succeeded`, `incomplete` or `failed` |
+| 2 | `GET /v1/tickets/{ticketId}` | prepare | Right after call 1, for the ticket's artifacts. Every agent type makes it |
+| 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway check passed, before OpenCode starts |
+| 4 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | After the result was checked. Its `status` is `succeeded`, `incomplete` or `failed` |
+
+Every call carries the header `X-Request-Id` with the run's ID, so all the calls of one run can
+be followed in forge's logs. Call 2 also carries `X-User-Id: *`: forge wants to know the user
+behind a ticket request, and `*` is what it asks an agent to send.
 
 Call 1 returns what the run starts from, and **forge decides what that is**:
 
@@ -41,6 +46,20 @@ Call 1 returns what the run starts from, and **forge decides what that is**:
   or there is nothing to continue from. The run then fails before any token is minted or any
   model is called, so a pod that starts late does not repeat finished work.
 
+Call 2 returns the ticket, and the run uses one thing from it: its **artifacts**. An artifact
+is a resource a person attached to the ticket, such as a plan, a design, a data set or another
+link. Forge keeps its address, not its content, and does not put artifacts in a run's input.
+
+- The engine writes the list (type, name, address) to `_input/artifacts.md` and adds a line
+  about it to the agent's prompt. The agent opens the ones the task needs with its own tools,
+  for example `curl`, or `gh` for a GitHub link.
+- What the agent can open depends on your network policy. With the default one, that is public
+  HTTPS; an `http://` or `s3://` address, or one inside your network, cannot be opened. The
+  agent is told to continue without what it cannot open and to say so in its final message.
+- A ticket without artifacts adds nothing: no file and no line in the prompt.
+- An entry with an empty name, or an address that does not start with `https://`, `http://` or
+  `s3://`, is left out.
+
 ## What forge must expect
 
 - **An end without `running`.** When preparation fails, the agent container never starts. The
@@ -51,8 +70,8 @@ Call 1 returns what the run starts from, and **forge decides what that is**:
 - **The same report twice.** The client retries up to 3 times on a network error or a 5xx
   answer. Treat the run ID as the idempotency key: answer a repeated status, and any report on a
   run that has already ended, with 200 and change nothing.
-- **A 4xx answer is final.** On calls 1 and 2 it stops the run before any model is called. On
-  call 3 the run exits with an error; the output document is still in the pod log.
+- **A 4xx answer is final.** On calls 1 to 3 it stops the run before any model is called. On
+  call 4 the run exits with an error; the output document is still in the pod log.
 
 ## Configure it
 

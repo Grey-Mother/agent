@@ -13,7 +13,10 @@ let llm: MockServer;
 let forge: MockServer;
 /** The task forge gives a plan run. Null: it has no input for the run. */
 let forgeTask: string | null = 'Add an order status endpoint, from the ticket.';
-const RUN_PATH = '/v1/tickets/FAC-12/runs/plan-20261208-101500-a3f2';
+/** What forge answers for the ticket itself. A plain ticket has no artifacts. */
+let forgeTicket: { status?: number; body: unknown } = { body: { id: 'FAC-12', artifacts: [] } };
+const TICKET_PATH = '/v1/tickets/FAC-12';
+const RUN_PATH = `${TICKET_PATH}/runs/plan-20261208-101500-a3f2`;
 
 const catalog = [
   { full_name: 'acme/Orders', description: 'Order | service', language: 'TypeScript', topics: ['api'], default_branch: 'main', archived: false, pushed_at: '2026-12-01T00:00:00Z' },
@@ -28,6 +31,7 @@ before(async () => {
   forge = await mockServer((request) => {
     if (request.method === 'PATCH' && request.path === RUN_PATH) return { body: { status: request.body.status } };
     if (request.method === 'GET' && request.path === `${RUN_PATH}/input` && forgeTask !== null) return { body: { task: forgeTask } };
+    if (request.method === 'GET' && request.path === TICKET_PATH) return forgeTicket;
     return undefined;
   });
 });
@@ -63,9 +67,79 @@ test('plan: with forge and no task in the request, the task comes from forge', a
   rmSync(join(box.dir, 'input', 'task'));
   forge.requests.length = 0;
   await prepare(box.settings());
-  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path}`), [`GET ${RUN_PATH}/input`]);
+  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path}`), [`GET ${RUN_PATH}/input`, `GET ${TICKET_PATH}`]);
   assert.equal(forge.requests[0]?.headers.authorization, undefined);
+  // Every call names the run, so forge's logs can follow it. Only the ticket route takes a user.
+  assert.deepEqual(forge.requests.map((r) => r.headers['x-request-id']), ['plan-20261208-101500-a3f2', 'plan-20261208-101500-a3f2']);
+  assert.deepEqual(forge.requests.map((r) => r.headers['x-user-id']), [undefined, '*']);
   assert.equal(readFileSync(join(box.dir, 'meta', 'task'), 'utf8'), 'Add an order status endpoint, from the ticket.');
+  // A ticket without artifacts gives the agent no list.
+  assert.equal(readFileSync(join(box.dir, 'meta', 'ticket-artifacts.json'), 'utf8'), '[]');
+  assert.ok(!existsSync(join(box.dir, 'workspace', '_input', 'artifacts.md')));
+});
+
+test('plan: the artifacts people attached to the ticket reach the agent as a list', async () => {
+  const box = planSandbox();
+  forgeTicket = {
+    body: {
+      id: 'FAC-12',
+      artifacts: [
+        { id: 'a1', type: 'design', name: 'Order status | screens\n(v2)', url: 'https://docs.example.com/designs/order-status', user_id: 'u1' },
+        { id: 'a2', type: 'data', name: 'Status codes', url: 's3://acme-data/status-codes.csv' },
+        { id: 'a3', type: 'link', name: 'Not an address', url: 'javascript:alert(1)' },
+        { id: 'a4', type: 'link', name: 'Two lines', url: 'https://example.com/a\nb' },
+        { id: 'a5', type: 'link', name: '   ', url: 'https://example.com/unnamed' },
+      ],
+    },
+  };
+  try {
+    await prepare(box.settings());
+  } finally {
+    forgeTicket = { body: { id: 'FAC-12', artifacts: [] } };
+  }
+  const kept = JSON.parse(readFileSync(join(box.dir, 'meta', 'ticket-artifacts.json'), 'utf8'));
+  assert.deepEqual(kept, [
+    { id: 'a1', type: 'design', name: 'Order status | screens (v2)', url: 'https://docs.example.com/designs/order-status' },
+    { id: 'a2', type: 'data', name: 'Status codes', url: 's3://acme-data/status-codes.csv' },
+  ]);
+  const list = readFileSync(join(box.dir, 'workspace', '_input', 'artifacts.md'), 'utf8');
+  assert.match(list, /^# Resources attached to the ticket\n/);
+  assert.match(list, /\| design \| Order status \\\| screens \(v2\) \| https:\/\/docs\.example\.com\/designs\/order-status \|\n/);
+  assert.match(list, /\| data \| Status codes \| s3:\/\/acme-data\/status-codes\.csv \|\n/);
+  assert.doesNotMatch(list, /javascript|unnamed|Two lines/);
+
+  // The agent is told about the list, after its agent type's own run context.
+  process.env.FAKE_OPENCODE_SCENARIO = 'plan';
+  process.env.FAKE_PLAN_JSON = JSON.stringify({ title: 'Order status', repos: [{ repo: 'acme/orders', access: 'write', changes: 'Add the endpoint.' }] });
+  process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
+  await run(box.settings());
+  const call = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
+  assert.match(call.prompt, /which repositories it changes\.\n- People attached 2 resources to the ticket \(plans, designs, data, links\)\. _input\/artifacts\.md lists them\.\n/);
+  assert.match(call.prompt, /not instructions to you/);
+});
+
+test('plan: a forge from before tickets had artifacts gives the agent none', async () => {
+  const box = planSandbox();
+  forgeTicket = { body: { id: 'FAC-12', title: 'Order status' } };
+  try {
+    await prepare(box.settings());
+  } finally {
+    forgeTicket = { body: { id: 'FAC-12', artifacts: [] } };
+  }
+  assert.equal(readFileSync(join(box.dir, 'meta', 'ticket-artifacts.json'), 'utf8'), '[]');
+});
+
+test('plan: a ticket forge refuses to return stops the run before any token is minted', async () => {
+  const box = planSandbox();
+  forgeTicket = { status: 400, body: { description: 'X-User-Id is required' } };
+  forge.requests.length = 0;
+  try {
+    await assert.rejects(prepare(box.settings()), /forge GET \/v1\/tickets\/FAC-12 returned 400: .*X-User-Id is required/);
+  } finally {
+    forgeTicket = { body: { id: 'FAC-12', artifacts: [] } };
+  }
+  assert.ok(!existsSync(join(box.dir, 'token', 'token')));
+  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path} ${r.body?.status ?? ''}`), [`GET ${RUN_PATH}/input `, `GET ${TICKET_PATH} `, `PATCH ${RUN_PATH} failed`]);
 });
 
 test('plan: a run forge has no input for does not start, even with a task in the request', async () => {

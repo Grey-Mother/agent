@@ -13,14 +13,17 @@ info:
 
     A run is a resource of its ticket. Forge creates it before the run's Job starts, so it
     already knows the run's ticket and agent type; the pod only reads and reports on the run it
-    was started for. A run makes at most three calls, all from the engine and never from the model:
+    was started for. A run makes at most four calls, all from the engine and never from the model:
 
     1. `GET   /v1/tickets/{ticketId}/runs/{runId}/input`: the prepare container fetches what the
        run starts from. Every agent type makes this call: one that starts from a task (plan) gets
        the task, one that continues earlier work gets the previous agent's output document.
-    2. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
+    2. `GET   /v1/tickets/{ticketId}`: the prepare container reads the ticket for the artifacts
+       people attached to it (plans, designs, data, links). They are not part of a run's input.
+       The agent gets them as a list of addresses.
+    3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
        container reports that the work begins, after it checked that the LLM gateway answers.
-    3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
+    4. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
        status together with all outputs of the run. It is what the next agent receives from call 1.
 
     What forge must expect:
@@ -33,10 +36,13 @@ info:
     - The client retries a call up to 3 times on a network error or a 5xx answer, so the same
       report can arrive more than once. Treat `runId` as the idempotency key: answer a repeated
       status, and any report on a run that has already ended, with 200 and change nothing.
-    - A 4xx answer is not retried. On call 1 or 2 it stops the run before any model is called. On
-      call 3 the run exits with an error; the output document is still in the pod log.
+    - A 4xx answer is not retried. On calls 1 to 3 it stops the run before any model is called.
+      On call 4 the run exits with an error; the output document is still in the pod log.
     - The calls carry no credential. The pod and forge share a namespace, and these routes are
       not exposed outside the cluster.
+    - Every call carries the header `X-Request-Id` with the run's ID, so the calls of one run can
+      be followed in forge's logs. Call 2 also carries `X-User-Id: *`, which is what forge asks
+      an agent to send as the user who makes a request.
 
     Forge decides what a run starts from. In a plan, code, review chain: a plan run gets a
     task built from the ticket, a code run gets the plan run's document, a review run gets the
@@ -52,6 +58,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ticketId'
         - $ref: '#/components/parameters/runId'
+        - $ref: '#/components/parameters/requestId'
       responses:
         '200':
           description: |
@@ -69,6 +76,35 @@ paths:
             The run has no input: forge does not know it, it has already ended, or there is
             nothing to continue from. The run fails without calling a model, so a pod that starts
             late does not repeat finished work.
+  /v1/tickets/{ticketId}:
+    get:
+      operationId: getTicket
+      summary: The ticket, for its artifacts
+      parameters:
+        - $ref: '#/components/parameters/ticketId'
+        - $ref: '#/components/parameters/requestId'
+        - name: X-User-Id
+          in: header
+          required: true
+          description: The user who makes the request. An agent sends `*`.
+          schema: { const: '*' }
+      responses:
+        '200':
+          description: |
+            The ticket. The client reads only `artifacts`, and treats a ticket without that field
+            as one without artifacts. An entry whose `name` is empty, or whose `url` does not start
+            with `https://`, `http://` or `s3://`, is left out.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artifacts:
+                    type: array
+                    description: The artifacts attached to the ticket, the oldest attach first.
+                    items: { $ref: '#/components/schemas/TicketArtifact' }
+        '4XX':
+          description: The run fails before any token is minted or any model is called.
   /v1/tickets/{ticketId}/runs/{runId}:
     patch:
       operationId: reportRun
@@ -79,6 +115,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ticketId'
         - $ref: '#/components/parameters/runId'
+        - $ref: '#/components/parameters/requestId'
       requestBody:
         required: true
         content:
@@ -103,6 +140,12 @@ components:
       name: runId
       in: path
       required: true
+      schema: { $ref: '#/components/schemas/RunId' }
+    requestId:
+      name: X-Request-Id
+      in: header
+      required: true
+      description: The run's ID. The client sends it with every call.
       schema: { $ref: '#/components/schemas/RunId' }
   schemas:
     TicketId:
@@ -129,6 +172,21 @@ components:
         task:
           type: string
           description: What to do, in plain words. For example Markdown built from the ticket.
+    TicketArtifact:
+      type: object
+      description: |
+        A resource a person attached to the ticket. Forge keeps its address, not its content.
+        The client reads these four fields and ignores any other.
+      required: [id, type, name, url]
+      properties:
+        id: { type: string }
+        type:
+          type: string
+          examples: [plan, design, data, link]
+        name: { type: string }
+        url:
+          type: string
+          pattern: '^(https|http|s3)://'
     RunningReport:
       type: object
       description: The work begins. The model's name and the start time arrive with the output document.

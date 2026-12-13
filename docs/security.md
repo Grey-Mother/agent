@@ -48,7 +48,8 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   `sudo` reduce accidents. A model that wants to get around a pattern match on a shell command
   can. Do not count them as a boundary.
 - **Prompt injection.** The plan agent reads all code the App is installed on, and text inside
-  a repository, an issue or a pull request can try to steer any agent. An agent that is steered
+  a repository, an issue or a pull request can try to steer any agent. So can a page behind an
+  artifact someone attached to the ticket: the agent is told where it is and may open it. An agent that is steered
   can use everything its token and its network access allow. Install the App only on
   repositories agents should read, and keep secrets out of repositories.
 - **Data can leave over HTTPS.** Agents need the internet on port 443 for GitHub and package

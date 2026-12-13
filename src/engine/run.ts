@@ -12,6 +12,7 @@ import { childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCo
 import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import type { Settings } from './settings.ts';
 import { checkForge, reportEnded, reportRunning, forgeEnabled } from './forge-api.ts';
+import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, OutputDocument, RunContext } from './types.ts';
 
 function readIfExists(file: string): string | null {
@@ -75,7 +76,9 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
-  const prompt = `${ctx.task}\n\n---\n${type.prompt(ctx)}`;
+  const note = artifactsNote(settings);
+  const context = note ? `${type.prompt(ctx).trimEnd()}\n${note}` : type.prompt(ctx);
+  const prompt = `${ctx.task}\n\n---\n${context}`;
 
   await preflight(settings);
   if (forgeEnabled(settings)) await reportRunning(settings);
