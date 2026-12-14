@@ -6,11 +6,13 @@ import type { Settings } from './settings.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
 
-/** A named file a run hands over together with its result. */
-export interface Artifact {
+// NOTE: a resource a run made, by its address only; reported in result.artifacts, where forge saves it on the ticket
+export interface RunArtifact {
+  type: 'plan' | 'design' | 'data' | 'link';
+  // NOTE: 1 to 300 characters
   name: string;
-  media_type: string;
-  content: string;
+  // NOTE: https://, http:// or s3://, at most 512 characters, without a login
+  url: string;
 }
 
 export interface Usage {
@@ -36,9 +38,8 @@ export interface OutputDocument {
   task: string;
   /** The agent's final message. */
   summary: string;
-  /** Defined by the agent type. */
+  // NOTE: the agent type's own, except artifacts, pull_requests, reviews and risk, whose shape forge fixes
   result: unknown;
-  artifacts: Artifact[];
   usage: Usage | null;
   started_at: string;
   finished_at: string;
@@ -95,7 +96,10 @@ export interface PrepareContext {
   appLogin(): Promise<string>;
   /** Hands this token to the agent container. Call it at most once. */
   writeRunToken(token: string): Promise<string>;
-  /** Uses a token that must not reach the agent container. The file is removed afterwards. */
+  /**
+   * Uses a token that must not reach the agent container. Afterwards the file is removed and the
+   * token is revoked on GitHub, so never pass the run's own token.
+   */
   withTempToken<T>(token: string, use: (tokenFile: string) => Promise<T>): Promise<T>;
   cloneRepo(request: CloneRequest): Promise<RepoRecord>;
   /** Runs git inside the workspace with the given token. */
@@ -138,7 +142,8 @@ export interface AgentResult {
   status?: 'succeeded' | 'incomplete';
   /** One line for the pod's termination message and the log. */
   message?: string;
-  artifacts?: Artifact[];
+  // NOTE: resources the run made; the engine reports them as result.artifacts
+  artifacts?: RunArtifact[];
 }
 
 /**

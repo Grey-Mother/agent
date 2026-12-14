@@ -61,6 +61,8 @@ export const APP_LOGIN = 'acme-agents[bot]';
 export const githubAppRoutes: Route = (request) => {
   if (request.method === 'GET' && request.path === '/app') return { body: { slug: 'acme-agents', owner: { login: 'acme' } } };
   if (request.method === 'GET' && request.path === '/orgs/acme/installation') return { body: { id: 7 } };
+  // NOTE: a token that was used and removed is revoked
+  if (request.method === 'DELETE' && request.path === '/installation/token') return { status: 204 };
   if (request.method === 'POST' && request.path === '/app/installations/7/access_tokens') {
     return {
       status: 201,
@@ -150,4 +152,58 @@ export function createPullRequestRef(box: Sandbox, name: string, number: number)
   const sha = git('rev-parse', 'HEAD');
   git('checkout', '--quiet', 'main');
   return sha;
+}
+
+type Check = (value: unknown) => boolean;
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isText: Check = (value) => typeof value === 'string';
+const isId: Check = (value) => typeof value === 'number' && Number.isInteger(value) && value >= 1;
+const oneOf = (...values: string[]): Check => (value) => typeof value === 'string' && values.includes(value);
+const matches = (pattern: RegExp, max: number): Check => (value) => typeof value === 'string' && value.length <= max && pattern.test(value);
+// NOTE: a closed object: every field passes its check, and there is no other field
+function closed(item: unknown, fields: Record<string, Check>): boolean {
+  return isObject(item) && Object.keys(item).every((key) => key in fields) && Object.entries(fields).every(([key, check]) => check(item[key]));
+}
+const ARTIFACT: Record<string, Check> = { type: oneOf('plan', 'design', 'data', 'link'), name: matches(/^[^]+$/, 300), url: matches(/^(https|http|s3):\/\//, 512) };
+const REVIEW: Record<string, Check> = { repo: isText, number: isId, verdict: oneOf('approve', 'request_changes', 'comment') };
+const PULL_REQUEST: Record<string, Check> = { repo: isText, number: isId, url: matches(/^https:\/\//, Infinity) };
+const RISK: Record<string, Check> = { level: oneOf('R0', 'R1', 'R2', 'R3'), reason: isText };
+const STATUS: Check = oneOf('running', 'succeeded', 'incomplete', 'failed');
+
+// NOTE: why forge answers 400 to a run report, or '' when it takes it: four fields of result are closed, nothing else is checked
+export function forgeReportProblem(body: unknown): string {
+  if (!isObject(body) || !STATUS(body.status)) return 'status is not one of running, succeeded, incomplete, failed';
+  if (body.error != null && !isText(body.error)) return 'error is not a string';
+  const result: unknown = body.result;
+  if (!isObject(result)) return '';
+  const list = (name: string, fields: Record<string, Check>, max = Infinity): string => {
+    const value: unknown = result[name];
+    if (value === undefined) return '';
+    return Array.isArray(value) && value.length <= max && value.every((item) => closed(item, fields)) ? '' : `result.${name} is not in the shape forge checks`;
+  };
+  if (body.status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
+  if (result.risk !== undefined && !closed(result.risk, RISK)) return 'result.risk is not in the shape forge checks';
+  return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST);
+}
+
+// NOTE: forge's answer to a run report: 400 for one it refuses, else the run; `stored` is what forge records in place of the report's status
+export function forgeReportAnswer(request: Recorded, stored: { status?: string; error?: string | null } = {}): { status?: number; body: unknown } {
+  const problem: string = forgeReportProblem(request.body);
+  if (problem) return { status: 400, body: { description: problem } };
+  const result: unknown = request.body.result;
+  const saved: unknown = isObject(result) && Array.isArray(result.artifacts) ? { ...result, artifacts: result.artifacts.map((a: object, i: number) => ({ id: `artifact-${i + 1}`, ...a })) } : result;
+  return {
+    body: {
+      id: request.path.split('/').at(-1),
+      ticket_id: request.path.split('/')[3],
+      name: 'plan',
+      attempt: 1,
+      status: stored.status ?? request.body.status,
+      error: stored.error ?? (request.body.status === 'succeeded' ? null : (request.body.error ?? null)),
+      result: isObject(saved) ? saved : null,
+      created: '2026-12-08T10:15:00.000Z',
+      modified: '2026-12-08T10:25:00.000Z',
+    },
+  };
 }

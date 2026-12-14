@@ -14,7 +14,6 @@ Every run ends with one JSON document. Its shape is the same for every agent typ
   "task": "Add the ability to create new user types.",
   "summary": "The agent's final message.",
   "result": {},
-  "artifacts": [],
   "usage": { "model": "claude-opus-5-5", "steps": 41, "input_tokens": 512000, "output_tokens": 18400,
              "reasoning_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost": 3.12, "errors": 0 },
   "started_at": "2026-12-05T10:15:04.000Z",
@@ -34,6 +33,10 @@ Every run ends with one JSON document. Its shape is the same for every agent typ
 example pull requests the agent opened before it timed out.
 
 ## Results
+
+`result` is defined by the agent type. Four of its fields are also read by forge, which fixes
+their shape: `pull_requests`, `reviews`, `artifacts` and `risk`. An item of these lists has
+exactly the fields shown here. See [forge-api.md](forge-api.md#the-report-that-ends-a-run).
 
 **plan**
 
@@ -60,30 +63,38 @@ always has at least one repository to change, and a person decides what happens 
 ```json
 { "branch": "agent/code-20261205-101500-a3f2",
   "pull_requests": [
-    { "repo": "acme/users-service", "number": 87, "url": "https://github.com/acme/users-service/pull/87",
-      "title": "[agent] Custom user types", "draft": true, "state": "open" } ],
+    { "repo": "acme/users-service", "number": 87, "url": "https://github.com/acme/users-service/pull/87" } ],
   "unpublished": [] }
 ```
 
 `pull_requests` is read from GitHub, not from what the model reported. `unpublished` lists
 repositories with uncommitted changes, commits without a pull request, or commits that were not
 pushed: the pull request's head on GitHub is not the clone's last commit. Any entry makes the
-run `incomplete`. `draft` is reported as GitHub has it and is not enforced.
+run `incomplete`. A pull request's title, and whether it is a draft, open or merged, are not in
+the document: they change after the run, so whoever needs them asks GitHub. The run's log has
+them as they were, and warns about a pull request that is not a draft.
 
 **review**
 
 ```json
 { "reviews": [
+    { "repo": "acme/users-service", "number": 87, "verdict": "request_changes" } ],
+  "details": [
     { "repo": "acme/users-service", "number": 87, "url": "https://github.com/acme/users-service/pull/87",
-      "verdict": "request_changes", "summary": "The new endpoint has no authorization check.",
+      "summary": "The new endpoint has no authorization check.",
       "review_url": "https://github.com/acme/users-service/pull/87#pullrequestreview-1" } ],
   "missing": [] }
 ```
 
 `verdict` is `approve`, `request_changes` or `comment`. It is the agent's opinion, for you or
 your factory to act on. On GitHub the agent only posts a comment review: it never approves or
-blocks a pull request. `missing` lists pull requests that got no review from the GitHub App
-during the run; a review by anyone else does not count. Any entry makes the run `incomplete`.
+blocks a pull request. `details` has the rest for each review, in the same order: the agent's
+summary and the review it posted. `missing` lists pull requests that got no review from the
+GitHub App during the run; a review by anyone else does not count. Any entry makes the run
+`incomplete`.
+
+A pull request that is merged or closed on GitHub when the run starts is not reviewed and gets
+no entry.
 
 ## Where it goes
 

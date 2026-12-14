@@ -112,7 +112,7 @@ test('manual inputs for runs without a previous agent', () => {
   ]);
   assert.throws(() => manualPlan('t', ['not a repo'], []), /--repo must look like/);
   const prs = manualPullRequests('t', ['https://github.com/acme/orders/pull/12']);
-  assert.deepEqual((prs.result as any).pull_requests[0], { repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12', title: '', draft: false, state: 'open' });
+  assert.deepEqual((prs.result as any).pull_requests[0], { repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' });
   assert.throws(() => manualPullRequests('t', ['https://github.com/acme/orders/issues/12']), /--pr must look like/);
 });
 

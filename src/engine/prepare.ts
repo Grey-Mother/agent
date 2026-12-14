@@ -1,6 +1,7 @@
 // Container 1 (init): prepare the run. The only container that holds the GitHub App key.
 //   1. load what the run starts from: its task and, for agent types that continue earlier work,
-//      the previous agent's output. With forge both come from there
+//      the previous agent's output. With forge both come from there, and so do the artifacts
+//      people attached to the ticket
 //   2. copy the organization context docs into the workspace
 //   3. run the agent type's own preparation: mint the short-lived tokens it needs, clone repositories
 // It exits before the agent container starts, so the App key is gone before any model runs.
@@ -9,13 +10,15 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import { dirname, join } from 'node:path';
 import { loadAgentType } from './agent-type.ts';
 import { git } from './exec.ts';
-import { appLogin, mintToken } from './github-app.ts';
+import { appLogin, mintToken, revokeToken } from './github-app.ts';
 import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
 import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import type { Settings } from './settings.ts';
-import { checkForge, fetchInput, reportEnded, forgeEnabled } from './forge-api.ts';
+import { checkForge, fetchInput, fetchTicketArtifacts, reportEnded, forgeEnabled } from './forge-api.ts';
+import type { TicketArtifact } from './forge-api.ts';
 import type { RunInput } from './forge-api.ts';
+import { writeTicketArtifacts } from './ticket-artifacts.ts';
 import type { AgentType, CloneRequest, OutputDocument, PrepareContext, RepoRecord } from './types.ts';
 
 const REPO_DIR = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -41,6 +44,17 @@ async function loadInput(settings: Settings, type: AgentType): Promise<RunInput 
   const file = join(settings.runInputDir, 'input.json');
   if (type.input === 'previous' && existsSync(file)) return parseOutputDocument(readFileSync(file, 'utf8'), 'the input (input.json)');
   return null;
+}
+
+// NOTE: a failure here must not fail the run: the token expires within the hour anyway, and the log says so
+async function revoke(settings: Settings, token: string): Promise<void> {
+  try {
+    await revokeToken(settings.githubApiUrl, token);
+  } catch (err) {
+    const why: string = err instanceof Error ? err.message : String(err);
+
+    log(`WARNING: could not revoke a temporary GitHub token; it expires within the hour: ${why}`);
+  }
 }
 
 function createContext(settings: Settings, owner: string, task: string, input: OutputDocument | null): PrepareContext {
@@ -113,6 +127,7 @@ function createContext(settings: Settings, owner: string, task: string, input: O
         return await use(file);
       } finally {
         rmSync(file, { force: true });
+        await revoke(settings, token);
       }
     },
     cloneRepo,
@@ -166,6 +181,13 @@ async function prepareRun(settings: Settings): Promise<void> {
   if (!task.trim() && typeof loaded?.task === 'string') task = loaded.task;
   writeFileSync(join(settings.metaDir, 'task'), task);
 
+  // NOTE: the ticket's artifacts are not in a run's input: forge returns them with the ticket
+  if (forgeEnabled(settings)) {
+    const artifacts: TicketArtifact[] = await fetchTicketArtifacts(settings);
+    writeTicketArtifacts(settings, artifacts);
+    log(`ticket artifacts: ${artifacts.length}`);
+  }
+
   // 2. Organization context docs.
   let docs = 0;
   if (existsSync(settings.contextSrcDir)) {
@@ -206,7 +228,6 @@ export async function prepare(settings: Settings): Promise<void> {
         task: existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '',
         summary: '',
         result: null,
-        artifacts: [],
         usage: null,
         started_at: startedAt,
         finished_at: new Date().toISOString(),

@@ -1,11 +1,105 @@
 // The output document: reading the previous one, printing this run's.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fail } from './log.ts';
-import type { OutputDocument, RepoRecord } from './types.ts';
+import { fail, log } from './log.ts';
+import type { OutputDocument, RepoRecord, RunArtifact } from './types.ts';
 
 export const OUTPUT_BEGIN_MARK = '===== AGENT OUTPUT BEGIN';
 export const OUTPUT_END_MARK = '===== AGENT OUTPUT END';
+
+// NOTE: the addresses forge takes; one with a space or a line break is not an address
+export const ARTIFACT_URL: RegExp = /^(https|http|s3):\/\/\S+$/;
+// NOTE: a Record, so a type added to RunArtifact stops this compiling until it is listed here
+const ARTIFACT_TYPES: Record<RunArtifact['type'], true> = { plan: true, design: true, data: true, link: true };
+// NOTE: forge's limits on a report: 20 artifacts, a name of 300 characters, an address of 512
+const MAX_ARTIFACTS: number = 20;
+const MAX_ARTIFACT_NAME: number = 300;
+const MAX_ARTIFACT_URL: number = 512;
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  const record: boolean = typeof value === 'object' && value !== null && !Array.isArray(value);
+
+  return record;
+}
+
+export function isArtifactType(value: unknown): value is RunArtifact['type'] {
+  const known: boolean = typeof value === 'string' && Object.hasOwn(ARTIFACT_TYPES, value);
+
+  return known;
+}
+
+// NOTE: on one line and without edge spaces, because later agents read names in a table
+export function cleanArtifactName(value: unknown): string {
+  const text: string = typeof value === 'string' ? value : '';
+  const name: string = text.replace(/\s+/g, ' ').trim();
+
+  return name;
+}
+
+// NOTE: an address is shown to people and to later agents, so one that carries a login is refused
+function hasLogin(url: string): boolean {
+  const parsed: URL | null = URL.parse(url);
+  const withLogin: boolean = Boolean(parsed?.username || parsed?.password);
+
+  return withLogin;
+}
+
+function isReportableUrl(url: unknown): url is string {
+  const reportable: boolean = typeof url === 'string' && ARTIFACT_URL.test(url) && url.length <= MAX_ARTIFACT_URL && !hasLogin(url);
+
+  return reportable;
+}
+
+// NOTE: why forge would refuse the item, or '' when it takes it
+function artifactProblem(item: RunArtifact, name: string): string {
+  if (!isArtifactType(item?.type)) return 'its type is not plan, design, data or link';
+  if (!name) return 'it has no name';
+  if (!isReportableUrl(item.url)) return 'its address is not one forge accepts';
+
+  return '';
+}
+
+// NOTE: only the name is logged: an address can carry a signature
+function acceptArtifact(item: RunArtifact, kept: RunArtifact[]): RunArtifact | undefined {
+  const name: string = cleanArtifactName(item?.name).slice(0, MAX_ARTIFACT_NAME);
+  const isRepeat: boolean = kept.some((other) => other.url === item?.url);
+  const isFull: boolean = kept.length >= MAX_ARTIFACTS;
+  const problem: string = isFull ? `a run reports at most ${MAX_ARTIFACTS}` : artifactProblem(item, name);
+
+  if (isRepeat) return undefined;
+
+  if (problem) {
+    log(`WARNING: left out an artifact of the run, ${problem}: ${JSON.stringify(name)}`);
+
+    return undefined;
+  }
+
+  const artifact: RunArtifact = { type: item.type, name, url: item.url };
+
+  return artifact;
+}
+
+// NOTE: forge refuses a whole report for one bad item, so what it would refuse is left out here
+export function cleanArtifacts(list: readonly RunArtifact[]): RunArtifact[] {
+  const kept: RunArtifact[] = [];
+
+  for (const item of list) {
+    const artifact: RunArtifact | undefined = acceptArtifact(item, kept);
+
+    if (artifact) kept.push(artifact);
+  }
+
+  return kept;
+}
+
+// NOTE: forge reads a run's artifacts from its result, and a result that is not an object carries none
+export function withArtifacts(result: unknown, artifacts: RunArtifact[]): unknown {
+  if (!artifacts.length || !isRecord(result)) return result;
+
+  const withList: Record<string, unknown> = { ...result, artifacts };
+
+  return withList;
+}
 
 export function parseOutputDocument(text: string, where: string): OutputDocument {
   let value: unknown;
