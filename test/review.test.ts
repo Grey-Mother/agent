@@ -16,8 +16,8 @@ let reviews: unknown[] = [];
 let headSha = '';
 /** What GitHub says about pull request 12 of acme/orders. */
 let state = 'open';
-/** What forge answers when asked for the input of a review run. */
-let forgeInput: unknown = null;
+/** What forge answers when asked for the prompt of a review run. */
+let forgePrompt: unknown = null;
 const RUN_PATH = '/v1/tickets/FAC-12/runs/review-20261208-101500-a3f2';
 
 const codeOutput = (pullRequests: unknown[]): unknown => ({
@@ -41,7 +41,7 @@ before(async () => {
   llm = await mockServer(llmRoutes);
   forge = await mockServer((request) => {
     if (request.method === 'PATCH' && request.path === RUN_PATH) return forgeReportAnswer(request);
-    if (request.method === 'GET' && request.path === `${RUN_PATH}/input`) return forgeInput ? { body: forgeInput } : undefined;
+    if (request.method === 'GET' && request.path === `${RUN_PATH}/prompt`) return forgePrompt ? { body: forgePrompt } : undefined;
     if (request.method === 'GET' && request.path === '/v1/tickets/FAC-12') return { body: { id: 'FAC-12', artifacts: [] } };
     return undefined;
   });
@@ -49,10 +49,10 @@ before(async () => {
 after(async () => {
   await Promise.all([github.close(), llm.close(), forge.close()]);
 });
-// NOTE: every test starts with pull request 12 open on GitHub and no input in forge
+// NOTE: every test starts with pull request 12 open on GitHub and no prompt in forge
 beforeEach(() => {
   state = 'open';
-  forgeInput = null;
+  forgePrompt = null;
 });
 
 function reviewSandbox(input: unknown, extra: Record<string, string> = {}): Sandbox {
@@ -171,7 +171,7 @@ test('review: a verdict without a review on GitHub makes the run incomplete', as
 });
 
 test('review: with forge, the report that ends the run fits forge\'s contract', async () => {
-  forgeInput = codeOutput([pr12]);
+  forgePrompt = codeOutput([pr12]);
   const box = reviewSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' });
   await prepare(box.settings());
   process.env.FAKE_OPENCODE_SCENARIO = 'review';

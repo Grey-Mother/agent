@@ -11,7 +11,7 @@ import type { MockServer, Recorded, Sandbox } from './helpers.ts';
 let github: MockServer;
 let llm: MockServer;
 let forge: MockServer;
-/** The task forge gives a plan run. Null: it has no input for the run. */
+/** The task forge gives a plan run. Null: it has no prompt for the run. */
 let forgeTask: string | null = 'Add an order status endpoint, from the ticket.';
 /** What forge answers for the ticket itself. A plain ticket has no artifacts. */
 let forgeTicket: { status?: number; body: unknown } = { body: { id: 'FAC-12', artifacts: [] } };
@@ -32,7 +32,7 @@ before(async () => {
   llm = await mockServer(llmRoutes);
   forge = await mockServer((request) => {
     if (request.method === 'PATCH' && request.path === RUN_PATH) return forgeReport(request);
-    if (request.method === 'GET' && request.path === `${RUN_PATH}/input` && forgeTask !== null) return { body: { task: forgeTask } };
+    if (request.method === 'GET' && request.path === `${RUN_PATH}/prompt` && forgeTask !== null) return { body: { task: forgeTask } };
     if (request.method === 'GET' && request.path === TICKET_PATH) return forgeTicket;
     return undefined;
   });
@@ -74,7 +74,7 @@ test('plan: with forge and no task in the request, the task comes from forge', a
   rmSync(join(box.dir, 'input', 'task'));
   forge.requests.length = 0;
   await prepare(box.settings());
-  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path}`), [`GET ${RUN_PATH}/input`, `GET ${TICKET_PATH}`]);
+  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path}`), [`GET ${RUN_PATH}/prompt`, `GET ${TICKET_PATH}`]);
   assert.equal(forge.requests[0]?.headers.authorization, undefined);
   // Every call names the run, so forge's logs can follow it. Only the ticket route takes a user.
   assert.deepEqual(forge.requests.map((r) => r.headers['x-request-id']), ['plan-20261208-101500-a3f2', 'plan-20261208-101500-a3f2']);
@@ -141,20 +141,20 @@ test('plan: a ticket forge refuses to return stops the run before any token is m
   forge.requests.length = 0;
   await assert.rejects(prepare(box.settings()), { message: 'forge GET /v1/tickets/FAC-12 returned 400: {"description":"X-User-Id is required"}' });
   assert.ok(!existsSync(join(box.dir, 'token', 'token')));
-  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path} ${r.body?.status ?? ''}`), [`GET ${RUN_PATH}/input `, `GET ${TICKET_PATH} `, `PATCH ${RUN_PATH} failed`]);
+  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path} ${r.body?.status ?? ''}`), [`GET ${RUN_PATH}/prompt `, `GET ${TICKET_PATH} `, `PATCH ${RUN_PATH} failed`]);
 });
 
-test('plan: a run forge has no input for does not start, even with a task in the request', async () => {
+test('plan: a run forge has no prompt for does not start, even with a task in the request', async () => {
   const box = planSandbox();
   forgeTask = null;
   forge.requests.length = 0;
   try {
-    await assert.rejects(prepare(box.settings()), /forge has no input for run plan-20261208-101500-a3f2 of ticket FAC-12/);
+    await assert.rejects(prepare(box.settings()), /forge has no prompt for run plan-20261208-101500-a3f2 of ticket FAC-12/);
   } finally {
     forgeTask = 'Add an order status endpoint, from the ticket.';
   }
   assert.ok(!existsSync(join(box.dir, 'token', 'token')));
-  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path} ${r.body?.status ?? ''}`), [`GET ${RUN_PATH}/input `, `PATCH ${RUN_PATH} failed`]);
+  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path} ${r.body?.status ?? ''}`), [`GET ${RUN_PATH}/prompt `, `PATCH ${RUN_PATH} failed`]);
 });
 
 test('plan: the run reports running and then its output document, and the result uses GitHub\'s spelling of repository names', async () => {

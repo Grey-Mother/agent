@@ -102,7 +102,7 @@ createServer((req, res) => {
       return tickets.has(id) ? send(res, 200, { id, artifacts: tickets.get(id).artifacts }) : send(res, 404, { error: 'no such ticket' });
     }
 
-    const match = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)(\/input)?$/.exec(url.pathname);
+    const match = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)(\/prompt)?$/.exec(url.pathname);
     if (!match) return send(res, 404, { error: 'not found' });
     if (!req.headers['x-request-id']) return send(res, 400, { error: 'X-Request-Id is required' });
     const found = ticket(decodeURIComponent(match[1]));
@@ -110,7 +110,7 @@ createServer((req, res) => {
     if (!run) return send(res, 404, { error: 'no such run' });
 
     if (req.method === 'GET' && match[3]) {
-      // A run that has ended has no input, so a pod that starts late does not repeat the work.
+      // A run that has ended has no prompt, so a pod that starts late does not repeat the work.
       if (ENDED.includes(run.status)) return send(res, 404, { error: 'the run has ended' });
       const previous = PREVIOUS[run.agent_type];
       // A run that starts from a task gets the ticket's task.

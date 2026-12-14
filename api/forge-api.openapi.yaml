@@ -15,12 +15,12 @@ info:
     already knows the run's ticket and agent type; the pod only reads and reports on the run it
     was started for. A run makes at most four calls, all from the engine and never from the model:
 
-    1. `GET   /v1/tickets/{ticketId}/runs/{runId}/input`: the prepare container fetches what the
+    1. `GET   /v1/tickets/{ticketId}/runs/{runId}/prompt`: the prepare container fetches what the
        run starts from. Every agent type makes this call: one that starts from a task (plan) gets
        the task, one that continues earlier work gets the previous agent's output document.
     2. `GET   /v1/tickets/{ticketId}`: the prepare container reads the ticket for the artifacts
        attached to it (plans, designs, data, links), by people and by earlier runs. They are not
-       part of a run's input. The agent gets them as a list of addresses.
+       part of forge's /prompt answer. The agent gets them as a list of addresses.
     3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
        container reports that the work begins, after it checked that the LLM gateway answers.
     4. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
@@ -58,9 +58,9 @@ servers:
   - url: http://forge.grey-mother.svc:3000
     description: Set the real address with the chart value forge.url
 paths:
-  /v1/tickets/{ticketId}/runs/{runId}/input:
+  /v1/tickets/{ticketId}/runs/{runId}/prompt:
     get:
-      operationId: getRunInput
+      operationId: getRunPrompt
       summary: What the run starts from
       parameters:
         - $ref: '#/components/parameters/ticketId'
@@ -76,11 +76,11 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - { $ref: '#/components/schemas/TaskInput' }
+                  - { $ref: '#/components/schemas/TaskPrompt' }
                   - { $ref: '#/components/schemas/OutputDocument' }
         '404':
           description: |
-            The run has no input: forge does not know it, it has already ended, or there is
+            The run has no prompt: forge does not know it, it has already ended, or there is
             nothing to continue from. The run fails without calling a model, so a pod that starts
             late does not repeat finished work.
   /v1/tickets/{ticketId}:
@@ -224,7 +224,7 @@ components:
       type: string
       pattern: '^[a-z][a-z0-9-]*$'
       examples: [plan, code, review]
-    TaskInput:
+    TaskPrompt:
       type: object
       description: What a run that starts from a task gets. The client reads only `task`.
       required: [task]
@@ -290,8 +290,8 @@ components:
             A failed run can still carry a result, for example pull requests it already opened.
             Whatever the agent type, four fields keep forge's shape when the result has them:
             `artifacts` (`RunArtifact`, at most 20), `pull_requests` (`ReportedPullRequest`),
-            `reviews` (`ReportedReview`) and `risk` (`ReportedRisk`). In the document a run
-            gets as its input, each item of `artifacts` also has the `id` forge saved it under.
+            `reviews` (`ReportedReview`) and `risk` (`ReportedRisk`). In forge's /prompt answer,
+            each item of `artifacts` also has the `id` forge saved it under.
           oneOf:
             - { $ref: '#/components/schemas/PlanResult' }
             - { $ref: '#/components/schemas/CodeResult' }

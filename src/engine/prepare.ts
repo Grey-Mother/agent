@@ -15,9 +15,9 @@ import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
 import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import type { Settings } from './settings.ts';
-import { checkForge, fetchInput, fetchTicketArtifacts, reportEnded, forgeEnabled } from './forge-api.ts';
+import { checkForge, fetchPrompt, fetchTicketArtifacts, reportEnded, forgeEnabled } from './forge-api.ts';
 import type { TicketArtifact } from './forge-api.ts';
-import type { RunInput } from './forge-api.ts';
+import type { RunPrompt } from './forge-api.ts';
 import { writeTicketArtifacts } from './ticket-artifacts.ts';
 import type { AgentType, CloneRequest, OutputDocument, PrepareContext, RepoRecord } from './types.ts';
 
@@ -30,16 +30,17 @@ function readTrimmed(file: string): string {
 /**
  * What the run starts from. With forge it comes from there, whatever the agent type.
  * Without one, an agent type that continues earlier work reads the previous agent's output from
- * the run's input ConfigMap.
+ * the run's input ConfigMap. Forge's /prompt answer and the ConfigMap's input.json are the same
+ * document: what the run starts from.
  */
-async function loadInput(settings: Settings, type: AgentType): Promise<RunInput | null> {
+async function loadInput(settings: Settings, type: AgentType): Promise<RunPrompt | null> {
   if (forgeEnabled(settings)) {
-    const input = await fetchInput(settings);
-    // Also what stops a pod that starts late: forge has no input for a run that has ended.
-    if (!input) {
-      fail(`forge has no input for run ${settings.runId} of ticket ${settings.ticketId}: it does not know the run, the run has ended, or there is nothing to continue from`);
+    const prompt = await fetchPrompt(settings);
+    // Also what stops a pod that starts late: forge has no prompt for a run that has ended.
+    if (!prompt) {
+      fail(`forge has no prompt for run ${settings.runId} of ticket ${settings.ticketId}: it does not know the run, the run has ended, or there is nothing to continue from`);
     }
-    return input;
+    return prompt;
   }
   const file = join(settings.runInputDir, 'input.json');
   if (type.input === 'previous' && existsSync(file)) return parseOutputDocument(readFileSync(file, 'utf8'), 'the input (input.json)');
@@ -181,7 +182,7 @@ async function prepareRun(settings: Settings): Promise<void> {
   if (!task.trim() && typeof loaded?.task === 'string') task = loaded.task;
   writeFileSync(join(settings.metaDir, 'task'), task);
 
-  // NOTE: the ticket's artifacts are not in a run's input: forge returns them with the ticket
+  // NOTE: the ticket's artifacts are not in forge's /prompt answer: forge returns them with the ticket
   if (forgeEnabled(settings)) {
     const artifacts: TicketArtifact[] = await fetchTicketArtifacts(settings);
     writeTicketArtifacts(settings, artifacts);
