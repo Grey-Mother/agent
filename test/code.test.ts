@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import { READ_PERMISSIONS, WRITE_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { createRemote, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
+import { createRemote, forgeReportAnswer, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
 import type { MockServer, Sandbox } from './helpers.ts';
 
 let github: MockServer;
@@ -38,7 +38,7 @@ before(async () => {
   github = await mockServer(githubAppRoutes, (request) => (request.path.startsWith('/repos/acme/orders/pulls?') ? { body: pullRequests() } : undefined));
   llm = await mockServer(llmRoutes);
   forge = await mockServer((request) => {
-    if (request.method === 'PATCH' && request.path === RUN_PATH) return { body: { status: request.body.status } };
+    if (request.method === 'PATCH' && request.path === RUN_PATH) return forgeReportAnswer(request);
     if (request.method === 'GET' && request.path === `${RUN_PATH}/input`) return forgeInput ? { body: forgeInput } : undefined;
     if (request.method === 'GET' && request.path === '/v1/tickets/FAC-12') return { body: { id: 'FAC-12', artifacts: [] } };
     return undefined;
@@ -144,7 +144,8 @@ test('code: a pushed branch with a pull request on GitHub is a success', async (
   assert.equal(document.status, 'succeeded');
   assert.deepEqual(document.result, {
     branch: 'agent/code-20261208-101500-a3f2',
-    pull_requests: [{ repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12', title: '[agent] Order status', draft: true, state: 'open' }],
+    // Exactly the fields forge's contract has for a pull request. What GitHub says about it now is in the log.
+    pull_requests: [{ repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' }],
     unpublished: [],
   });
   assert.equal(github.requests[0]?.path, '/repos/acme/orders/pulls?head=acme%3Aagent%2Fcode-20261208-101500-a3f2&state=all&per_page=1');
@@ -160,6 +161,27 @@ test('code: a pushed branch with a pull request on GitHub is a success', async (
   for (const resource of ['*gh pr merge*', '*gh pr ready*']) {
     assert.ok(config.permissions.some((rule: any) => rule.resource === resource && rule.effect === 'deny'), resource);
   }
+});
+
+test('code: with forge, the report that ends the run fits forge\'s contract', async () => {
+  forgeInput = planOutput(twoRepos);
+  const box = codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' });
+  await prepare(box.settings());
+  forgeInput = null;
+  process.env.FAKE_OPENCODE_SCENARIO = 'code';
+  process.env.FAKE_BRANCH = BRANCH;
+  pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', BRANCH) } }];
+  forge.requests.length = 0;
+
+  // The test's forge refuses a report with 400 as forge does, and the run would then fail.
+  const document = await run(box.settings());
+
+  const ended = forge.requests.at(-1)?.body;
+  assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.body.status}`), ['PATCH running', 'PATCH succeeded']);
+  assert.deepEqual(ended, JSON.parse(JSON.stringify(document)));
+  assert.deepEqual(ended.result.pull_requests, [{ repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' }]);
+  // A code run has nothing to add to the ticket's artifacts: forge keeps its pull requests itself.
+  assert.ok(!('artifacts' in ended.result));
 });
 
 test('code: "pushed" is what GitHub has at the pull request\'s head, not what the clone says about its remote', async () => {

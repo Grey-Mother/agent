@@ -50,7 +50,7 @@ export function renderJob(template: string, values: RunValues): string {
 
 function manualDocument(agentType: string, task: string, result: unknown): OutputDocument {
   const now = new Date().toISOString();
-  return { version: 1, run_id: 'manual', ticket_id: null, agent_type: agentType, status: 'succeeded', error: null, task, summary: '', result, artifacts: [], usage: null, started_at: now, finished_at: now };
+  return { version: 1, run_id: 'manual', ticket_id: null, agent_type: agentType, status: 'succeeded', error: null, task, summary: '', result, usage: null, started_at: now, finished_at: now };
 }
 
 /** No plan: a minimal one that just names the repositories. For `code --repo org/name[@base]`. */
@@ -73,7 +73,7 @@ export function manualPullRequests(task: string, urls: string[]): OutputDocument
   const pullRequests = urls.map((url) => {
     const match = PR_URL.exec(url);
     if (!match) return fail(`--pr must look like https://github.com/org/name/pull/123: ${url}`);
-    return { repo: match[2] as string, number: Number(match[3]), url, title: '', draft: false, state: 'open' };
+    return { repo: match[2] as string, number: Number(match[3]), url };
   });
   return manualDocument('manual', task, { branch: '', pull_requests: pullRequests, unpublished: [] });
 }

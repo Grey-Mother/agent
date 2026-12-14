@@ -9,7 +9,7 @@ import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
 import { childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
-import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
+import { cleanArtifacts, parseOutputDocument, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import type { Settings } from './settings.ts';
 import { checkForge, reportEnded, reportRunning, forgeEnabled } from './forge-api.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
@@ -56,7 +56,6 @@ interface Outcome {
   message: string;
   summary: string;
   result: unknown;
-  artifacts: OutputDocument['artifacts'];
   usage: OutputDocument['usage'];
 }
 
@@ -111,10 +110,12 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
     checkError = err instanceof Fatal ? err.message : errorMessage(err);
   }
 
-  const base = { summary: run.summary, usage: run.usage, artifacts: checked?.artifacts ?? [] };
+  const base = { summary: run.summary, usage: run.usage };
+  // What the run made goes into the result, where forge reads it: result.artifacts.
+  const result = checked ? withArtifacts(checked.result, cleanArtifacts(checked.artifacts ?? [])) : null;
   if (runError) {
     // The run failed, but still report what got done (for example pull requests already opened).
-    return { ...base, status: 'failed', error: runError, message: runError, result: checked?.result ?? null };
+    return { ...base, status: 'failed', error: runError, message: runError, result: result ?? null };
   }
   if (!checked) return { ...base, status: 'failed', error: checkError, message: checkError, result: null };
 
@@ -126,7 +127,7 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
     status,
     error: status === 'succeeded' ? null : (checked.message ?? 'the work is incomplete'),
     message: checked.message ?? '',
-    result: checked.result,
+    result,
   };
 }
 
@@ -142,7 +143,7 @@ export async function run(settings: Settings): Promise<OutputDocument> {
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
     if (!(err instanceof Fatal)) log(`ERROR: ${errorMessage(err)}`);
-    outcome = { status: 'failed', error: message, message, summary: '', result: null, artifacts: [], usage: null };
+    outcome = { status: 'failed', error: message, message, summary: '', result: null, usage: null };
   }
 
   // One output document, the same shape for every agent type.
@@ -156,7 +157,6 @@ export async function run(settings: Settings): Promise<OutputDocument> {
     task: readIfExists(join(settings.metaDir, 'task')) ?? '',
     summary: outcome.summary,
     result: outcome.result,
-    artifacts: outcome.artifacts,
     usage: outcome.usage,
     started_at: startedAt,
     finished_at: new Date().toISOString(),
@@ -168,9 +168,13 @@ export async function run(settings: Settings): Promise<OutputDocument> {
     // The log and forge still get the document.
   }
   printOutputDocument(document);
-  if (forgeEnabled(settings)) await reportEnded(settings, document);
+  const recorded = forgeEnabled(settings) ? await reportEnded(settings, document) : null;
 
   if (document.status === 'succeeded') {
+    // Forge has the last word: it records a succeeded run as failed when it cannot use the result.
+    if (recorded && (recorded.status === 'failed' || recorded.status === 'incomplete')) {
+      fail(`forge recorded the run as ${recorded.status}${recorded.error ? `: ${recorded.error}` : ''}`);
+    }
     writeTerminationMessage(settings.terminationLog, outcome.message || 'done');
     log(`done${outcome.message ? `: ${outcome.message}` : ''}`);
     return document;

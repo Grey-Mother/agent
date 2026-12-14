@@ -215,7 +215,6 @@ export async function prepare(settings: Settings): Promise<void> {
         task: existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '',
         summary: '',
         result: null,
-        artifacts: [],
         usage: null,
         started_at: startedAt,
         finished_at: new Date().toISOString(),

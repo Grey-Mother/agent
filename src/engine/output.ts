@@ -1,11 +1,50 @@
 // The output document: reading the previous one, printing this run's.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fail } from './log.ts';
-import type { OutputDocument, RepoRecord } from './types.ts';
+import { fail, log } from './log.ts';
+import type { OutputDocument, RepoRecord, RunArtifact } from './types.ts';
 
 export const OUTPUT_BEGIN_MARK = '===== AGENT OUTPUT BEGIN';
 export const OUTPUT_END_MARK = '===== AGENT OUTPUT END';
+
+/** The addresses forge accepts for an artifact. One with a space or a line break is not an address. */
+export const ARTIFACT_URL = /^(https|http|s3):\/\/\S+$/;
+const ARTIFACT_TYPES: readonly unknown[] = ['plan', 'design', 'data', 'link'];
+/** Forge's limits: a report carries at most 20 artifacts, a name 300 characters, an address 512. */
+const MAX_ARTIFACTS = 20;
+const MAX_ARTIFACT_NAME = 300;
+const MAX_ARTIFACT_URL = 512;
+
+/**
+ * The artifacts a run reports, made to fit forge's contract. Forge refuses a whole report for one
+ * bad item, so an item it would refuse is left out here, with a line in the log. An address
+ * listed twice is kept once.
+ */
+export function cleanArtifacts(list: readonly RunArtifact[]): RunArtifact[] {
+  const kept: RunArtifact[] = [];
+  for (const item of list) {
+    const name = typeof item?.name === 'string' ? item.name.replace(/\s+/g, ' ').trim().slice(0, MAX_ARTIFACT_NAME) : '';
+    const url = typeof item?.url === 'string' ? item.url : '';
+    if (kept.some((other) => other.url === url)) continue;
+    let problem = '';
+    if (!ARTIFACT_TYPES.includes(item?.type)) problem = 'its type is not plan, design, data or link';
+    else if (!name) problem = 'it has no name';
+    else if (!ARTIFACT_URL.test(url) || url.length > MAX_ARTIFACT_URL) problem = 'its address is not one forge accepts';
+    else if (kept.length === MAX_ARTIFACTS) problem = `a run reports at most ${MAX_ARTIFACTS}`;
+    if (problem) {
+      log(`WARNING: left out an artifact of the run, ${problem}: ${JSON.stringify(name || url.slice(0, 100))}`);
+      continue;
+    }
+    kept.push({ type: item.type, name, url });
+  }
+  return kept;
+}
+
+/** The result with the run's artifacts in it. A result that is not an object carries none. */
+export function withArtifacts(result: unknown, artifacts: RunArtifact[]): unknown {
+  if (!artifacts.length || typeof result !== 'object' || result === null || Array.isArray(result)) return result;
+  return { ...result, artifacts };
+}
 
 export function parseOutputDocument(text: string, where: string): OutputDocument {
   let value: unknown;

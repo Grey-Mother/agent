@@ -49,9 +49,10 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   can. Do not count them as a boundary.
 - **Prompt injection.** The plan agent reads all code the App is installed on, and text inside
   a repository, an issue or a pull request can try to steer any agent. So can a page behind an
-  artifact someone attached to the ticket: the agent is told where it is and may open it. An agent that is steered
-  can use everything its token and its network access allow. Install the App only on
-  repositories agents should read, and keep secrets out of repositories.
+  artifact attached to the ticket, by a person or by an earlier run: the agent is told where it
+  is and may open it. An agent that is steered can use everything its token and its network
+  access allow. Install the App only on repositories agents should read, and keep secrets out
+  of repositories.
 - **Data can leave over HTTPS.** Agents need the internet on port 443 for GitHub and package
   registries, and the network policy cannot tell those from any other site. A steered agent
   could send code it can read to another server. If that matters to you, disable

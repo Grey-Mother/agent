@@ -83,6 +83,15 @@ export default audit;
 - **Check reality in `result`.** Ask GitHub and git what exists. Do not parse the model's final
   message. Return `status: 'incomplete'` when work was done but not delivered, and call
   `ctx.fail` when the output is unusable.
+- **Hand over what the run made as artifacts.** When the run made something that has an
+  address (a document it published, a review it posted), return it next to the result:
+  `{ result, artifacts: [{ type: 'link', name: 'Audit report', url: 'https://...' }] }`. The
+  engine reports the list as `result.artifacts`, and forge attaches each one to the ticket. Build
+  the name in the hook, not from the model's text: later agents read it.
+- **Four names in the result belong to forge.** `pull_requests`, `reviews`, `artifacts` and
+  `risk` have shapes forge fixes, and forge refuses a report whose item has any other field. Use
+  them only in that shape ([forge-api.md](forge-api.md#the-report-that-ends-a-run)), and give
+  your own data another name.
 - **Succeed only with something the next agent can start from.** A run that succeeds is handed
   to the next agent, whose `prepare` refuses an input it cannot use. So the plan type returns
   `incomplete` for a plan that changes no repository, and does not leave that for the code run

@@ -5,8 +5,8 @@ import { after, before, test } from 'node:test';
 import { READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
-import type { MockServer, Sandbox } from './helpers.ts';
+import { forgeReportAnswer, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
+import type { MockServer, Recorded, Sandbox } from './helpers.ts';
 
 let github: MockServer;
 let llm: MockServer;
@@ -15,6 +15,8 @@ let forge: MockServer;
 let forgeTask: string | null = 'Add an order status endpoint, from the ticket.';
 /** What forge answers for the ticket itself. A plain ticket has no artifacts. */
 let forgeTicket: { status?: number; body: unknown } = { body: { id: 'FAC-12', artifacts: [] } };
+/** What forge answers to a run report. By default it takes every report that fits its contract. */
+let forgeReport: (request: Recorded) => { status?: number; body: unknown } = forgeReportAnswer;
 const TICKET_PATH = '/v1/tickets/FAC-12';
 const RUN_PATH = `${TICKET_PATH}/runs/plan-20261208-101500-a3f2`;
 
@@ -29,7 +31,7 @@ before(async () => {
   );
   llm = await mockServer(llmRoutes);
   forge = await mockServer((request) => {
-    if (request.method === 'PATCH' && request.path === RUN_PATH) return { body: { status: request.body.status } };
+    if (request.method === 'PATCH' && request.path === RUN_PATH) return forgeReport(request);
     if (request.method === 'GET' && request.path === `${RUN_PATH}/input` && forgeTask !== null) return { body: { task: forgeTask } };
     if (request.method === 'GET' && request.path === TICKET_PATH) return forgeTicket;
     return undefined;
@@ -78,7 +80,7 @@ test('plan: with forge and no task in the request, the task comes from forge', a
   assert.ok(!existsSync(join(box.dir, 'workspace', '_input', 'artifacts.md')));
 });
 
-test('plan: the artifacts people attached to the ticket reach the agent as a list', async () => {
+test('plan: the artifacts attached to the ticket reach the agent as a list', async () => {
   const box = planSandbox();
   forgeTicket = {
     body: {
@@ -114,7 +116,7 @@ test('plan: the artifacts people attached to the ticket reach the agent as a lis
   process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
   await run(box.settings());
   const call = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
-  assert.match(call.prompt, /which repositories it changes\.\n- People attached 2 resources to the ticket \(plans, designs, data, links\)\. _input\/artifacts\.md lists them\.\n/);
+  assert.match(call.prompt, /which repositories it changes\.\n- The ticket has 2 attached resources \(plans, designs, data, links\)\. _input\/artifacts\.md lists them\.\n/);
   assert.match(call.prompt, /not instructions to you/);
 });
 
@@ -179,6 +181,11 @@ test('plan: the run reports running and then its output document, and the result
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path}`), [`PATCH ${RUN_PATH}`, `PATCH ${RUN_PATH}`]);
   assert.deepEqual(running?.body, { status: 'running' });
   assert.deepEqual(ended?.body, JSON.parse(JSON.stringify(document)));
+  // Forge requires the request id on the run routes too, and takes no user there.
+  assert.deepEqual(forge.requests.map((r) => r.headers['x-request-id']), ['plan-20261208-101500-a3f2', 'plan-20261208-101500-a3f2']);
+  assert.deepEqual(forge.requests.map((r) => r.headers['x-user-id']), [undefined, undefined]);
+  // "artifacts" means one thing in the document: the list forge reads in the result.
+  assert.ok(!('artifacts' in ended?.body));
   assert.equal(readFileSync(join(box.dir, 'termination-log'), 'utf8'), 'plan ready: 1 repo(s) to change: acme/Orders');
 
   // What OpenCode was started with.
@@ -210,6 +217,22 @@ test('plan: a plan that names an unknown repository fails the run, and the failu
   assert.equal(finished?.body.status, 'failed');
   assert.match(finished?.body.error, /unknown repository/);
   assert.equal(finished?.body.usage.steps, 2);
+});
+
+test('plan: a run forge records as failed fails, whatever the run itself concluded', async () => {
+  const box = planSandbox();
+  await prepare(box.settings());
+  process.env.FAKE_OPENCODE_SCENARIO = 'plan';
+  process.env.FAKE_PLAN_JSON = JSON.stringify({ repos: [{ repo: 'acme/orders', access: 'write' }] });
+  // What forge does with a succeeded run whose result it cannot use.
+  forgeReport = (request) => forgeReportAnswer(request, request.body.status === 'succeeded' ? { status: 'failed', error: 'invalid code output' } : {});
+  try {
+    await assert.rejects(run(box.settings()), /forge recorded the run as failed: invalid code output/);
+  } finally {
+    forgeReport = forgeReportAnswer;
+  }
+  // The run's own document is unchanged: it is what the run concluded.
+  assert.equal(JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8')).status, 'succeeded');
 });
 
 test('plan: an OpenCode error fails the run with its message', async () => {

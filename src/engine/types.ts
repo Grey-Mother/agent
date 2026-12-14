@@ -6,11 +6,17 @@ import type { Settings } from './settings.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
 
-/** A named file a run hands over together with its result. */
-export interface Artifact {
+/**
+ * A resource a run made, by its address: a plan, a design, a data set or another link. It is
+ * reported as an item of `result.artifacts`, and forge saves it as an artifact of the ticket.
+ * Only the address is kept, never the content.
+ */
+export interface RunArtifact {
+  type: 'plan' | 'design' | 'data' | 'link';
+  /** 1 to 300 characters. */
   name: string;
-  media_type: string;
-  content: string;
+  /** Starts with https://, http:// or s3://. At most 512 characters. */
+  url: string;
 }
 
 export interface Usage {
@@ -36,9 +42,11 @@ export interface OutputDocument {
   task: string;
   /** The agent's final message. */
   summary: string;
-  /** Defined by the agent type. */
+  /**
+   * Defined by the agent type. Forge checks four of its fields when it has them, so they keep
+   * forge's shape: `artifacts`, `pull_requests`, `reviews` and `risk` (api/forge-api.openapi.yaml).
+   */
   result: unknown;
-  artifacts: Artifact[];
   usage: Usage | null;
   started_at: string;
   finished_at: string;
@@ -138,7 +146,8 @@ export interface AgentResult {
   status?: 'succeeded' | 'incomplete';
   /** One line for the pod's termination message and the log. */
   message?: string;
-  artifacts?: Artifact[];
+  /** Resources the run made. The engine reports them as `result.artifacts`. */
+  artifacts?: RunArtifact[];
 }
 
 /**

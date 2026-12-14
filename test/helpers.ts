@@ -151,3 +151,61 @@ export function createPullRequestRef(box: Sandbox, name: string, number: number)
   git('checkout', '--quiet', 'main');
   return sha;
 }
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isId = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1;
+/** A closed object: every field passes its check, and there is no other field. */
+function closed(item: unknown, fields: Record<string, (value: unknown) => boolean>): boolean {
+  return isObject(item) && Object.keys(item).every((key) => key in fields) && Object.entries(fields).every(([key, check]) => check(item[key]));
+}
+const ARTIFACT = {
+  type: (v: unknown) => ['plan', 'design', 'data', 'link'].includes(v as string),
+  name: (v: unknown) => typeof v === 'string' && v.length >= 1 && v.length <= 300,
+  url: (v: unknown) => typeof v === 'string' && v.length <= 512 && /^(https|http|s3):\/\//.test(v),
+};
+const REVIEW = { repo: (v: unknown) => typeof v === 'string', number: isId, verdict: (v: unknown) => ['approve', 'request_changes', 'comment'].includes(v as string) };
+const PULL_REQUEST = { repo: (v: unknown) => typeof v === 'string', number: isId, url: (v: unknown) => typeof v === 'string' && /^https:\/\//.test(v) };
+const RISK = { level: (v: unknown) => ['R0', 'R1', 'R2', 'R3'].includes(v as string), reason: (v: unknown) => typeof v === 'string' };
+
+/**
+ * Why forge answers 400 to a run report, or '' when it takes it. The rules of RunReport in
+ * forge's contract: four fields of `result` have a closed shape, and nothing else is checked.
+ */
+export function forgeReportProblem(body: any): string {
+  if (!['running', 'succeeded', 'incomplete', 'failed'].includes(body?.status)) return 'status is not one of running, succeeded, incomplete, failed';
+  if (body.error != null && typeof body.error !== 'string') return 'error is not a string';
+  const result: unknown = body.result;
+  if (!isObject(result)) return '';
+  const list = (name: string, fields: Record<string, (value: unknown) => boolean>, max = Infinity): string => {
+    const value = result[name];
+    if (value === undefined) return '';
+    return Array.isArray(value) && value.length <= max && value.every((item) => closed(item, fields)) ? '' : `result.${name} is not in the shape forge checks`;
+  };
+  if (body.status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
+  if (result.risk !== undefined && !closed(result.risk, RISK)) return 'result.risk is not in the shape forge checks';
+  return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST);
+}
+
+/**
+ * Forge's answer to a run report: 400 for one it refuses, else the run, with each of the
+ * report's artifacts as saved. `stored` overrides the status and reason forge records.
+ */
+export function forgeReportAnswer(request: Recorded, stored: { status?: string; error?: string | null } = {}): { status?: number; body: unknown } {
+  const problem = forgeReportProblem(request.body);
+  if (problem) return { status: 400, body: { description: problem } };
+  const result: unknown = request.body.result;
+  const saved = isObject(result) && Array.isArray(result.artifacts) ? { ...result, artifacts: result.artifacts.map((a: object, i: number) => ({ id: `artifact-${i + 1}`, ...a })) } : result;
+  return {
+    body: {
+      id: request.path.split('/').at(-1),
+      ticket_id: request.path.split('/')[3],
+      name: 'plan',
+      attempt: 1,
+      status: stored.status ?? request.body.status,
+      error: stored.error ?? (request.body.status === 'succeeded' ? null : (request.body.error ?? null)),
+      result: isObject(saved) ? saved : null,
+      created: '2026-12-08T10:15:00.000Z',
+      modified: '2026-12-08T10:25:00.000Z',
+    },
+  };
+}
