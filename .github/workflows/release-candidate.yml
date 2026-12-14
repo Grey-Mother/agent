@@ -1,10 +1,12 @@
 # Publishes the image ghcr.io/grey-mother/agent/tags:vX.Y.Z and the chart with version X.Y.Z,
 # so a chart release always names the image built from the same commit. It runs in two cases:
-#   - a release: the release:tag workflow (release-tag.yml) calls it with the version it worked out
-#   - a release candidate: someone pushes a pre-release tag such as v0.2.0-rc.1, for testing
+#   - a release candidate: someone pushes a pre-release tag such as v0.2.0-rc.1, for testing.
+#     These are the runs listed under "release:candidate" in the Actions tab.
+#   - a release: the release:tag workflow (release-tag.yml) calls it with the version it worked
+#     out, as its "Publish" job. A release is published by the same steps as its candidates.
 # A plain tag vX.Y.Z pushed by hand publishes nothing: releases go through release:tag.
 # The image name follows the other Grey-Mother services: <repository>/tags:<git tag>.
-name: Release
+name: 'release:candidate'
 on:
   push:
     tags: ['v*.*.*-*']

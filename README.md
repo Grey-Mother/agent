@@ -222,7 +222,7 @@ uses kubectl's current context. `--dry-run` prints the Job and creates nothing;
 ### Publishing a release candidate
 
 To try a branch on a real cluster before it is released, publish it as a release candidate.
-A tag of the form `vX.Y.Z-rc.N` makes the [release workflow](.github/workflows/release.yml)
+A tag of the form `vX.Y.Z-rc.N` makes the [`release:candidate` workflow](.github/workflows/release-candidate.yml)
 build and publish the image and the chart with that version. You need write access to this
 repository to push a tag.
 
