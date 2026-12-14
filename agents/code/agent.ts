@@ -6,25 +6,29 @@
 //                  pull requests an earlier code run opened. The run then pushes to that branch and
 //                  fixes the pull requests' unresolved review threads instead of opening new ones.
 //   Output:        result = { branch, pull_requests: [{ repo, number, url }], unpublished: [...] }
-//                  A pull request has exactly these three fields: forge checks the list and refuses
-//                  a report whose items carry anything else.
+//                  NOTE: forge refuses a report whose pull request has any other field.
 import { READ_PERMISSIONS, WRITE_PERMISSIONS } from '../../src/index.ts';
 import type { AgentType, PermissionRule, PrepareContext, RunContext } from '../../src/index.ts';
 
-/** A pull request as the run reports it. Forge's contract fixes these fields. */
+// NOTE: a pull request as the run reports it; forge's contract fixes these three fields
 export interface PullRequest {
   repo: string;
   number: number;
   url: string;
 }
 
-/** What GitHub says about a pull request right now. For the log only: it changes after the run. */
-interface Found {
+// NOTE: what GitHub says about the pull request now; draft and state change after the run, so they only go to the log
+interface PullRequestOnGitHub {
   pr: PullRequest;
-  /** The commit GitHub has at the pull request's head. */
   headSha: string;
   draft: boolean;
   state: 'open' | 'closed' | 'merged';
+}
+
+function isOpenAndReady(found: PullRequestOnGitHub): boolean {
+  const ready: boolean = found.state === 'open' && !found.draft;
+
+  return ready;
 }
 
 export interface CodeResult {
@@ -93,18 +97,20 @@ function fixOf(ctx: PrepareContext | RunContext): Fix | null {
 /** The branch this run pushes to: the pull requests' branch in fix mode, else agent/<run-id>. */
 const branchOf = (ctx: RunContext): string => fixOf(ctx)?.branch ?? ctx.settings.branch;
 
-/** The pull request of the run's branch as GitHub has it. */
-async function pullRequestFor(ctx: RunContext, repo: string): Promise<Found | null> {
+// NOTE: the pull request of the run's branch as GitHub has it, not as the model reported it
+async function pullRequestFor(ctx: RunContext, repo: string): Promise<PullRequestOnGitHub | null> {
   const owner = repo.split('/')[0] as string;
   const list = await ctx.github(`/repos/${repo}/pulls?head=${encodeURIComponent(`${owner}:${branchOf(ctx)}`)}&state=all&per_page=1`);
   const pr = Array.isArray(list) ? list[0] : undefined;
   if (!pr) return null;
-  return {
+  const found: PullRequestOnGitHub = {
     pr: { repo, number: pr.number, url: pr.html_url },
     headSha: String(pr.head?.sha ?? ''),
     draft: Boolean(pr.draft),
     state: pr.merged_at ? 'merged' : pr.state,
   };
+
+  return found;
 }
 
 const code: AgentType = {
@@ -251,10 +257,12 @@ const code: AgentType = {
       // Reported, not enforced: a run may answer every thread without a change worth making.
       if (fix && !problem && head === r.baseSha) ctx.log(`WARNING: fix mode pushed nothing to ${r.repo}`);
       if (found && pr) {
+        const draft: string = found.draft ? ', draft' : '';
+
         pullRequests.push(pr);
-        ctx.log(`pull request: ${pr.url} (${found.state}${found.draft ? ', draft' : ''})`);
-        // Logged, not enforced: some repositories cannot have draft pull requests at all.
-        if (found.state === 'open' && !found.draft) ctx.log(`WARNING: ${pr.url} is not a draft`);
+        ctx.log(`pull request: ${pr.url} (${found.state}${draft})`);
+        // NOTE: logged, not enforced: some repositories cannot have draft pull requests at all
+        if (isOpenAndReady(found)) ctx.log(`WARNING: ${pr.url} is not a draft`);
       }
       if (problem) {
         unpublished.push({ repo: r.repo, problem });

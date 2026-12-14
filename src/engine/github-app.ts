@@ -28,6 +28,12 @@ export const READ_PERMISSIONS: Permissions = {
 };
 
 /** Read code, and write on pull requests only: enough to post a review, not enough to push. */
+// NOTE: enough to ask which pull requests are open, and nothing else
+export const PULL_REQUEST_READ_PERMISSIONS: Permissions = {
+  pull_requests: 'read',
+  metadata: 'read',
+};
+
 export const REVIEW_PERMISSIONS: Permissions = {
   contents: 'read',
   pull_requests: 'write',
@@ -146,4 +152,9 @@ export async function mintToken(req: MintRequest): Promise<MintedToken> {
     repositories: scoped ? (result.repositories ?? []).map((r: any) => r.full_name) : [`${req.owner}/* (all installed)`],
     permissions: result.permissions ?? req.permissions,
   };
+}
+
+// NOTE: a token that has done its job stops working now, and not an hour later
+export async function revokeToken(apiUrl: string, token: string): Promise<void> {
+  await call(apiUrl, 'DELETE', '/installation/token', token);
 }

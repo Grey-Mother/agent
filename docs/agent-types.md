@@ -79,12 +79,13 @@ export default audit;
   every entry first: the repository belongs to `ctx.owner`, the names match a strict pattern.
   The input was written by a model. See `validatePlan` in [agents/code/agent.ts](../agents/code/agent.ts).
 - **Only one token reaches the agent.** `ctx.writeRunToken` hands a token to the agent
-  container. For anything else use `ctx.withTempToken`, which removes the token when it is done.
+  container. For anything else use `ctx.withTempToken`, which removes the token's file and revokes
+  the token on GitHub when it is done.
 - **Check reality in `result`.** Ask GitHub and git what exists. Do not parse the model's final
   message. Return `status: 'incomplete'` when work was done but not delivered, and call
   `ctx.fail` when the output is unusable.
 - **Hand over what the run made as artifacts.** When the run made something that has an
-  address (a document it published, a review it posted), return it next to the result:
+  address, such as a document it published, return it next to the result:
   `{ result, artifacts: [{ type: 'link', name: 'Audit report', url: 'https://...' }] }`. The
   engine reports the list as `result.artifacts`, and forge attaches each one to the ticket. Build
   the name in the hook, not from the model's text: later agents read it.

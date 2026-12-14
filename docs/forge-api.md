@@ -74,17 +74,21 @@ them, and an item with a missing, wrong or extra field makes it refuse the whole
 |---|---|---|
 | `result.pull_requests` | `repo`, `number`, `url` (`https://`) | code |
 | `result.reviews` | `repo`, `number`, `verdict` | review |
-| `result.artifacts` | `type` (`plan`, `design`, `data`, `link`), `name`, `url` | review; any agent type you add |
+| `result.artifacts` | `type` (`plan`, `design`, `data`, `link`), `name`, `url` | none of the built-in types; an agent type you add |
 | `result.risk` | `level` (`R0` to `R3`), `reason`. One object, not a list | none of the built-in types |
 
 Everything else in the result belongs to the agent type.
 
 **Artifacts.** A run can hand over resources it made, as addresses: `result.artifacts`, at most
 20. Forge saves each one as an artifact and attaches it to the ticket, where people see it and
-later runs get it in their list (call 2). An address forge already has is reused. The review
-type reports each review it posted on GitHub as a link. An agent type returns them from its
-`result` hook ([agent-types.md](agent-types.md)); the engine leaves out any that forge would
-refuse, so one bad item cannot cost the whole report.
+later runs get it in their list (call 2). An address forge already has is reused. An agent type
+returns them from its `result` hook ([agent-types.md](agent-types.md)); the engine leaves out
+any that forge would refuse, so one bad item cannot cost the whole report. It also leaves out
+an address that carries a login (`https://user:password@...`).
+
+None of the built-in types reports artifacts. A ticket holds 20, and people attach their own:
+a plan has no address, forge already keeps a code run's pull requests on the ticket, and a
+link per review would add one with every review round.
 
 **The answer is the run as forge recorded it,** and that can differ from what was sent:
 
@@ -101,11 +105,13 @@ until forge times it out:
 - **409 on a report with artifacts.** A ticket holds at most 20 artifacts, and forge refuses the
   whole report when the run's would not fit. The run sends the report again with the list moved
   to `result.unsaved_artifacts`: the result is recorded, the links stay in the stored document,
-  and nothing is attached.
+  and nothing is attached. Forge also answers 409 when the ticket's state cannot take the
+  report; that one is refused again, and the run exits with an error.
 - **400 or 413.** Forge cannot take the document: a checked field is in another shape (possible
-  with an agent type of your own), or the document is over 10 MB. The run is reported as
-  `failed`, with forge's answer as the reason and without a result, and exits with an error.
-  The full document is still in the pod log.
+  with an agent type of your own), or the document is over 10 MB. The run is reported once more
+  with forge's answer as the reason and without its result, task and summary, and exits with an
+  error. A succeeded run is reported as `failed`; an `incomplete` or `failed` one keeps its
+  status, because forge retries each differently. The full document is still in the pod log.
 
 ## What forge must expect
 

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { READ_PERMISSIONS, REVIEW_PERMISSIONS } from '../src/engine/github-app.ts';
+import { after, before, beforeEach, test } from 'node:test';
+import { PULL_REQUEST_READ_PERMISSIONS, REVIEW_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
 import { APP_LOGIN, createPullRequestRef, createRemote, forgeReportAnswer, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
@@ -49,6 +49,11 @@ before(async () => {
 after(async () => {
   await Promise.all([github.close(), llm.close(), forge.close()]);
 });
+// NOTE: every test starts with pull request 12 open on GitHub and no input in forge
+beforeEach(() => {
+  state = 'open';
+  forgeInput = null;
+});
 
 function reviewSandbox(input: unknown, extra: Record<string, string> = {}): Sandbox {
   const box = sandbox('review', { GITHUB_API_URL: github.url, LLM_BASE_URL: `${llm.url}/v1`, ...extra });
@@ -64,12 +69,17 @@ test('review: prepare mints a token that can comment but not push, and checks ou
   const box = reviewSandbox(codeOutput([pr12, { repo: 'acme/web', number: 3, url: 'https://github.com/acme/web/pull/3' }]));
   await prepare(box.settings());
 
-  // A read-only token asks GitHub which pull requests are open. The agent's token covers only those.
+  // A token that can only read pull requests asks GitHub which are open. The agent's token covers only those.
   const minted = github.requests.filter((r) => r.method === 'POST').map((r) => r.body);
   assert.deepEqual(minted, [
-    { repositories: ['orders', 'web'], permissions: READ_PERMISSIONS },
+    { repositories: ['orders', 'web'], permissions: PULL_REQUEST_READ_PERMISSIONS },
     { repositories: ['orders'], permissions: REVIEW_PERMISSIONS },
   ]);
+  assert.deepEqual(PULL_REQUEST_READ_PERMISSIONS, { pull_requests: 'read', metadata: 'read' });
+  // The asking token is revoked once it has asked: it is the one sent with the DELETE.
+  const revoked = github.requests.filter((r) => r.method === 'DELETE');
+  assert.deepEqual(revoked.map((r) => r.path), ['/installation/token']);
+  assert.match(revoked[0]?.headers.authorization ?? '', /^Bearer ghs_test_.*_orders_web$/);
   assert.equal(REVIEW_PERMISSIONS.contents, 'read');
   assert.deepEqual(readdirSync(join(box.dir, 'token')), ['token']);
   assert.match(readFileSync(join(box.dir, 'token', 'token'), 'utf8'), /_orders$/);
@@ -99,12 +109,8 @@ test('review: pull requests outside the organization, or with a URL that does no
 test('review: a pull request GitHub has as closed is not reviewed, and the agent gets no token', async () => {
   const box = reviewSandbox(codeOutput([pr12]));
   state = 'closed';
-  try {
-    await assert.rejects(prepare(box.settings()), /nothing to review: no pull request in the input is open/);
-  } finally {
-    state = 'open';
-  }
-  assert.deepEqual(github.requests.filter((r) => r.method === 'POST').map((r) => r.body.permissions), [READ_PERMISSIONS]);
+  await assert.rejects(prepare(box.settings()), { message: 'nothing to review: no pull request in the input is open' });
+  assert.deepEqual(github.requests.filter((r) => r.method === 'POST').map((r) => r.body.permissions), [PULL_REQUEST_READ_PERMISSIONS]);
   assert.ok(!existsSync(join(box.dir, 'token', 'token')));
 });
 
@@ -129,8 +135,6 @@ test('review: a review posted during the run plus a verdict is a success', async
     reviews: [{ repo: 'acme/orders', number: 12, verdict: 'request_changes' }],
     details: [{ repo: 'acme/orders', number: 12, url: pr12.url, summary: 'Missing a test.', review_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-3' }],
     missing: [],
-    // The review on GitHub, for forge to put on the ticket.
-    artifacts: [{ type: 'link', name: 'Review of acme/orders#12: request_changes', url: 'https://github.com/acme/orders/pull/12#pullrequestreview-3' }],
   });
   const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
   assert.match(prompt, /^Add an order status endpoint\./);
@@ -166,11 +170,10 @@ test('review: a verdict without a review on GitHub makes the run incomplete', as
   assert.equal(document.result.reviews.length, 0);
 });
 
-test('review: with forge, the report that ends the run fits forge\'s contract and carries the review as an artifact', async () => {
+test('review: with forge, the report that ends the run fits forge\'s contract', async () => {
   forgeInput = codeOutput([pr12]);
   const box = reviewSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' });
   await prepare(box.settings());
-  forgeInput = null;
   process.env.FAKE_OPENCODE_SCENARIO = 'review';
   reviews = [{ submitted_at: new Date(Date.now() + 1000).toISOString(), user: { login: APP_LOGIN, type: 'Bot' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-3' }];
   forge.requests.length = 0;
@@ -182,5 +185,7 @@ test('review: with forge, the report that ends the run fits forge\'s contract an
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.body.status}`), ['PATCH running', 'PATCH succeeded']);
   assert.deepEqual(ended, JSON.parse(JSON.stringify(document)));
   assert.deepEqual(ended.result.reviews, [{ repo: 'acme/orders', number: 12, verdict: 'request_changes' }]);
-  assert.deepEqual(ended.result.artifacts, [{ type: 'link', name: 'Review of acme/orders#12: request_changes', url: 'https://github.com/acme/orders/pull/12#pullrequestreview-3' }]);
+  // A new review link every round would fill the ticket's 20 artifacts, so a review reports none.
+  assert.ok(!('artifacts' in ended.result));
+  assert.equal(ended.result.details[0].review_url, 'https://github.com/acme/orders/pull/12#pullrequestreview-3');
 });

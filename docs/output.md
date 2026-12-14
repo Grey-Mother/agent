@@ -83,10 +83,7 @@ them as they were, and warns about a pull request that is not a draft.
     { "repo": "acme/users-service", "number": 87, "url": "https://github.com/acme/users-service/pull/87",
       "summary": "The new endpoint has no authorization check.",
       "review_url": "https://github.com/acme/users-service/pull/87#pullrequestreview-1" } ],
-  "missing": [],
-  "artifacts": [
-    { "type": "link", "name": "Review of acme/users-service#87: request_changes",
-      "url": "https://github.com/acme/users-service/pull/87#pullrequestreview-1" } ] }
+  "missing": [] }
 ```
 
 `verdict` is `approve`, `request_changes` or `comment`. It is the agent's opinion, for you or
@@ -94,7 +91,7 @@ your factory to act on. On GitHub the agent only posts a comment review: it neve
 blocks a pull request. `details` has the rest for each review, in the same order: the agent's
 summary and the review it posted. `missing` lists pull requests that got no review from the
 GitHub App during the run; a review by anyone else does not count. Any entry makes the run
-`incomplete`. `artifacts` has one link per posted review, which forge puts on the ticket.
+`incomplete`.
 
 A pull request that is merged or closed on GitHub when the run starts is not reviewed and gets
 no entry.

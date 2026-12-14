@@ -11,9 +11,10 @@ import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.t
 import { childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
 import { cleanArtifacts, parseOutputDocument, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import type { Settings } from './settings.ts';
-import { checkForge, reportEnded, reportRunning, forgeEnabled } from './forge-api.ts';
+import { checkForge, isMissed, reportEnded, reportRunning, forgeEnabled } from './forge-api.ts';
+import type { ForgeRun } from './forge-api.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
-import type { AgentResult, AgentType, OutputDocument, RunContext } from './types.ts';
+import type { AgentResult, AgentType, OutputDocument, RunArtifact, RunContext } from './types.ts';
 
 function readIfExists(file: string): string | null {
   return existsSync(file) ? readFileSync(file, 'utf8') : null;
@@ -75,9 +76,10 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
-  const note = artifactsNote(settings);
-  const context = note ? `${type.prompt(ctx).trimEnd()}\n${note}` : type.prompt(ctx);
-  const prompt = `${ctx.task}\n\n---\n${context}`;
+  const note: string = artifactsNote(settings);
+  const facts: string = type.prompt(ctx);
+  const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
+  const prompt: string = `${ctx.task}\n\n---\n${context}`;
 
   await preflight(settings);
   if (forgeEnabled(settings)) await reportRunning(settings);
@@ -110,12 +112,13 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
     checkError = err instanceof Fatal ? err.message : errorMessage(err);
   }
 
-  const base = { summary: run.summary, usage: run.usage };
-  // What the run made goes into the result, where forge reads it: result.artifacts.
-  const result = checked ? withArtifacts(checked.result, cleanArtifacts(checked.artifacts ?? [])) : null;
+  const base: Pick<Outcome, 'summary' | 'usage'> = { summary: run.summary, usage: run.usage };
+  // NOTE: what the run made goes into the result, where forge reads it: result.artifacts
+  const artifacts: RunArtifact[] = cleanArtifacts(checked?.artifacts ?? []);
+  const result: unknown = checked ? withArtifacts(checked.result ?? null, artifacts) : null;
   if (runError) {
     // The run failed, but still report what got done (for example pull requests already opened).
-    return { ...base, status: 'failed', error: runError, message: runError, result: result ?? null };
+    return { ...base, status: 'failed', error: runError, message: runError, result };
   }
   if (!checked) return { ...base, status: 'failed', error: checkError, message: checkError, result: null };
 
@@ -168,12 +171,14 @@ export async function run(settings: Settings): Promise<OutputDocument> {
     // The log and forge still get the document.
   }
   printOutputDocument(document);
-  const recorded = forgeEnabled(settings) ? await reportEnded(settings, document) : null;
+  const recorded: ForgeRun | null = forgeEnabled(settings) ? await reportEnded(settings, document) : null;
 
   if (document.status === 'succeeded') {
-    // Forge has the last word: it records a succeeded run as failed when it cannot use the result.
-    if (recorded && (recorded.status === 'failed' || recorded.status === 'incomplete')) {
-      fail(`forge recorded the run as ${recorded.status}${recorded.error ? `: ${recorded.error}` : ''}`);
+    // NOTE: forge has the last word on a run it could not use
+    if (isMissed(recorded)) {
+      const reason: string = recorded.error ? `: ${recorded.error}` : '';
+
+      fail(`forge recorded the run as ${recorded.status}${reason}`);
     }
     writeTerminationMessage(settings.terminationLog, outcome.message || 'done');
     log(`done${outcome.message ? `: ${outcome.message}` : ''}`);

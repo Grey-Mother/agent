@@ -6,16 +6,12 @@ import type { Settings } from './settings.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
 
-/**
- * A resource a run made, by its address: a plan, a design, a data set or another link. It is
- * reported as an item of `result.artifacts`, and forge saves it as an artifact of the ticket.
- * Only the address is kept, never the content.
- */
+// NOTE: a resource a run made, by its address only; reported in result.artifacts, where forge saves it on the ticket
 export interface RunArtifact {
   type: 'plan' | 'design' | 'data' | 'link';
-  /** 1 to 300 characters. */
+  // NOTE: 1 to 300 characters
   name: string;
-  /** Starts with https://, http:// or s3://. At most 512 characters. */
+  // NOTE: https://, http:// or s3://, at most 512 characters, without a login
   url: string;
 }
 
@@ -42,10 +38,7 @@ export interface OutputDocument {
   task: string;
   /** The agent's final message. */
   summary: string;
-  /**
-   * Defined by the agent type. Forge checks four of its fields when it has them, so they keep
-   * forge's shape: `artifacts`, `pull_requests`, `reviews` and `risk` (api/forge-api.openapi.yaml).
-   */
+  // NOTE: the agent type's own, except artifacts, pull_requests, reviews and risk, whose shape forge fixes
   result: unknown;
   usage: Usage | null;
   started_at: string;
@@ -103,7 +96,10 @@ export interface PrepareContext {
   appLogin(): Promise<string>;
   /** Hands this token to the agent container. Call it at most once. */
   writeRunToken(token: string): Promise<string>;
-  /** Uses a token that must not reach the agent container. The file is removed afterwards. */
+  /**
+   * Uses a token that must not reach the agent container. Afterwards the file is removed and the
+   * token is revoked on GitHub, so never pass the run's own token.
+   */
   withTempToken<T>(token: string, use: (tokenFile: string) => Promise<T>): Promise<T>;
   cloneRepo(request: CloneRequest): Promise<RepoRecord>;
   /** Runs git inside the workspace with the given token. */
@@ -146,7 +142,7 @@ export interface AgentResult {
   status?: 'succeeded' | 'incomplete';
   /** One line for the pod's termination message and the log. */
   message?: string;
-  /** Resources the run made. The engine reports them as `result.artifacts`. */
+  // NOTE: resources the run made; the engine reports them as result.artifacts
   artifacts?: RunArtifact[];
 }
 

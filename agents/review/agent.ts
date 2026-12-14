@@ -3,30 +3,27 @@
 //                  on the repositories of those pull requests that are still open
 //   Input:         the code agent's output (or a minimal one the launcher builds from --pr)
 //   Output:        result = { reviews: [{ repo, number, verdict }], details: [{ repo, number, url, summary, review_url }], missing: [...] }
-//                  A review has exactly these three fields: forge checks the list and refuses a
-//                  report whose items carry anything else. The rest is in `details`, and each
-//                  review on GitHub is reported as an artifact, a link forge puts on the ticket.
+//                  NOTE: forge refuses a report whose review has any other field, so the rest is in details.
 // The agent only comments. Its verdict goes into the result, for whoever runs the factory to act
 // on; it never approves or blocks a pull request on GitHub.
-import { READ_PERMISSIONS, REVIEW_PERMISSIONS } from '../../src/index.ts';
-import type { AgentType, PrepareContext, RunArtifact, RunContext } from '../../src/index.ts';
+import { PULL_REQUEST_READ_PERMISSIONS, REVIEW_PERMISSIONS } from '../../src/index.ts';
+import type { AgentType, PrepareContext, RepoRecord, RunContext } from '../../src/index.ts';
 
 export type Verdict = 'approve' | 'request_changes' | 'comment';
 
-/** The verdict on one pull request. Forge's contract fixes these fields. */
+// NOTE: the verdict on one pull request; forge's contract fixes these three fields
 export interface Review {
   repo: string;
   number: number;
   verdict: Verdict;
 }
 
-/** What forge's contract has no field for, per reviewed pull request. */
+// NOTE: what forge's contract has no field for, per reviewed pull request; review_url is the review this run posted
 export interface ReviewDetails {
   repo: string;
   number: number;
   url: string;
   summary: string;
-  /** The review this run posted on GitHub. */
   review_url: string;
 }
 
@@ -45,11 +42,36 @@ interface Target {
   head_sha: string;
 }
 
+// NOTE: a pull request as the input lists it
+interface Listed {
+  repo: string;
+  number: number;
+  url: string;
+}
+
+// NOTE: the fields of GitHub's pull request that prepare reads
+interface PullRequestOnGitHub {
+  state?: string;
+  merged?: boolean;
+  base?: { ref?: string };
+  head?: { sha?: string };
+}
+
+interface Checked {
+  pr: Listed;
+  details: PullRequestOnGitHub;
+}
+
+// NOTE: one reviewed pull request; the result's reviews and details are both built from this list
+interface Judged extends ReviewDetails {
+  verdict: Verdict;
+}
+
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VERDICTS: Verdict[] = ['approve', 'request_changes', 'comment'];
 
 /** The code agent's output decides which repositories get a token, so every entry is checked strictly. */
-function validatePullRequests(ctx: PrepareContext): { repo: string; number: number; url: string }[] {
+function validatePullRequests(ctx: PrepareContext): Listed[] {
   const list = (ctx.input?.result as any)?.pull_requests;
   if (!Array.isArray(list) || list.length === 0) return ctx.fail('nothing to review: the input lists no pull requests (result.pull_requests)');
   const errors: string[] = [];
@@ -78,6 +100,81 @@ function validatePullRequests(ctx: PrepareContext): { repo: string; number: numb
   return targets;
 }
 
+function repoNames(list: Listed[]): string[] {
+  const names: string[] = list.map((pr) => pr.repo.split('/')[1] ?? '');
+
+  return names;
+}
+
+function isOpen({ details }: Checked): boolean {
+  const open: boolean = details.state === 'open';
+
+  return open;
+}
+
+function stateOf({ details }: Checked): string {
+  const state: string = details.merged ? 'merged' : String(details.state);
+
+  return state;
+}
+
+async function readPullRequest(ctx: PrepareContext, tokenFile: string, pr: Listed): Promise<Checked> {
+  const details: PullRequestOnGitHub = await ctx.github(tokenFile, `/repos/${pr.repo}/pulls/${pr.number}`);
+  const checked: Checked = { pr, details };
+
+  return checked;
+}
+
+// NOTE: only GitHub knows which pull requests are merged or closed; the token that asks reads pull requests only and never reaches the agent
+async function openPullRequests(ctx: PrepareContext, listed: Listed[]): Promise<Checked[]> {
+  const token: string = await ctx.mintToken(PULL_REQUEST_READ_PERMISSIONS, repoNames(listed));
+  const all: Checked[] = await ctx.withTempToken(token, (tokenFile) => Promise.all(listed.map((pr) => readPullRequest(ctx, tokenFile, pr))));
+  const open: Checked[] = all.filter(isOpen);
+  const skipped: Checked[] = all.filter((one) => !isOpen(one));
+
+  for (const one of skipped) ctx.log(`${one.pr.url} is ${stateOf(one)}: not reviewing it`);
+
+  if (!open.length) ctx.fail('nothing to review: no pull request in the input is open');
+
+  return open;
+}
+
+// NOTE: the clone is checked out at the pull request's head, so the agent reads the code as proposed
+async function checkOut(ctx: PrepareContext, tokenFile: string, { pr, details }: Checked): Promise<Target> {
+  const base: string = details.base?.ref ?? '';
+
+  if (!base) ctx.fail(`${pr.url}: GitHub did not return the base branch`);
+
+  const record: RepoRecord = await ctx.cloneRepo({ tokenFile, repo: pr.repo, access: 'read', base });
+  const cwd: string = `${ctx.settings.workspace}/${record.dir}`;
+  const target: Target = { ...pr, dir: record.dir, base, head_sha: details.head?.sha ?? '' };
+
+  await ctx.git(['fetch', '--quiet', '--depth', '50', 'origin', `pull/${pr.number}/head:pr-${pr.number}`], { cwd, tokenFile });
+  await ctx.git(['checkout', '--quiet', `pr-${pr.number}`], { cwd });
+
+  return target;
+}
+
+function toReview({ repo, number, verdict }: Judged): Review {
+  const review: Review = { repo, number, verdict };
+
+  return review;
+}
+
+function toDetails({ repo, number, url, summary, review_url }: Judged): ReviewDetails {
+  const details: ReviewDetails = { repo, number, url, summary, review_url };
+
+  return details;
+}
+
+// NOTE: matched on the pull request, never on the position in the list
+function urlOf(details: ReviewDetails[], review: Review): string {
+  const found: ReviewDetails | undefined = details.find((one) => one.repo === review.repo && one.number === review.number);
+  const url: string = found?.url ?? `${review.repo}#${review.number}`;
+
+  return url;
+}
+
 async function latestReview(ctx: RunContext, target: Target, appLogin: string): Promise<any | null> {
   // A review counts when the App posted it during this run (one minute of clock drift allowed).
   // Other bots review pull requests too, so the author must be the App itself.
@@ -99,40 +196,30 @@ const review: AgentType = {
   input: 'previous',
 
   async prepare(ctx) {
-    const listed = validatePullRequests(ctx);
-    // Who the agent's reviews will be posted as, kept where the agent cannot edit it.
-    ctx.writeMeta('app-login', await ctx.appLogin());
-    const names = (list: { repo: string }[]): string[] => list.map((pr) => pr.repo.split('/')[1] as string);
+    const listed: Listed[] = validatePullRequests(ctx);
+    const login: string = await ctx.appLogin();
+    const open: Checked[] = await openPullRequests(ctx, listed);
+    const names: string[] = repoNames(open.map(({ pr }) => pr));
 
-    // Merged and closed pull requests need no review. GitHub knows which those are; the input
-    // does not say. A read-only token asks, and never reaches the agent container.
-    const open: { pr: (typeof listed)[number]; details: any }[] = [];
-    await ctx.withTempToken(await ctx.mintToken(READ_PERMISSIONS, names(listed)), async (readTokenFile) => {
-      for (const pr of listed) {
-        const details = await ctx.github(readTokenFile, `/repos/${pr.repo}/pulls/${pr.number}`);
-        if (typeof details?.state === 'string' && details.state !== 'open') ctx.log(`${pr.url} is ${details.merged ? 'merged' : details.state}: not reviewing it`);
-        else open.push({ pr, details });
-      }
-    });
-    if (!open.length) ctx.fail('nothing to review: no pull request in the input is open');
+    // NOTE: who the agent's reviews will be posted as, kept where the agent cannot edit it
+    ctx.writeMeta('app-login', login);
+    ctx.log(`minting a review token (read code, write pull requests) for: ${names.join(' ')}`);
 
-    const reviewed = names(open.map(({ pr }) => pr));
-    ctx.log(`minting a review token (read code, write pull requests) for: ${reviewed.join(' ')}`);
-    const tokenFile = await ctx.writeRunToken(await ctx.mintToken(REVIEW_PERMISSIONS, reviewed));
-
+    const token: string = await ctx.mintToken(REVIEW_PERMISSIONS, names);
+    const tokenFile: string = await ctx.writeRunToken(token);
     const targets: Target[] = [];
-    for (const { pr, details } of open) {
-      const base: unknown = details?.base?.ref;
-      if (typeof base !== 'string' || !base) ctx.fail(`${pr.url}: GitHub did not return the base branch`);
-      const record = await ctx.cloneRepo({ tokenFile, repo: pr.repo, access: 'read', base: base as string });
-      const cwd = `${ctx.settings.workspace}/${record.dir}`;
-      // Check out the pull request's head, so the agent reads the code as proposed.
-      await ctx.git(['fetch', '--quiet', '--depth', '50', 'origin', `pull/${pr.number}/head:pr-${pr.number}`], { cwd, tokenFile });
-      await ctx.git(['checkout', '--quiet', `pr-${pr.number}`], { cwd });
-      targets.push({ ...pr, dir: record.dir, base: base as string, head_sha: String(details?.head?.sha ?? '') });
+
+    // NOTE: one at a time, because every clone adds itself to the same repos.json
+    for (const one of open) {
+      const target: Target = await checkOut(ctx, tokenFile, one);
+
+      targets.push(target);
     }
-    ctx.writeMeta('pull-requests.json', JSON.stringify(targets, null, 2));
-    ctx.writeInputFile('pull-requests.json', JSON.stringify(targets, null, 2));
+
+    const json: string = JSON.stringify(targets, null, 2);
+
+    ctx.writeMeta('pull-requests.json', json);
+    ctx.writeInputFile('pull-requests.json', json);
   },
 
   permissions() {
@@ -202,9 +289,7 @@ const review: AgentType = {
     }
     if (!Array.isArray(parsed?.reviews)) ctx.fail('_output/review.json: "reviews" must be a list');
 
-    const reviews: Review[] = [];
-    const details: ReviewDetails[] = [];
-    const artifacts: RunArtifact[] = [];
+    const judged: Judged[] = [];
     const missing: ReviewResult['missing'] = [];
     for (const target of targets) {
       const written = (parsed.reviews as any[]).find((r) => typeof r?.repo === 'string' && r.repo.toLowerCase() === target.repo.toLowerCase());
@@ -218,24 +303,22 @@ const review: AgentType = {
         ctx.log(`WARNING: ${target.url} ${problem}`);
         continue;
       }
-      const reviewUrl = String(posted.html_url ?? '');
-      reviews.push({ repo: target.repo, number: target.number, verdict: written.verdict });
-      details.push({ repo: target.repo, number: target.number, url: target.url, summary: String(written.summary ?? ''), review_url: reviewUrl });
-      // The review itself, as a link on the ticket. The name is built here, not from the model's text.
-      artifacts.push({ type: 'link', name: `Review of ${target.repo}#${target.number}: ${written.verdict}`, url: reviewUrl });
+      judged.push({ repo: target.repo, number: target.number, url: target.url, verdict: written.verdict, summary: String(written.summary ?? ''), review_url: String(posted.html_url ?? '') });
       ctx.log(`review: ${target.url} -> ${written.verdict}`);
     }
 
-    const result: ReviewResult = { reviews, details, missing };
+    const result: ReviewResult = { reviews: judged.map(toReview), details: judged.map(toDetails), missing };
     if (missing.length) {
-      return { result, artifacts, status: 'incomplete', message: `review missing: ${missing.map((m) => `${m.url} ${m.problem}`).join('; ')}` };
+      return { result, status: 'incomplete', message: `review missing: ${missing.map((m) => `${m.url} ${m.problem}`).join('; ')}` };
     }
-    return { result, artifacts, message: details.map((d, i) => `${d.url} ${reviews[i]?.verdict}`).join(' ') };
+    const verdicts: string = judged.map((one) => `${one.url} ${one.verdict}`).join(' ');
+
+    return { result, message: verdicts };
   },
 
   show(_ctx, result) {
     const { reviews, details } = result as ReviewResult;
-    return ['Reviews:', ...reviews.map((r, i) => `  [${r.verdict}] ${details[i]?.url}`)].join('\n');
+    return ['Reviews:', ...reviews.map((r) => `  [${r.verdict}] ${urlOf(details, r)}`)].join('\n');
   },
 };
 
