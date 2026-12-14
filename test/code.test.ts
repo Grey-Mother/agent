@@ -206,3 +206,84 @@ test('code: nothing changed is a success with no pull requests', async () => {
   assert.deepEqual((document.result as any).pull_requests, []);
   assert.equal(readFileSync(join(box.dir, 'termination-log'), 'utf8'), 'no changes');
 });
+
+const FIX_BRANCH = 'agent/code-earlier-run';
+const fixInput = (fix: unknown): unknown => {
+  const plan = planOutput(twoRepos) as any;
+  return { ...plan, result: { ...plan.result, fix } };
+};
+
+/** Gives acme/orders the branch an earlier code run pushed, one commit past main. */
+function pushEarlierBranch(box: Sandbox): string {
+  const seed = join(box.dir, 'seed-orders');
+  const env = { ...process.env, HOME: join(box.dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+  const git = (...args: string[]): string => execFileSync('git', args, { cwd: seed, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  git('checkout', '--quiet', '-b', 'earlier');
+  writeFileSync(join(seed, 'status.ts'), 'export const status = 1;\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'Earlier run');
+  git('push', '--quiet', join(box.dir, 'remotes', 'acme', 'orders.git'), `HEAD:refs/heads/${FIX_BRANCH}`);
+  return git('rev-parse', 'HEAD');
+}
+
+test('code: fix mode pushes to the pull request\'s branch and may read and reply on review threads', async () => {
+  const box = codeSandbox(fixInput({ branch: FIX_BRANCH, pull_requests: [{ repo: 'acme/orders', url: 'https://github.com/acme/orders/pull/12' }] }));
+  const earlier = pushEarlierBranch(box);
+  await prepare(box.settings());
+
+  // The clone starts at the earlier run's commits, on that branch: no new branch.
+  const clone = join(box.dir, 'workspace', 'orders');
+  assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: clone }).toString().trim(), earlier);
+  assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: clone }).toString().trim(), FIX_BRANCH);
+
+  process.env.FAKE_OPENCODE_SCENARIO = 'code';
+  process.env.FAKE_BRANCH = FIX_BRANCH;
+  process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
+  pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', FIX_BRANCH) } }];
+  github.requests.length = 0;
+
+  const document = await run(box.settings());
+
+  assert.equal(document.status, 'succeeded');
+  assert.equal((document.result as any).branch, FIX_BRANCH);
+  assert.equal((document.result as any).pull_requests[0]?.url, 'https://github.com/acme/orders/pull/12');
+  assert.equal(github.requests[0]?.path, '/repos/acme/orders/pulls?head=acme%3Aagent%2Fcode-earlier-run&state=all&per_page=1');
+  const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
+  assert.match(prompt, /CHANGE IT: you are on branch agent\/code-earlier-run, the branch of its open pull request/);
+  assert.match(prompt, /FIX MODE/);
+  assert.match(prompt, /addPullRequestReviewThreadReply/);
+  assert.doesNotMatch(prompt, /open a DRAFT pull request/);
+  const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
+  const effect = (command: string): string | undefined =>
+    config.permissions.findLast((rule: any) => rule.action === 'shell' && new RegExp(`^${rule.resource.split('*').map((s: string) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(command))?.effect;
+  assert.equal(effect('gh api graphql -f query=\'query { repository { pullRequest { reviewThreads } } }\''), 'allow');
+  assert.equal(effect('gh api graphql -f thread=T -F body=@/tmp/reply.md -f query=\'mutation { addPullRequestReviewThreadReply }\''), 'allow');
+  assert.equal(effect('gh api graphql -f thread=T -f query=\'mutation { resolveReviewThread }\''), 'deny');
+  assert.equal(effect('gh api graphql -f query=\'mutation { mergePullRequest }\''), 'deny');
+  assert.equal(effect('gh api repos/acme/orders/pulls/12/merge -X PUT'), 'deny');
+});
+
+test('code: without fix mode, gh api stays denied', async () => {
+  const box = codeSandbox(planOutput(twoRepos));
+  await prepare(box.settings());
+  process.env.FAKE_OPENCODE_SCENARIO = 'code';
+  process.env.FAKE_BRANCH = BRANCH;
+  pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', BRANCH) } }];
+  await run(box.settings());
+  const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
+  assert.ok(!config.permissions.some((rule: any) => rule.resource === '*gh api graphql *'));
+});
+
+test('code: a fix input that names another branch or repository gets no token', async () => {
+  const pr = { repo: 'acme/orders', url: 'https://github.com/acme/orders/pull/12' };
+  for (const [fix, message] of [
+    [{ branch: '--upload-pack=evil', pull_requests: [pr] }, /bad branch/],
+    [{ branch: FIX_BRANCH, pull_requests: [] }, /lists no pull requests/],
+    [{ branch: FIX_BRANCH, pull_requests: [{ ...pr, url: 'https://github.com/acme/other/pull/1' }] }, /acme\/orders: bad pull request URL/],
+    [{ branch: FIX_BRANCH, pull_requests: [{ repo: 'acme/types', url: 'https://github.com/acme/types/pull/1' }] }, /not a repository the plan changes: acme\/types/],
+  ] as const) {
+    const box = codeSandbox(fixInput(fix));
+    await assert.rejects(prepare(box.settings()), message);
+    assert.equal(github.requests.length, 0, 'no call to GitHub before the fix input is valid');
+  }
+});
