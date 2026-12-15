@@ -178,7 +178,7 @@ function errorProblem(error: unknown): string {
   return problem;
 }
 
-function isSucceeded(body: Record<string, any>): boolean {
+function isSucceeded(body: Record<string, unknown>): boolean {
   const succeeded: boolean = body.status === 'succeeded';
 
   return succeeded;
@@ -189,14 +189,18 @@ export function forgeReportProblem(body: unknown): string {
   if (!isObject(body) || !STATUS(body.status)) return 'status is not one of running, succeeded, incomplete, failed';
   const error: string = errorProblem(body.error);
   if (error) return error;
-  const result: unknown = body.result;
+  return resultProblem(body.status, body.result);
+}
+
+// NOTE: the four fields of a report's result whose shape forge checks
+function resultProblem(status: unknown, result: unknown): string {
   if (!isObject(result)) return '';
   const list = (name: string, fields: Record<string, Check>, max = Infinity): string => {
     const value: unknown = result[name];
     if (value === undefined) return '';
     return Array.isArray(value) && value.length <= max && value.every((item) => closed(item, fields)) ? '' : `result.${name} is not in the shape forge checks`;
   };
-  if (body.status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
+  if (status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
   if (result.risk !== undefined && !closed(result.risk, RISK)) return 'result.risk is not in the shape forge checks';
   return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST);
 }

@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fail, log } from './log.ts';
-import type { OutputDocument, RepoRecord, RunArtifact } from './types.ts';
+import type { OutputDocument, RepoRecord, RunArtifact, RunStatus } from './types.ts';
 
 export const OUTPUT_BEGIN_MARK = '===== AGENT OUTPUT BEGIN';
 export const OUTPUT_END_MARK = '===== AGENT OUTPUT END';
@@ -15,6 +15,12 @@ const ARTIFACT_TYPES: Record<RunArtifact['type'], true> = { plan: true, design: 
 const MAX_ARTIFACTS: number = 20;
 const MAX_ARTIFACT_NAME: number = 300;
 const MAX_ARTIFACT_URL: number = 512;
+
+export function isSucceeded(status: RunStatus): boolean {
+  const succeeded: boolean = status === 'succeeded';
+
+  return succeeded;
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   const record: boolean = typeof value === 'object' && value !== null && !Array.isArray(value);

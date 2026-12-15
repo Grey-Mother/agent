@@ -7,7 +7,7 @@
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
 // remembering to make them.
 import { fail, log } from './log.ts';
-import { ARTIFACT_URL, cleanArtifactName, isArtifactType, isRecord } from './output.ts';
+import { ARTIFACT_URL, cleanArtifactName, isArtifactType, isRecord, isSucceeded } from './output.ts';
 import type { OutputDocument, RunArtifact, RunStatus } from './types.ts';
 import type { Settings } from './settings.ts';
 
@@ -82,7 +82,9 @@ function runPath(settings: Settings): string {
 
 // NOTE: forge's /prompt answer is a task or an output document; any JSON object passes, and each field is checked where it is read
 function isRunPrompt(value: unknown): value is RunPrompt {
-  return isRecord(value);
+  const prompt: boolean = isRecord(value);
+
+  return prompt;
 }
 
 /**
@@ -233,12 +235,6 @@ function isDocumentRefused(res: Response): boolean {
   return refused;
 }
 
-function isSucceeded(document: OutputDocument): boolean {
-  const succeeded: boolean = document.status === 'succeeded';
-
-  return succeeded;
-}
-
 // NOTE: forge records a succeeded run as failed when it cannot use the result, and the run then exits with forge's reason
 export function isMissed(run: ForgeRun | null): run is ForgeRun {
   const missed: boolean = run?.status === 'failed' || run?.status === 'incomplete';
@@ -268,7 +264,7 @@ async function resendWithoutArtifacts(settings: Settings, document: OutputDocume
 async function reportRefused(settings: Settings, document: OutputDocument, refused: Response): Promise<never> {
   const why: string = await refusal(refused);
   const error: string = `forge refused the run's output document (${why})`;
-  const status: RunStatus = isSucceeded(document) ? 'failed' : document.status;
+  const status: RunStatus = isSucceeded(document.status) ? 'failed' : document.status;
   const reason: string = document.error ? `${document.error}; ${error}` : error;
   const ended: OutputDocument = { ...document, status, error: reason, task: '', summary: '', result: null };
 

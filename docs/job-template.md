@@ -43,7 +43,7 @@ variable reaches the cluster with a chart upgrade. Whoever starts runs is not re
 
 ## The run's input
 
-**With forge, the run needs nothing else.** Every agent type gets its input from forge, by
+**With forge, the run needs nothing else.** Every agent type gets its prompt from forge, by
 ticket and run ID: the task for an agent type that starts from one (plan), the
 previous agent's output for the others. A controller only creates the Job; it never writes task
 text. See [forge-api.md](forge-api.md).

@@ -172,11 +172,12 @@ test('agent types can come from another folder, and one with a built-in name rep
   await assert.rejects(loadAgentType(loadSettings({ AGENT_TYPE: 'broken', RUN_ID: 'broken-1', AGENT_TYPES_DIR: extra })), /no prepare\(\) hook/);
 });
 
-test('a run has an error only when it did not succeed, and an incomplete one with no message still says why', async () => {
+test('a run has an error only when it did not succeed, and one that ended with no message still says why', async () => {
   const extra = mkdtempSync(join(tmpdir(), 'agent-test-'));
-  for (const [name, outcome] of [['done', '{ result: null }'], ['unsaid', "{ status: 'incomplete', message: '', result: null }"]]) {
-    mkdirSync(join(extra, name as string));
-    writeFileSync(join(extra, name as string, 'agent.mjs'), `export default { input: 'task', async prepare() {}, prompt() { return ''; }, async result() { return ${outcome}; } };`);
+  const results: Record<string, string> = { done: 'return { result: null };', unsaid: "return { status: 'incomplete', message: '', result: null };", silent: "throw '';" };
+  for (const [name, body] of Object.entries(results)) {
+    mkdirSync(join(extra, name));
+    writeFileSync(join(extra, name, 'agent.mjs'), `export default { input: 'task', async prepare() {}, prompt() { return ''; }, async result() { ${body} } };`);
   }
   const outputOf = (dir: string): Record<string, unknown> => JSON.parse(readFileSync(join(dir, 'out', 'output.json'), 'utf8'));
   const [github, llm] = await Promise.all([mockServer(githubAppRoutes), mockServer(llmRoutes)]);
@@ -192,6 +193,11 @@ test('a run has an error only when it did not succeed, and an incomplete one wit
     writeFileSync(join(unsaid.dir, 'meta', 'task'), 'Do it.');
     await assert.rejects(run(unsaid.settings()), /incomplete/);
     assert.equal(outputOf(unsaid.dir).error, 'the work is incomplete');
+
+    const silent = sandbox('silent', env);
+    writeFileSync(join(silent.dir, 'meta', 'task'), 'Do it.');
+    await assert.rejects(run(silent.settings()));
+    assert.deepEqual([outputOf(silent.dir).status, outputOf(silent.dir).error], ['failed', 'the run failed without saying why']);
   } finally {
     await Promise.all([github.close(), llm.close()]);
   }

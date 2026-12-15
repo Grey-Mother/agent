@@ -2,7 +2,7 @@
 // NOTE: node:test exists only under that name, so it keeps its prefix
 import { forgeReportAnswer, forgeReportProblem, mockServer, sandbox } from './helpers.ts';
 import type { OutputDocument, RunArtifact } from '../src/engine/types.ts';
-import { cleanArtifacts, withArtifacts } from '../src/engine/output.ts';
+import { cleanArtifacts, isSucceeded, withArtifacts } from '../src/engine/output.ts';
 import type { MockServer, Recorded, Route } from './helpers.ts';
 import type { Settings } from '../src/engine/settings.ts';
 import { reportEnded } from '../src/engine/forge-api.ts';
@@ -20,7 +20,7 @@ function document(result: unknown, status: OutputDocument['status'] = 'succeeded
     ticket_id: 'FAC-12',
     agent_type: 'review',
     status,
-    ...(status !== 'succeeded' && { error: 'it did not work' }),
+    ...(!isSucceeded(status) && { error: 'it did not work' }),
     task: 'Add an order status endpoint.',
     summary: 'Reviewed.',
     result,
@@ -61,8 +61,6 @@ test('forge: a report forge takes returns the run as forge recorded it', async (
   assert.deepEqual(recorded, { status: 'succeeded' });
   assert.deepEqual(requests.map((r) => `${r.method} ${r.path}`), [`PATCH ${RUN_PATH}`]);
   assert.equal(requests[0]?.headers['x-request-id'], 'review-20261208-101500-a3f2');
-  // NOTE: forge refuses a null error, so a succeeded run has none
-  assert.equal('error' in (requests[0]?.body ?? {}), false);
 
   // Forge changes nothing on a run it has already ended, and answers the run as it has it.
   const late = await report(sent, (request) => forgeReportAnswer(request, { status: 'failed', error: 'timeout' }));

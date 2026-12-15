@@ -9,7 +9,7 @@ import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
 import { childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
-import { cleanArtifacts, parseOutputDocument, printOutputDocument, readRepos, withArtifacts } from './output.ts';
+import { cleanArtifacts, isSucceeded, parseOutputDocument, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import type { Settings } from './settings.ts';
 import { checkForge, isMissed, reportEnded, reportRunning, forgeEnabled } from './forge-api.ts';
 import type { ForgeRun } from './forge-api.ts';
@@ -128,10 +128,17 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   return {
     ...base,
     status,
-    ...(status !== 'succeeded' && { error: checked.message || 'the work is incomplete' }),
+    ...(!isSucceeded(status) && { error: checked.message }),
     message: checked.message ?? '',
     result,
   };
+}
+
+// NOTE: forge records a run that did not succeed with its reason, so one that ended without a message still gets one
+function reasonOf(outcome: Outcome): string {
+  const reason: string = outcome.error || (outcome.status === 'incomplete' ? 'the work is incomplete' : 'the run failed without saying why');
+
+  return reason;
 }
 
 /** Runs the agent container from start to finish. Returns the output document; throws when the run did not succeed. */
@@ -156,7 +163,7 @@ export async function run(settings: Settings): Promise<OutputDocument> {
     ticket_id: settings.ticketId || null,
     agent_type: settings.agentType,
     status: outcome.status,
-    ...(outcome.error && { error: outcome.error }),
+    ...(!isSucceeded(outcome.status) && { error: reasonOf(outcome) }),
     task: readIfExists(join(settings.metaDir, 'task')) ?? '',
     summary: outcome.summary,
     result: outcome.result,
