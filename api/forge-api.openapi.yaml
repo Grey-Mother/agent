@@ -256,7 +256,7 @@ components:
     OutputDocument:
       type: object
       description: What every run produces, whatever its agent type.
-      required: [version, run_id, ticket_id, agent_type, status, error, task, summary, result, usage, started_at, finished_at]
+      required: [version, run_id, ticket_id, agent_type, status, task, summary, result, usage, started_at, finished_at]
       properties:
         version: { const: 1 }
         run_id: { $ref: '#/components/schemas/RunId' }
@@ -276,8 +276,9 @@ components:
             review: a pull request without a review).
             `failed`: the run did not finish (timeout, model error, invalid output, failed preparation).
         error:
-          type: [string, 'null']
-          description: Why the status is not `succeeded`.
+          type: string
+          minLength: 1
+          description: Why the status is not `succeeded`; left out when there is none. Forge refuses a null or empty `error` (400).
         task:
           type: string
           description: The task in plain words. Later agents inherit it from the first one.
@@ -354,7 +355,7 @@ components:
       description: |
         The run as forge has it after a report. The client reads `status`, `error` and, for the
         log, how many items `result.artifacts` has. It ignores the other fields.
-      required: [status, error]
+      required: [status]
       properties:
         id: { $ref: '#/components/schemas/RunId' }
         ticket_id: { $ref: '#/components/schemas/TicketId' }
@@ -362,11 +363,11 @@ components:
           type: string
           enum: [requested, running, succeeded, incomplete, failed]
         error:
-          type: [string, 'null']
-          description: Why the run did not succeed, as forge stored it. For example `invalid code output`.
+          type: string
+          description: Why the run did not succeed, as forge stored it; left out when it has none. For example `invalid code output`.
         result:
-          type: [object, 'null']
-          description: The stored `result`. Each item of its `artifacts` is the artifact as saved, with its `id`.
+          type: object
+          description: The stored `result`, left out when there is none. Each item of its `artifacts` is the artifact as saved, with its `id`.
     Usage:
       type: object
       required: [model, steps, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost, errors]

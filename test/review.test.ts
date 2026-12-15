@@ -183,7 +183,8 @@ test('review: with forge, the report that ends the run fits forge\'s contract', 
 
   const ended = forge.requests.at(-1)?.body;
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.body.status}`), ['PATCH running', 'PATCH succeeded']);
-  assert.deepEqual(ended, JSON.parse(JSON.stringify(document)));
+  assert.deepEqual(ended, JSON.parse(JSON.stringify({ ...document, error: undefined })));
+  // The pod log keeps "error": null; the report leaves it out, since forge refuses a null error.
   assert.deepEqual(ended.result.reviews, [{ repo: 'acme/orders', number: 12, verdict: 'request_changes' }]);
   // A new review link every round would fill the ticket's 20 artifacts, so a review reports none.
   assert.ok(!('artifacts' in ended.result));

@@ -181,7 +181,9 @@ async function patchRun(settings: Settings, body: { status: 'running' } | Output
 
   log(`forge: PATCH ${path} (status: ${body.status})`);
 
-  const res: Response = await request(settings, 'PATCH', path, body);
+  // NOTE: forge refuses an error that is null or empty, so a run without a reason leaves it out
+  const sent: unknown = { ...body, error: ('error' in body && body.error) || undefined };
+  const res: Response = await request(settings, 'PATCH', path, sent);
 
   return res;
 }

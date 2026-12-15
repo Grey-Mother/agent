@@ -48,7 +48,7 @@ const RISK = { level: (v) => ['R0', 'R1', 'R2', 'R3'].includes(v), reason: (v) =
  */
 function reportProblem(body) {
   if (body?.status !== 'running' && !ENDED.includes(body?.status)) return 'unknown status';
-  if (body.error != null && typeof body.error !== 'string') return 'error must be a string or null';
+  if (body.error !== undefined && (typeof body.error !== 'string' || !body.error)) return 'error must be a string of at least 1 character';
   const { result } = body;
   if (!isObject(result)) return '';
   if (body.status === 'running' && result.artifacts !== undefined) return 'a running report cannot have result.artifacts';
@@ -146,8 +146,8 @@ createServer((req, res) => {
         id: decodeURIComponent(match[2]),
         ticket_id: decodeURIComponent(match[1]),
         status: run.status,
-        error: output && run.status !== 'succeeded' ? (output.error ?? null) : null,
-        result: isObject(output?.result) ? output.result : null,
+        ...(output?.error && run.status !== 'succeeded' && { error: output.error }),
+        ...(isObject(output?.result) && { result: output.result }),
       });
     }
     return send(res, 404, { error: 'not found' });

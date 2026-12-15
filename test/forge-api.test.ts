@@ -61,6 +61,8 @@ test('forge: a report forge takes returns the run as forge recorded it', async (
   assert.deepEqual(recorded, { status: 'succeeded', error: null });
   assert.deepEqual(requests.map((r) => `${r.method} ${r.path}`), [`PATCH ${RUN_PATH}`]);
   assert.equal(requests[0]?.headers['x-request-id'], 'review-20261208-101500-a3f2');
+  // Forge refuses a null error, so a run without a reason sends none.
+  assert.equal('error' in (requests[0]?.body ?? {}), false);
 
   // Forge changes nothing on a run it has already ended, and answers the run as it has it.
   const late = await report(sent, (request) => forgeReportAnswer(request, { status: 'failed', error: 'timeout' }));
@@ -80,7 +82,8 @@ test('forge: when the ticket has no room for the run\'s artifacts, the report is
   assert.deepEqual(recorded, { status: 'succeeded', error: null });
   assert.equal(requests.length, 2);
   // The run's result is recorded. The links stay in the stored document, where forge saves nothing.
-  assert.deepEqual(requests[1]?.body, { ...sent, result: { reviews: [{ repo: 'acme/orders', number: 12, verdict: 'approve' }], missing: [], unsaved_artifacts: [link(1), link(2)] } });
+  const { error: _none, ...withoutError } = sent;
+  assert.deepEqual(requests[1]?.body, { ...withoutError, result: { reviews: [{ repo: 'acme/orders', number: 12, verdict: 'approve' }], missing: [], unsaved_artifacts: [link(1), link(2)] } });
 });
 
 test('forge: a 409 on a report without artifacts is final', async () => {

@@ -65,7 +65,8 @@ address, not its content, and does not put artifacts in its /prompt answer.
 ## The report that ends a run
 
 Call 4 sends the whole [output document](output.md). Forge stores it as it is and reads three
-things from it: `status`, `error` and `result`.
+things from it: `status`, `error` and `result`. Forge refuses a null or empty `error`, so a run
+without a reason sends no `error` at all; forge's answer likewise leaves out a field with no value.
 
 **Four fields of `result` have a shape forge fixes.** When the result has them, forge checks
 them, and an item with a missing, wrong or extra field makes it refuse the whole report (400):

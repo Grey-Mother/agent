@@ -174,7 +174,7 @@ const STATUS: Check = oneOf('running', 'succeeded', 'incomplete', 'failed');
 // NOTE: why forge answers 400 to a run report, or '' when it takes it: four fields of result are closed, nothing else is checked
 export function forgeReportProblem(body: unknown): string {
   if (!isObject(body) || !STATUS(body.status)) return 'status is not one of running, succeeded, incomplete, failed';
-  if (body.error != null && !isText(body.error)) return 'error is not a string';
+  if (body.error !== undefined && !(isText(body.error) && body.error)) return 'error is not a string of at least 1 character';
   const result: unknown = body.result;
   if (!isObject(result)) return '';
   const list = (name: string, fields: Record<string, Check>, max = Infinity): string => {
@@ -188,10 +188,11 @@ export function forgeReportProblem(body: unknown): string {
 }
 
 // NOTE: forge's answer to a run report: 400 for one it refuses, else the run; `stored` is what forge records in place of the report's status
-export function forgeReportAnswer(request: Recorded, stored: { status?: string; error?: string | null } = {}): { status?: number; body: unknown } {
+export function forgeReportAnswer(request: Recorded, stored: { status?: string; error?: string } = {}): { status?: number; body: unknown } {
   const problem: string = forgeReportProblem(request.body);
   if (problem) return { status: 400, body: { description: problem } };
   const result: unknown = request.body.result;
+  const error: string | undefined = stored.error ?? (request.body.status === 'succeeded' ? undefined : request.body.error);
   const saved: unknown = isObject(result) && Array.isArray(result.artifacts) ? { ...result, artifacts: result.artifacts.map((a: object, i: number) => ({ id: `artifact-${i + 1}`, ...a })) } : result;
   return {
     body: {
@@ -200,8 +201,8 @@ export function forgeReportAnswer(request: Recorded, stored: { status?: string; 
       name: 'plan',
       attempt: 1,
       status: stored.status ?? request.body.status,
-      error: stored.error ?? (request.body.status === 'succeeded' ? null : (request.body.error ?? null)),
-      result: isObject(saved) ? saved : null,
+      ...(error && { error }),
+      ...(isObject(saved) && { result: saved }),
       created: '2026-12-08T10:15:00.000Z',
       modified: '2026-12-08T10:25:00.000Z',
     },
