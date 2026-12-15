@@ -178,7 +178,7 @@ function isArtifact(artifact: TicketArtifact | undefined): artifact is TicketArt
 export async function fetchTicketArtifacts(settings: Settings): Promise<TicketArtifact[]> {
   const path: string = `/v1/tickets/${encodeURIComponent(settings.ticketId)}`;
 
-  log(`forge: GET ${path}`);
+  log(`forge: GET ${path} (X-Request-Id: ${settings.runId})`);
 
   const res: Response = await request(settings, 'GET', path, undefined, { 'X-User-Id': AGENT_USER });
   const text: string = await res.text();
@@ -195,7 +195,7 @@ export async function fetchTicketArtifacts(settings: Settings): Promise<TicketAr
 async function patchRun(settings: Settings, body: { status: 'running' } | OutputDocument): Promise<Response> {
   const path: string = runPath(settings);
 
-  log(`forge: PATCH ${path} (status: ${body.status})`);
+  log(`forge: PATCH ${path} (status: ${body.status}, X-Request-Id: ${settings.runId})`);
 
   const res: Response = await request(settings, 'PATCH', path, body);
 

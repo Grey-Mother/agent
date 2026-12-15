@@ -191,13 +191,32 @@ What this does not protect against, and what you must set up yourself, is in
 - [docs/agent-types.md](docs/agent-types.md): adding an agent type
 - [docs/security.md](docs/security.md): the security model and its limits
 
-## Development
+## Local Development & Testing
 
 ```bash
-npm ci
-npm run typecheck
-npm test          # runs the two containers locally against a fake OpenCode and mock servers
-docker build -t agent:dev .
+nvm use
+npm install
+npm run build # compile all typescript code to plain javascript into the 'dist' folder
+export ANTHROPIC_API_KEY=<your_anthropic_api_key>
+dev-scripts/run-local.sh node ./dist/src/run.js # set up the local environment, then run the agent itself
+```
+
+The script starts LiteLLM locally, makes the run's folders under `/tmp/gm` and runs the command
+with the run's variables. Your terminal stays as it is.
+
+To keep the variables in your terminal and run the commands yourself, source the script. This
+changes `HOME` in that terminal, so git and ssh stop working there until you run the teardown:
+
+```bash
+source dev-scripts/run-local.sh
+node ./dist/src/run.js # this will run the agent itself OR
+node ./dist/src/prepare.js # this will run the prepare process of the init container
+```
+
+When you finish developing, run the `teardown` command so your terminal returns to normal:
+
+```bash
+source dev-scripts/run-local.sh teardown # this will return the HOME directory back to the original
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
