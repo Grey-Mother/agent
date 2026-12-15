@@ -191,14 +191,21 @@ What this does not protect against, and what you must set up yourself, is in
 - [docs/agent-types.md](docs/agent-types.md): adding an agent type
 - [docs/security.md](docs/security.md): the security model and its limits
 
-## Development
+## Local Development & Testing
 
 ```bash
-npm ci
-npm run typecheck
-npm test          # runs the two containers locally against a fake OpenCode and mock servers
-docker build -t agent:dev .
+nvm use
+npm install
+source ./dev-scripts/run-local.sh <your_anthropic_api_key>
+npm run build # compile all typescript code to plain javascript into the 'dist' foler
+node ./src/run.js # this will run the agent itself OR
+node ./src/prepare.js # this will run the prepare process of the init container 
 ```
+
+When you finish to develop. run the `teardown` code so all the context in your terminal will return to normal:
+```bash
+source dev-scripts/run-local.sh teardown # this will return the HOME directory back to the original
+``
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
