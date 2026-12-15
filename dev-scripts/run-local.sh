@@ -7,6 +7,9 @@
 #       set up; the variables stay in this terminal, then run the agent yourself: node src/run.ts
 #   dev-scripts/run-local.sh <anthropic-api-key> node src/run.ts
 #       set up, then run that command with the variables; your terminal's own HOME stays as it is
+#   source dev-scripts/run-local.sh teardown
+#       after the first form: give this terminal its own HOME back (git and ssh need it) and
+#       remove the run's variables. LiteLLM keeps running; stop it with dev-scripts/litellm.sh stop
 #
 # The first argument is your Anthropic API key (sk-ant-...). It is required: LiteLLM calls
 # Anthropic with it. The script exports it as ANTHROPIC_API_KEY.
@@ -77,6 +80,21 @@ _gm_setup() {
   echo "Ready: $AGENT_TYPE run $RUN_ID in $GM_DIR, model $LLM_MODEL. Task: $GM_TASK"
 }
 
+# Undoes what a sourced setup left in the terminal: HOME and the run's variables.
+_gm_teardown() {
+  # The home folder setup remembered. Without one, the account's own home folder.
+  local real_home="${GM_REAL_HOME:-}"
+  if [ -z "$real_home" ]; then
+    real_home="$(eval echo "~$(id -un)")"
+  fi
+  [ -d "$real_home" ] || { _gm_fail "cannot find your home folder ($real_home)"; return 1; }
+
+  export HOME="$real_home"
+  unset GM_REAL_HOME ANTHROPIC_API_KEY AGENT_TYPE RUN_ID TICKET_ID META_DIR OUT_DIR WORKSPACE \
+    OC_SYSTEM_DIR OPENCODE_CONFIG LLM_BASE_URL LLM_API_KEY LLM_MODEL LLM_MODEL_OPTIONS
+  echo "HOME is $HOME again, and the run's variables are removed from this terminal."
+}
+
 # Sourced or run? zsh and bash say it differently.
 _gm_sourced=0
 if [ -n "${ZSH_VERSION:-}" ]; then
@@ -87,15 +105,33 @@ fi
 # The script's own path: BASH_SOURCE in bash, $0 in zsh.
 _gm_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
+if [ "${1:-}" = teardown ]; then
+  if [ "$_gm_sourced" = 1 ]; then
+    _gm_teardown
+  else
+    # A script that is run cannot change the terminal that started it.
+    _gm_fail "teardown changes your terminal, so it must be sourced: source dev-scripts/run-local.sh teardown"
+  fi
+  _gm_status=$?
+  unset -f _gm_setup _gm_teardown _gm_fail
+  unset _gm_dir GM_DIR GM_TASK GM_OPENCODE_VERSION GM_LITELLM_PORT
+  if [ "$_gm_sourced" = 1 ]; then
+    unset _gm_sourced
+    return "$_gm_status"
+  fi
+  exit "$_gm_status"
+fi
+
 _gm_setup "$_gm_dir" "${1:-}"
 _gm_status=$?
-unset -f _gm_setup _gm_fail
+unset -f _gm_setup _gm_teardown _gm_fail
 unset _gm_dir
 
 if [ "$_gm_sourced" = 1 ]; then
   unset _gm_sourced
   if [ "$_gm_status" = 0 ]; then
     echo "The variables are set in this terminal (HOME too). Run the agent: node src/run.ts"
+    echo "When you are done: source dev-scripts/run-local.sh teardown"
   fi
   return "$_gm_status"
 fi
