@@ -256,7 +256,7 @@ components:
     OutputDocument:
       type: object
       description: What every run produces, whatever its agent type.
-      required: [version, run_id, ticket_id, agent_type, status, task, summary, result, usage, started_at, finished_at]
+      required: [version, run_id, ticket_id, agent_type, status, task, summary, started_at, finished_at]
       properties:
         version: { const: 1 }
         run_id: { $ref: '#/components/schemas/RunId' }
@@ -287,7 +287,7 @@ components:
           description: The agent's final message.
         result:
           description: |
-            Defined by the agent type. Null when the run failed before a result existed.
+            Defined by the agent type. Left out when the run failed before a result existed.
             A failed run can still carry a result, for example pull requests it already opened.
             Whatever the agent type, four fields keep forge's shape when the result has them:
             `artifacts` (`RunArtifact`, at most 20), `pull_requests` (`ReportedPullRequest`),
@@ -298,11 +298,9 @@ components:
             - { $ref: '#/components/schemas/CodeResult' }
             - { $ref: '#/components/schemas/ReviewResult' }
             - { type: object, description: The result of an agent type you added. }
-            - { type: 'null' }
         usage:
-          oneOf:
-            - { $ref: '#/components/schemas/Usage' }
-            - { type: 'null' }
+          $ref: '#/components/schemas/Usage'
+          description: Left out when the model never ran.
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time }
     RunArtifact:
@@ -393,11 +391,11 @@ components:
             appears twice. A succeeded plan has at least one with access `write`.
           items:
             type: object
-            required: [repo, access, base, changes]
+            required: [repo, access, changes]
             properties:
               repo: { type: string, description: owner/name, examples: [acme/orders-service] }
               access: { type: string, enum: [write, read], description: 'write: change it and open a pull request. read: reference only.' }
-              base: { type: [string, 'null'], description: Branch to start from. Null means the default branch. }
+              base: { type: string, minLength: 1, description: Branch to start from. Left out for the default branch. }
               changes: { type: string }
         plan_md: { type: string, description: The design, in Markdown. }
     CodeResult:

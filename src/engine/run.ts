@@ -56,8 +56,8 @@ interface Outcome {
   error?: string;
   message: string;
   summary: string;
-  result: unknown;
-  usage: OutputDocument['usage'];
+  result?: unknown;
+  usage?: OutputDocument['usage'];
 }
 
 async function work(settings: Settings, type: AgentType, startedAt: string): Promise<Outcome> {
@@ -115,12 +115,12 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   const base: Pick<Outcome, 'summary' | 'usage'> = { summary: run.summary, usage: run.usage };
   // NOTE: what the run made goes into the result, where forge reads it: result.artifacts
   const artifacts: RunArtifact[] = cleanArtifacts(checked?.artifacts ?? []);
-  const result: unknown = checked ? withArtifacts(checked.result ?? null, artifacts) : null;
+  const result: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, artifacts);
   if (runError) {
     // The run failed, but still report what got done (for example pull requests already opened).
     return { ...base, status: 'failed', error: runError, message: runError, result };
   }
-  if (!checked) return { ...base, status: 'failed', error: checkError, message: checkError, result: null };
+  if (!checked) return { ...base, status: 'failed', error: checkError, message: checkError };
 
   const shown = type.show?.(ctx, checked.result);
   if (shown) process.stdout.write(`${shown.trimEnd()}\n`);
@@ -153,7 +153,7 @@ export async function run(settings: Settings): Promise<OutputDocument> {
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
     if (!(err instanceof Fatal)) log(`ERROR: ${errorMessage(err)}`);
-    outcome = { status: 'failed', error: message, message, summary: '', result: null, usage: null };
+    outcome = { status: 'failed', error: message, message, summary: '' };
   }
 
   // One output document, the same shape for every agent type.
@@ -166,8 +166,8 @@ export async function run(settings: Settings): Promise<OutputDocument> {
     ...(!isSucceeded(outcome.status) && { error: reasonOf(outcome) }),
     task: readIfExists(join(settings.metaDir, 'task')) ?? '',
     summary: outcome.summary,
-    result: outcome.result,
-    usage: outcome.usage,
+    ...(outcome.result != null && { result: outcome.result }),
+    ...(outcome.usage && { usage: outcome.usage }),
     started_at: startedAt,
     finished_at: new Date().toISOString(),
   };

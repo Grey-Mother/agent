@@ -7,15 +7,17 @@
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
 // remembering to make them.
 import { fail, log } from './log.ts';
-import { ARTIFACT_URL, cleanArtifactName, isArtifactType, isRecord, isSucceeded } from './output.ts';
+import { ARTIFACT_URL, cleanArtifactName, isArtifactType, isOutputDocument, isRecord, isSucceeded } from './output.ts';
 import type { OutputDocument, RunArtifact, RunStatus } from './types.ts';
 import type { Settings } from './settings.ts';
 
-/**
- * What a run starts from: the output document of the run it continues from, or, for a run that
- * starts from a task, a document that carries only that task.
- */
-export type RunPrompt = Partial<OutputDocument>;
+// NOTE: what a run that starts from a task gets: that task alone
+export interface TaskPrompt {
+  task: string;
+}
+
+/** What a run starts from: the output document of the run it continues from, or a task. */
+export type RunPrompt = OutputDocument | TaskPrompt;
 
 // NOTE: a resource a person or an earlier run attached to the ticket; forge keeps its address, not its content
 export interface TicketArtifact {
@@ -80,9 +82,15 @@ function runPath(settings: Settings): string {
   return `/v1/tickets/${encodeURIComponent(settings.ticketId)}/runs/${encodeURIComponent(settings.runId)}`;
 }
 
-// NOTE: forge's /prompt answer is a task or an output document; any JSON object passes, and each field is checked where it is read
+function isTaskPrompt(value: unknown): value is TaskPrompt {
+  const task: boolean = isRecord(value) && !('status' in value) && typeof value.task === 'string';
+
+  return task;
+}
+
+// NOTE: forge's /prompt answer: an output document with the fields the engine reads, or a task alone
 function isRunPrompt(value: unknown): value is RunPrompt {
-  const prompt: boolean = isRecord(value);
+  const prompt: boolean = isOutputDocument(value) || isTaskPrompt(value);
 
   return prompt;
 }
@@ -98,7 +106,7 @@ export async function fetchPrompt(settings: Settings): Promise<RunPrompt | null>
   if (res.status === 404) return null;
   if (!res.ok) fail(`forge GET ${path} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body: unknown = await res.json();
-  if (!isRunPrompt(body)) fail(`forge GET ${path} did not return a JSON object`);
+  if (!isRunPrompt(body)) fail(`forge GET ${path} did not return a task or an output document (status, run_id, agent_type and task)`);
   const prompt: RunPrompt = body;
   return prompt;
 }
@@ -266,7 +274,8 @@ async function reportRefused(settings: Settings, document: OutputDocument, refus
   const error: string = `forge refused the run's output document (${why})`;
   const status: RunStatus = isSucceeded(document.status) ? 'failed' : document.status;
   const reason: string = document.error ? `${document.error}; ${error}` : error;
-  const ended: OutputDocument = { ...document, status, error: reason, task: '', summary: '', result: null };
+  const { result: _refused, ...rest }: OutputDocument = document;
+  const ended: OutputDocument = { ...rest, status, error: reason, task: '', summary: '' };
 
   log(`WARNING: ${error}; reporting the run as ${status}`);
 

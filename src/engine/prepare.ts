@@ -13,7 +13,7 @@ import { git } from './exec.ts';
 import { appLogin, mintToken, revokeToken } from './github-app.ts';
 import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
-import { parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
+import { isOutputDocument, isSucceeded, parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import type { Settings } from './settings.ts';
 import { checkForge, fetchPrompt, fetchTicketArtifacts, reportEnded, forgeEnabled } from './forge-api.ts';
 import type { TicketArtifact } from './forge-api.ts';
@@ -171,15 +171,18 @@ async function prepareRun(settings: Settings): Promise<void> {
   let input: OutputDocument | null = null;
   if (type.input === 'previous') {
     if (!loaded) fail(`the ${settings.agentType} agent needs the previous agent's output (input.json in the run's input ConfigMap, or forge)`);
-    if (loaded.status !== undefined && loaded.status !== 'succeeded') {
-      fail(`the previous run did not succeed (run ${loaded.run_id ?? '?'}, status: ${loaded.status}); refusing to continue from it`);
+    // NOTE: a task alone (forge's answer for a ticket that skipped plan) leaves the input empty, and the agent type decides
+    if (isOutputDocument(loaded)) {
+      if (!isSucceeded(loaded.status)) {
+        fail(`the previous run did not succeed (run ${loaded.run_id}, status: ${loaded.status}); refusing to continue from it`);
+      }
+      input = loaded;
+      log(`input: output of a previous '${input.agent_type}' run (${input.run_id})`);
+      writeFileSync(join(settings.metaDir, 'input.json'), JSON.stringify(input, null, 2));
     }
-    input = loaded as OutputDocument;
-    log(`input: output of a previous '${input.agent_type ?? '?'}' run (${input.run_id ?? '?'})`);
-    writeFileSync(join(settings.metaDir, 'input.json'), JSON.stringify(input, null, 2));
   }
   // No task given with the request (the run's input ConfigMap): the task comes with the input.
-  if (!task.trim() && typeof loaded?.task === 'string') task = loaded.task;
+  if (!task.trim() && loaded) task = loaded.task;
   writeFileSync(join(settings.metaDir, 'task'), task);
 
   // NOTE: the ticket's artifacts are not in forge's /prompt answer: forge returns them with the ticket
@@ -228,8 +231,6 @@ export async function prepare(settings: Settings): Promise<void> {
         error: `prepare failed: ${err instanceof Error ? err.message : errorMessage(err)}`,
         task: existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '',
         summary: '',
-        result: null,
-        usage: null,
         started_at: startedAt,
         finished_at: new Date().toISOString(),
       };

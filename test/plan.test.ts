@@ -172,7 +172,7 @@ test('plan: the run reports running and then its output document, and the result
   assert.equal(document.summary, 'All done.\nSecond line.');
   assert.deepEqual(document.result, {
     title: 'Order status',
-    repos: [{ repo: 'acme/Orders', access: 'write', base: null, changes: 'Add the endpoint.' }],
+    repos: [{ repo: 'acme/Orders', access: 'write', changes: 'Add the endpoint.' }],
     plan_md: '## Goal\nAdd an order status endpoint.\n',
   });
   assert.deepEqual(document.usage, { model: 'test-model', steps: 2, input_tokens: 1100, output_tokens: 220, reasoning_tokens: 30, cache_read_tokens: 400, cache_write_tokens: 50, cost: 0.3, errors: 0 });
@@ -295,8 +295,8 @@ test('plan: an archived repository can be read, and only "changes" describes an 
   process.env.FAKE_PLAN_JSON = JSON.stringify({ repos: [{ repo: 'acme/orders', access: 'write', reason: 'not a documented field' }, { repo: 'acme/legacy', access: 'read', changes: 'The old endpoint.' }] });
   const document = await run(box.settings());
   assert.deepEqual((document.result as any).repos, [
-    { repo: 'acme/Orders', access: 'write', base: null, changes: '' },
-    { repo: 'acme/legacy', access: 'read', base: null, changes: 'The old endpoint.' },
+    { repo: 'acme/Orders', access: 'write', changes: '' },
+    { repo: 'acme/legacy', access: 'read', changes: 'The old endpoint.' },
   ]);
 });
 
@@ -328,6 +328,8 @@ test('prepare: a failure is reported to forge as a failed run, because the agent
   assert.equal(reports[0]?.path, RUN_PATH);
   assert.equal(reports[0]?.body.status, 'failed');
   assert.equal(reports[0]?.body.error, 'prepare failed: the plan agent needs a task');
+  // NOTE: nothing ran, so the report has no result and no usage
+  assert.deepEqual(['result', 'usage'].filter((field) => field in (reports[0]?.body ?? {})), []);
   assert.ok(!existsSync(join(box.dir, 'token', 'token')));
 });
 

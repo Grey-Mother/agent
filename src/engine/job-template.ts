@@ -50,7 +50,7 @@ export function renderJob(template: string, values: RunValues): string {
 
 function manualDocument(agentType: string, task: string, result: unknown): OutputDocument {
   const now = new Date().toISOString();
-  return { version: 1, run_id: 'manual', ticket_id: null, agent_type: agentType, status: 'succeeded', task, summary: '', result, usage: null, started_at: now, finished_at: now };
+  return { version: 1, run_id: 'manual', ticket_id: null, agent_type: agentType, status: 'succeeded', task, summary: '', result, started_at: now, finished_at: now };
 }
 
 /** No plan: a minimal one that just names the repositories. For `code --repo org/name[@base]`. */

@@ -29,7 +29,8 @@ Every run ends with one JSON document. Its shape is the same for every agent typ
 | `failed` | The run did not finish: timeout, model error, invalid output, failed preparation | 1 |
 
 `error` says why the status is not `succeeded`, and is left out when it is. A failed run can still carry a `result`, for
-example pull requests the agent opened before it timed out.
+example pull requests the agent opened before it timed out. A run that failed before a result existed has no `result`,
+and one where the model never ran has no `usage`. No field is ever `null`, except `ticket_id` for a run started by hand.
 
 ## Results
 
@@ -42,13 +43,14 @@ exactly the fields shown here. See [forge-api.md](forge-api.md#the-report-that-e
 ```json
 { "title": "Custom user types",
   "repos": [
-    { "repo": "acme/users-service", "access": "write", "base": null, "changes": "Add the user type model and its endpoints." },
-    { "repo": "acme/shared-types", "access": "read", "base": null, "changes": "Defines the shared DTOs." } ],
+    { "repo": "acme/users-service", "access": "write", "changes": "Add the user type model and its endpoints." },
+    { "repo": "acme/shared-types", "access": "read", "changes": "Defines the shared DTOs." } ],
   "plan_md": "## Goal\n..." }
 ```
 
 `repos` is exactly the access the code agent gets. Repository names are spelled as GitHub
-spells them. The run fails if the plan names a repository the organization does not have, names
+spells them. An entry has a `base` branch only when the plan names one; without it, the code
+agent starts from the repository's default branch. The run fails if the plan names a repository the organization does not have, names
 one twice, or marks an archived one `write`.
 
 A plan that changes no repository (no entry with access `write`, or an empty list) makes the

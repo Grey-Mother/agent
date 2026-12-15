@@ -198,6 +198,8 @@ test('a run has an error only when it did not succeed, and one that ended with n
     writeFileSync(join(silent.dir, 'meta', 'task'), 'Do it.');
     await assert.rejects(run(silent.settings()));
     assert.deepEqual([outputOf(silent.dir).status, outputOf(silent.dir).error], ['failed', 'the run failed without saying why']);
+    // NOTE: no result existed, so the document has none, not a null
+    assert.equal('result' in outputOf(silent.dir), false);
   } finally {
     await Promise.all([github.close(), llm.close()]);
   }

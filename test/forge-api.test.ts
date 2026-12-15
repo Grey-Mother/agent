@@ -5,7 +5,7 @@ import type { OutputDocument, RunArtifact } from '../src/engine/types.ts';
 import { cleanArtifacts, isSucceeded, withArtifacts } from '../src/engine/output.ts';
 import type { MockServer, Recorded, Route } from './helpers.ts';
 import type { Settings } from '../src/engine/settings.ts';
-import { reportEnded } from '../src/engine/forge-api.ts';
+import { fetchPrompt, reportEnded } from '../src/engine/forge-api.ts';
 import type { ForgeRun } from '../src/engine/forge-api.ts';
 import assert from 'assert/strict';
 import { test } from 'node:test';
@@ -24,7 +24,6 @@ function document(result: unknown, status: OutputDocument['status'] = 'succeeded
     task: 'Add an order status endpoint.',
     summary: 'Reviewed.',
     result,
-    usage: null,
     started_at: '2026-12-08T10:15:00.000Z',
     finished_at: '2026-12-08T10:25:00.000Z',
   };
@@ -103,7 +102,8 @@ test('forge: a document forge refuses ends the run as failed, so the run does no
   assert.equal(messageOf(refused), `${why}. The run is reported as failed; the document is in the pod log`);
   assert.deepEqual(refused.requests.map((r) => r.body.status), ['succeeded', 'failed']);
   // The second report leaves out what forge may have refused: the result, and the task.
-  assert.deepEqual(refused.requests[1]?.body, { ...sent, status: 'failed', error: why, task: '', summary: '', result: null });
+  const { result: _refused, ...withoutResult } = sent;
+  assert.deepEqual(refused.requests[1]?.body, { ...withoutResult, status: 'failed', error: why, task: '', summary: '' });
   assert.equal(forgeReportProblem(refused.requests[1]?.body), '');
 
   // A document over forge's 10 MB limit is handled the same way.
@@ -152,4 +152,26 @@ test('artifacts: what forge would refuse is left out of the report', () => {
   assert.deepEqual(withArtifacts({ plan_md: 'x' }, kept.slice(0, 1)), { plan_md: 'x', artifacts: kept.slice(0, 1) });
   assert.deepEqual(withArtifacts({ plan_md: 'x' }, []), { plan_md: 'x' });
   assert.equal(withArtifacts(null, kept), null);
+});
+
+test('forge: the /prompt answer must be a task alone or an output document with what the engine reads', async () => {
+  const answers: Record<string, unknown> = {
+    task: { task: 'Add an order status endpoint.' },
+    document: document({ repos: [] }),
+    partial: { status: 'succeeded', task: 'Add an order status endpoint.' },
+    list: [{ task: 'Add an order status endpoint.' }],
+  };
+  const fetched: Record<string, string> = {};
+
+  for (const [name, answer] of Object.entries(answers)) {
+    const forge: MockServer = await mockServer((request) => (request.path === `${RUN_PATH}/prompt` ? { body: answer } : undefined));
+    const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' }).settings();
+    const [outcome]: PromiseSettledResult<unknown>[] = await Promise.allSettled([fetchPrompt(settings)]);
+
+    await forge.close();
+    fetched[name] = outcome?.status === 'fulfilled' ? 'taken' : String(outcome?.reason?.message);
+  }
+
+  const refused: string = `forge GET ${RUN_PATH}/prompt did not return a task or an output document (status, run_id, agent_type and task)`;
+  assert.deepEqual(fetched, { task: 'taken', document: 'taken', partial: refused, list: refused });
 });
