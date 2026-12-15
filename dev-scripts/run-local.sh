@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Development only: everything a local agent run needs, in one script. It installs OpenCode when
+# it is missing, starts LiteLLM (dev-scripts/litellm.sh) when it is not running, makes fresh run
+# folders with the task in them, and sets the environment variables of the run.
+#
+#   source dev-scripts/run-local.sh <anthropic-api-key>
+#       set up; the variables stay in this terminal, then run the agent yourself: node src/run.ts
+#   dev-scripts/run-local.sh <anthropic-api-key> node src/run.ts
+#       set up, then run that command with the variables; your terminal's own HOME stays as it is
+#
+# The first argument is your Anthropic API key (sk-ant-...). It is required: LiteLLM calls
+# Anthropic with it. The script exports it as ANTHROPIC_API_KEY.
+# Only the agent container runs: prepare does not, so there is no GitHub token and no cloned
+# repository. Written to work in bash and, when sourced, in zsh.
+
+# Change the run here, or set the variable before you call the script.
+GM_DIR="${GM_DIR:-/tmp/gm}"
+GM_TASK="${GM_TASK:-Add Update user endpoint}"
+GM_OPENCODE_VERSION=2.4.6
+GM_LITELLM_PORT="${LITELLM_PORT:-4000}"
+
+_gm_fail() {
+  echo "error: $*" >&2
+  return 1
+}
+
+_gm_setup() {
+  local script_dir="$1" anthropic_key="$2"
+
+  case "$anthropic_key" in
+    sk-ant-*) ;;
+    "") _gm_fail "give your Anthropic API key as the first argument: run-local.sh <anthropic-api-key> [command]"; return 1 ;;
+    *) _gm_fail "the first argument must be your Anthropic API key (it starts with sk-ant-)"; return 1 ;;
+  esac
+  export ANTHROPIC_API_KEY="$anthropic_key"
+
+  # HOME changes below. Docker and npm must keep using your own, also when this runs twice.
+  export GM_REAL_HOME="${GM_REAL_HOME:-$HOME}"
+
+  # 1. OpenCode, the version the image uses.
+  if ! command -v opencode >/dev/null 2>&1; then
+    echo "Installing OpenCode $GM_OPENCODE_VERSION ..."
+    HOME="$GM_REAL_HOME" npm install -g --allow-scripts=@opencode/cli "@opencode/cli@$GM_OPENCODE_VERSION" \
+      || { _gm_fail "could not install OpenCode"; return 1; }
+  fi
+
+  # 2. LiteLLM, unless it already answers.
+  if curl -sf -o /dev/null --max-time 2 "http://localhost:$GM_LITELLM_PORT/health/liveliness"; then
+    echo "LiteLLM is already running on http://localhost:$GM_LITELLM_PORT."
+  else
+    HOME="$GM_REAL_HOME" LITELLM_PORT="$GM_LITELLM_PORT" "$script_dir/litellm.sh" >/dev/null \
+      || { _gm_fail "LiteLLM did not start"; return 1; }
+    echo "LiteLLM started on http://localhost:$GM_LITELLM_PORT."
+  fi
+
+  # 3. Fresh folders for this run, and the task where the agent container reads it.
+  rm -rf "$GM_DIR/meta" "$GM_DIR/workspace" "$GM_DIR/home"
+  mkdir -p "$GM_DIR/meta" "$GM_DIR/workspace" "$GM_DIR/home" || return 1
+  printf '%s\n' "$GM_TASK" > "$GM_DIR/meta/task"
+
+  # 4. The run's settings.
+  export AGENT_TYPE="${AGENT_TYPE:-plan}"
+  export RUN_ID="${RUN_ID:-1234}"
+  export TICKET_ID="${TICKET_ID:-789}"
+  export META_DIR="$GM_DIR/meta"
+  export OUT_DIR="$GM_DIR/out"
+  export WORKSPACE="$GM_DIR/workspace"
+  export HOME="$GM_DIR/home"
+  export OC_SYSTEM_DIR="$GM_DIR/etc-opencode"
+  # On macOS OpenCode does not read OC_SYSTEM_DIR's folder by itself; this points it at the file.
+  export OPENCODE_CONFIG="$GM_DIR/etc-opencode/opencode.json"
+  export LLM_BASE_URL="http://localhost:$GM_LITELLM_PORT/v1"
+  export LLM_API_KEY="${LITELLM_MASTER_KEY:-sk-local-dev}"
+  export LLM_MODEL="${LLM_MODEL:-claude-opus-5-5}"
+  export LLM_MODEL_OPTIONS='{"compatibility":{"cacheFormat":"anthropic"}}'
+
+  echo "Ready: $AGENT_TYPE run $RUN_ID in $GM_DIR, model $LLM_MODEL. Task: $GM_TASK"
+}
+
+# Sourced or run? zsh and bash say it differently.
+_gm_sourced=0
+if [ -n "${ZSH_VERSION:-}" ]; then
+  case "${ZSH_EVAL_CONTEXT:-}" in *:file*) _gm_sourced=1 ;; esac
+elif [ "${BASH_SOURCE[0]:-$0}" != "$0" ]; then
+  _gm_sourced=1
+fi
+# The script's own path: BASH_SOURCE in bash, $0 in zsh.
+_gm_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+
+_gm_setup "$_gm_dir" "${1:-}"
+_gm_status=$?
+unset -f _gm_setup _gm_fail
+unset _gm_dir
+
+if [ "$_gm_sourced" = 1 ]; then
+  unset _gm_sourced
+  if [ "$_gm_status" = 0 ]; then
+    echo "The variables are set in this terminal (HOME too). Run the agent: node src/run.ts"
+  fi
+  return "$_gm_status"
+fi
+
+[ "$_gm_status" = 0 ] || exit "$_gm_status"
+# What follows the key is the command to run.
+shift
+if [ "$#" -gt 0 ]; then
+  exec "$@"
+fi
+cat <<'EOF2'
+The setup is done, but the variables ended with this script. To use them, either
+
+  source dev-scripts/run-local.sh <anthropic-api-key>              keep them in your terminal
+  dev-scripts/run-local.sh <anthropic-api-key> node src/run.ts     run a command with them
+EOF2

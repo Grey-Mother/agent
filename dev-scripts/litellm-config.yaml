@@ -1,0 +1,23 @@
+# LiteLLM config for local development only (see dev-scripts/litellm.sh). Not used by the image or the chart.
+# Each model_name is a name the agent may ask for in LLM_MODEL. Add the models you want to try.
+model_list:
+  - model_name: claude-opus-5-5
+    litellm_params:
+      model: anthropic/claude-opus-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: claude-sonnet-5-5
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: claude-haiku-5-5
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+litellm_settings:
+  # Drop request fields a model does not accept, and do not fail the request for them.
+  drop_params: true
+
+general_settings:
+  # No database: this one key is the only key. The agent sends it as LLM_API_KEY.
+  master_key: os.environ/LITELLM_MASTER_KEY
