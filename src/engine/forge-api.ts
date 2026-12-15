@@ -28,7 +28,7 @@ export interface TicketArtifact {
 // NOTE: the run as forge has it after a report
 export interface ForgeRun {
   status: string;
-  error: string | null;
+  error?: string;
 }
 
 const ATTEMPTS = 3;
@@ -80,19 +80,25 @@ function runPath(settings: Settings): string {
   return `/v1/tickets/${encodeURIComponent(settings.ticketId)}/runs/${encodeURIComponent(settings.runId)}`;
 }
 
+// NOTE: forge's /prompt answer is a task or an output document; any JSON object passes, and each field is checked where it is read
+function isRunPrompt(value: unknown): value is RunPrompt {
+  return isRecord(value);
+}
+
 /**
  * What this run starts from. Null when forge has none (404): it does not know the run, the
  * run has already ended, or there is nothing to continue from.
  */
 export async function fetchPrompt(settings: Settings): Promise<RunPrompt | null> {
-  const path = `${runPath(settings)}/prompt`;
+  const path: string = `${runPath(settings)}/prompt`;
   log(`forge: GET ${path}`);
   const res = await request(settings, 'GET', path);
   if (res.status === 404) return null;
   if (!res.ok) fail(`forge GET ${path} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body: unknown = await res.json();
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) fail(`forge GET ${path} did not return a JSON object`);
-  return body as RunPrompt;
+  if (!isRunPrompt(body)) fail(`forge GET ${path} did not return a JSON object`);
+  const prompt: RunPrompt = body;
+  return prompt;
 }
 
 // NOTE: forge's answer cut short, for a log line or an error
@@ -181,9 +187,7 @@ async function patchRun(settings: Settings, body: { status: 'running' } | Output
 
   log(`forge: PATCH ${path} (status: ${body.status})`);
 
-  // NOTE: forge refuses an error that is null or empty, so a run without a reason leaves it out
-  const sent: unknown = { ...body, error: ('error' in body && body.error) || undefined };
-  const res: Response = await request(settings, 'PATCH', path, sent);
+  const res: Response = await request(settings, 'PATCH', path, body);
 
   return res;
 }
@@ -282,7 +286,7 @@ function forgeRunOf(body: unknown): ForgeRun | null {
 
   if (typeof status !== 'string') return null;
 
-  const run: ForgeRun = { status, error: typeof error === 'string' ? error : null };
+  const run: ForgeRun = { status, ...(typeof error === 'string' && error && { error }) };
 
   return run;
 }

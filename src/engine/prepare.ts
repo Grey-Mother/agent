@@ -35,12 +35,12 @@ function readTrimmed(file: string): string {
  */
 async function loadInput(settings: Settings, type: AgentType): Promise<RunPrompt | null> {
   if (forgeEnabled(settings)) {
-    const prompt = await fetchPrompt(settings);
-    // Also what stops a pod that starts late: forge has no prompt for a run that has ended.
-    if (!prompt) {
+    const input: RunPrompt | null = await fetchPrompt(settings);
+    // NOTE: also what stops a pod that starts late: forge has no prompt for a run that has ended
+    if (!input) {
       fail(`forge has no prompt for run ${settings.runId} of ticket ${settings.ticketId}: it does not know the run, the run has ended, or there is nothing to continue from`);
     }
-    return prompt;
+    return input;
   }
   const file = join(settings.runInputDir, 'input.json');
   if (type.input === 'previous' && existsSync(file)) return parseOutputDocument(readFileSync(file, 'utf8'), 'the input (input.json)');

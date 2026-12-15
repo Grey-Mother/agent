@@ -178,8 +178,7 @@ test('code: with forge, the report that ends the run fits forge\'s contract', as
 
   const ended = forge.requests.at(-1)?.body;
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.body.status}`), ['PATCH running', 'PATCH succeeded']);
-  assert.deepEqual(ended, JSON.parse(JSON.stringify({ ...document, error: undefined })));
-  // The pod log keeps "error": null; the report leaves it out, since forge refuses a null error.
+  assert.deepEqual(ended, JSON.parse(JSON.stringify(document)));
   assert.deepEqual(ended.result.pull_requests, [{ repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' }]);
   // A code run has nothing to add to the ticket's artifacts: forge keeps its pull requests itself.
   assert.ok(!('artifacts' in ended.result));

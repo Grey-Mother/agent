@@ -53,7 +53,7 @@ async function configureGit(settings: Settings, env: NodeJS.ProcessEnv): Promise
 
 interface Outcome {
   status: OutputDocument['status'];
-  error: string | null;
+  error?: string;
   message: string;
   summary: string;
   result: unknown;
@@ -128,7 +128,7 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   return {
     ...base,
     status,
-    error: status === 'succeeded' ? null : (checked.message ?? 'the work is incomplete'),
+    ...(status !== 'succeeded' && { error: checked.message || 'the work is incomplete' }),
     message: checked.message ?? '',
     result,
   };
@@ -156,7 +156,7 @@ export async function run(settings: Settings): Promise<OutputDocument> {
     ticket_id: settings.ticketId || null,
     agent_type: settings.agentType,
     status: outcome.status,
-    error: outcome.error,
+    ...(outcome.error && { error: outcome.error }),
     task: readIfExists(join(settings.metaDir, 'task')) ?? '',
     summary: outcome.summary,
     result: outcome.result,

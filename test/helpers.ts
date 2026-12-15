@@ -171,10 +171,24 @@ const PULL_REQUEST: Record<string, Check> = { repo: isText, number: isId, url: m
 const RISK: Record<string, Check> = { level: oneOf('R0', 'R1', 'R2', 'R3'), reason: isText };
 const STATUS: Check = oneOf('running', 'succeeded', 'incomplete', 'failed');
 
+// NOTE: forge refuses an error that is null or empty; a report without one leaves it out
+function errorProblem(error: unknown): string {
+  const problem: string = error === undefined || (isText(error) && error) ? '' : 'error is not a string of at least 1 character';
+
+  return problem;
+}
+
+function isSucceeded(body: Record<string, any>): boolean {
+  const succeeded: boolean = body.status === 'succeeded';
+
+  return succeeded;
+}
+
 // NOTE: why forge answers 400 to a run report, or '' when it takes it: four fields of result are closed, nothing else is checked
 export function forgeReportProblem(body: unknown): string {
   if (!isObject(body) || !STATUS(body.status)) return 'status is not one of running, succeeded, incomplete, failed';
-  if (body.error !== undefined && !(isText(body.error) && body.error)) return 'error is not a string of at least 1 character';
+  const error: string = errorProblem(body.error);
+  if (error) return error;
   const result: unknown = body.result;
   if (!isObject(result)) return '';
   const list = (name: string, fields: Record<string, Check>, max = Infinity): string => {
@@ -192,7 +206,7 @@ export function forgeReportAnswer(request: Recorded, stored: { status?: string; 
   const problem: string = forgeReportProblem(request.body);
   if (problem) return { status: 400, body: { description: problem } };
   const result: unknown = request.body.result;
-  const error: string | undefined = stored.error ?? (request.body.status === 'succeeded' ? undefined : request.body.error);
+  const error: string | undefined = stored.error ?? (isSucceeded(request.body) ? undefined : request.body.error);
   const saved: unknown = isObject(result) && Array.isArray(result.artifacts) ? { ...result, artifacts: result.artifacts.map((a: object, i: number) => ({ id: `artifact-${i + 1}`, ...a })) } : result;
   return {
     body: {

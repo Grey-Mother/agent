@@ -34,7 +34,8 @@ export interface OutputDocument {
   ticket_id: string | null;
   agent_type: string;
   status: RunStatus;
-  error: string | null;
+  /** Why the run did not succeed; left out when it did. */
+  error?: string;
   task: string;
   /** The agent's final message. */
   summary: string;

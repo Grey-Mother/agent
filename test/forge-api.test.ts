@@ -20,7 +20,7 @@ function document(result: unknown, status: OutputDocument['status'] = 'succeeded
     ticket_id: 'FAC-12',
     agent_type: 'review',
     status,
-    error: status === 'succeeded' ? null : 'it did not work',
+    ...(status !== 'succeeded' && { error: 'it did not work' }),
     task: 'Add an order status endpoint.',
     summary: 'Reviewed.',
     result,
@@ -58,10 +58,10 @@ function messageOf({ error }: Reported): string {
 test('forge: a report forge takes returns the run as forge recorded it', async () => {
   const sent = document({ reviews: [{ repo: 'acme/orders', number: 12, verdict: 'approve' }], artifacts: [link(1)] });
   const { requests, recorded } = await report(sent, (request) => forgeReportAnswer(request));
-  assert.deepEqual(recorded, { status: 'succeeded', error: null });
+  assert.deepEqual(recorded, { status: 'succeeded' });
   assert.deepEqual(requests.map((r) => `${r.method} ${r.path}`), [`PATCH ${RUN_PATH}`]);
   assert.equal(requests[0]?.headers['x-request-id'], 'review-20261208-101500-a3f2');
-  // Forge refuses a null error, so a run without a reason sends none.
+  // NOTE: forge refuses a null error, so a succeeded run has none
   assert.equal('error' in (requests[0]?.body ?? {}), false);
 
   // Forge changes nothing on a run it has already ended, and answers the run as it has it.
@@ -79,11 +79,10 @@ test('forge: when the ticket has no room for the run\'s artifacts, the report is
   const { requests, recorded } = await report(sent, (request) =>
     request.body.result.artifacts ? { status: 409, body: { description: 'A ticket can have at most 20 artifacts' } } : forgeReportAnswer(request),
   );
-  assert.deepEqual(recorded, { status: 'succeeded', error: null });
+  assert.deepEqual(recorded, { status: 'succeeded' });
   assert.equal(requests.length, 2);
   // The run's result is recorded. The links stay in the stored document, where forge saves nothing.
-  const { error: _none, ...withoutError } = sent;
-  assert.deepEqual(requests[1]?.body, { ...withoutError, result: { reviews: [{ repo: 'acme/orders', number: 12, verdict: 'approve' }], missing: [], unsaved_artifacts: [link(1), link(2)] } });
+  assert.deepEqual(requests[1]?.body, { ...sent, result: { reviews: [{ repo: 'acme/orders', number: 12, verdict: 'approve' }], missing: [], unsaved_artifacts: [link(1), link(2)] } });
 });
 
 test('forge: a 409 on a report without artifacts is final', async () => {

@@ -180,8 +180,7 @@ test('plan: the run reports running and then its output document, and the result
   const [running, ended] = forge.requests;
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.path}`), [`PATCH ${RUN_PATH}`, `PATCH ${RUN_PATH}`]);
   assert.deepEqual(running?.body, { status: 'running' });
-  assert.deepEqual(ended?.body, JSON.parse(JSON.stringify({ ...document, error: undefined })));
-  // The pod log keeps "error": null; the report leaves it out, since forge refuses a null error.
+  assert.deepEqual(ended?.body, JSON.parse(JSON.stringify(document)));
   // Forge requires the request id on the run routes too, and takes no user there.
   assert.deepEqual(forge.requests.map((r) => r.headers['x-request-id']), ['plan-20261208-101500-a3f2', 'plan-20261208-101500-a3f2']);
   assert.deepEqual(forge.requests.map((r) => r.headers['x-user-id']), [undefined, undefined]);

@@ -10,7 +10,6 @@ Every run ends with one JSON document. Its shape is the same for every agent typ
   "ticket_id": "FAC-12",
   "agent_type": "code",
   "status": "succeeded",
-  "error": null,
   "task": "Add the ability to create new user types.",
   "summary": "The agent's final message.",
   "result": {},
@@ -29,7 +28,7 @@ Every run ends with one JSON document. Its shape is the same for every agent typ
 | `incomplete` | The agent finished, but the check found work that was not delivered. The `result` says what exists | 1 |
 | `failed` | The run did not finish: timeout, model error, invalid output, failed preparation | 1 |
 
-`error` says why the status is not `succeeded`. A failed run can still carry a `result`, for
+`error` says why the status is not `succeeded`, and is left out when it is. A failed run can still carry a `result`, for
 example pull requests the agent opened before it timed out.
 
 ## Results
