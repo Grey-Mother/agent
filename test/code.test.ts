@@ -273,6 +273,7 @@ test('code: fix mode pushes to the pull request\'s branch and may read and reply
   const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
   assert.match(prompt, /CHANGE IT: you are on branch agent\/code-earlier-run, the branch of its open pull request/);
   assert.match(prompt, /FIX MODE/);
+  assert.match(prompt, /If the task has a "Changes requested at code review" section/);
   assert.match(prompt, /addPullRequestReviewThreadReply/);
   assert.doesNotMatch(prompt, /open a DRAFT pull request/);
   const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
@@ -290,8 +291,11 @@ test('code: without fix mode, gh api stays denied', async () => {
   await prepare(box.settings());
   process.env.FAKE_OPENCODE_SCENARIO = 'code';
   process.env.FAKE_BRANCH = BRANCH;
+  process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
   pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', BRANCH) } }];
   await run(box.settings());
+  const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
+  assert.doesNotMatch(prompt, /Changes requested at code review/);
   const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
   assert.ok(!config.permissions.some((rule: any) => rule.resource === '*gh api graphql *'));
 });

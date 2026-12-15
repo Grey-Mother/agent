@@ -202,13 +202,15 @@ const code: AgentType = {
     if (fix) {
       lines.push(
         '- FIX MODE. An earlier run implemented the plan and opened the pull requests; reviewers (an agent and',
-        '  people) left review threads on them. Your job is the unresolved threads, not the plan again:',
+        '  people) left review threads on them. Your job is the unresolved threads, not the plan again.',
+        '  If the task has a "Changes requested at code review" section, a person asked for those changes at',
+        '  forge\'s code review gate: make them as well, and say in your final message what you changed.',
         '  1. List each pull request\'s review threads:',
         '       gh api graphql -f owner=<owner> -f name=<name> -F number=<number> -f query=\'query($owner: String!, $name: String!, $number: Int!) {',
         '         repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) {',
         '         nodes { id isResolved path line comments(first: 50) { nodes { author { login } body } } } } } } }\'',
         '  2. Fix every unresolved thread tagged [blocker] or [should-fix], and every unresolved thread a person',
-        '     opened. A [nit] is up to you. Don\'t change anything no thread asks for.',
+        '     opened. A [nit] is up to you. Don\'t change anything that no thread and no such section asks for.',
         `  3. Commit and push ${branch}. Don't open another pull request.`,
         '  4. Reply on every thread you handled: what you changed and the commit, or why you did not change it.',
         '     Write the reply to a file under /tmp and post it:',
