@@ -39,10 +39,6 @@ const BAD_REQUEST: number = 400;
 const CONFLICT: number = 409;
 const TOO_LARGE: number = 413;
 
-const FETCH_INPUT_ACTION_NAME = 'Fetch Input';
-const FETCH_TICKET_ARTIFACTS_ACTION_NAME = 'Fetch Ticket Artifacts';
-const PATCH_RUN_ACTION_NAME = 'Patch Run';
-
 export function forgeEnabled(settings: Settings): boolean {
   return settings.forgeApiUrl !== '';
 }
@@ -53,13 +49,11 @@ export function checkForge(settings: Settings): void {
 }
 
 // NOTE: every call carries the run's ID as X-Request-Id: forge requires it, and its logs follow a run by it
-async function request(settings: Settings, method: 'GET' | 'PATCH', path: string, actionName: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+async function request(settings: Settings, method: 'GET' | 'PATCH', path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
   const url = `${settings.forgeApiUrl}${path}`;
   let lastError = '';
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     try {
-      log(`sending http request (${method} ${path}) to Forge-Api. X-Request-Id:${settings.runId}. action name:${actionName}`);
-
       const res = await fetch(url, {
         method,
         headers: {
@@ -79,7 +73,7 @@ async function request(settings: Settings, method: 'GET' | 'PATCH', path: string
     }
     if (attempt < ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
   }
-  return fail(`forge ${method} ${path} failed after ${ATTEMPTS} attempts: ${lastError}. action name:${actionName}`);
+  return fail(`forge ${method} ${path} failed after ${ATTEMPTS} attempts: ${lastError}`);
 }
 
 function runPath(settings: Settings): string {
@@ -92,8 +86,8 @@ function runPath(settings: Settings): string {
  */
 export async function fetchInput(settings: Settings): Promise<RunInput | null> {
   const path = `${runPath(settings)}/input`;
-  log(`forge: GET ${path}`);
-  const res = await request(settings, 'GET', path, FETCH_INPUT_ACTION_NAME);
+  log(`forge: GET ${path} (X-Request-Id: ${settings.runId})`);
+  const res = await request(settings, 'GET', path);
   if (res.status === 404) return null;
   if (!res.ok) fail(`forge GET ${path} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body: unknown = await res.json();
@@ -168,9 +162,9 @@ function isArtifact(artifact: TicketArtifact | undefined): artifact is TicketArt
 export async function fetchTicketArtifacts(settings: Settings): Promise<TicketArtifact[]> {
   const path: string = `/v1/tickets/${encodeURIComponent(settings.ticketId)}`;
 
-  log(`forge: GET ${path}`);
+  log(`forge: GET ${path} (X-Request-Id: ${settings.runId})`);
 
-  const res: Response = await request(settings, 'GET', path, FETCH_TICKET_ARTIFACTS_ACTION_NAME, undefined, { 'X-User-Id': AGENT_USER });
+  const res: Response = await request(settings, 'GET', path, undefined, { 'X-User-Id': AGENT_USER });
   const text: string = await res.text();
   const ticket: unknown = parseJson(text);
 
@@ -185,9 +179,9 @@ export async function fetchTicketArtifacts(settings: Settings): Promise<TicketAr
 async function patchRun(settings: Settings, body: { status: 'running' } | OutputDocument): Promise<Response> {
   const path: string = runPath(settings);
 
-  log(`forge: PATCH ${path} (status: ${body.status})`);
+  log(`forge: PATCH ${path} (status: ${body.status}, X-Request-Id: ${settings.runId})`);
 
-  const res: Response = await request(settings, 'PATCH', path, PATCH_RUN_ACTION_NAME, body);
+  const res: Response = await request(settings, 'PATCH', path, body);
 
   return res;
 }

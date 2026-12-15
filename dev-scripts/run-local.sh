@@ -3,16 +3,18 @@
 # it is missing, starts LiteLLM (dev-scripts/litellm.sh) when it is not running, makes fresh run
 # folders with the task in them, and sets the environment variables of the run.
 #
-#   source dev-scripts/run-local.sh <anthropic-api-key>
-#       set up; the variables stay in this terminal, then run the agent yourself: node src/run.ts
-#   dev-scripts/run-local.sh <anthropic-api-key> node src/run.ts
-#       set up, then run that command with the variables; your terminal's own HOME stays as it is
+#   export ANTHROPIC_API_KEY=sk-ant-...
+#   dev-scripts/run-local.sh node src/run.ts
+#       set up, then run that command with the variables; your terminal stays as it is
+#   source dev-scripts/run-local.sh
+#       set up; the variables stay in this terminal (HOME too, so git and ssh stop working in
+#       it until teardown), then run the agent yourself: node src/run.ts
 #   source dev-scripts/run-local.sh teardown
-#       after the first form: give this terminal its own HOME back (git and ssh need it) and
-#       remove the run's variables. LiteLLM keeps running; stop it with dev-scripts/litellm.sh stop
+#       after the sourced form: give this terminal its own HOME back and remove the run's
+#       variables. LiteLLM keeps running; stop it with dev-scripts/litellm.sh stop
 #
-# The first argument is your Anthropic API key (sk-ant-...). It is required: LiteLLM calls
-# Anthropic with it. The script exports it as ANTHROPIC_API_KEY.
+# ANTHROPIC_API_KEY must be set in the environment: LiteLLM calls Anthropic with it. It is not
+# an argument, so it is not in the process list. A command this script runs does not get it.
 # Only the agent container runs: prepare does not, so there is no GitHub token and no cloned
 # repository. Written to work in bash and, when sourced, in zsh.
 
@@ -28,14 +30,12 @@ _gm_fail() {
 }
 
 _gm_setup() {
-  local script_dir="$1" anthropic_key="$2"
+  local script_dir="$1"
 
-  case "$anthropic_key" in
-    sk-ant-*) ;;
-    "") _gm_fail "give your Anthropic API key as the first argument: run-local.sh <anthropic-api-key> [command]"; return 1 ;;
-    *) _gm_fail "the first argument must be your Anthropic API key (it starts with sk-ant-)"; return 1 ;;
-  esac
-  export ANTHROPIC_API_KEY="$anthropic_key"
+  [ -n "${ANTHROPIC_API_KEY:-}" ] \
+    || { _gm_fail "set ANTHROPIC_API_KEY to your Anthropic API key first: export ANTHROPIC_API_KEY=sk-ant-..."; return 1; }
+  # litellm.sh reads it from the environment.
+  export ANTHROPIC_API_KEY
 
   # HOME changes below. Docker and npm must keep using your own, also when this runs twice.
   export GM_REAL_HOME="${GM_REAL_HOME:-$HOME}"
@@ -90,7 +90,7 @@ _gm_teardown() {
   [ -d "$real_home" ] || { _gm_fail "cannot find your home folder ($real_home)"; return 1; }
 
   export HOME="$real_home"
-  unset GM_REAL_HOME ANTHROPIC_API_KEY AGENT_TYPE RUN_ID TICKET_ID META_DIR OUT_DIR WORKSPACE \
+  unset GM_REAL_HOME AGENT_TYPE RUN_ID TICKET_ID META_DIR OUT_DIR WORKSPACE \
     OC_SYSTEM_DIR OPENCODE_CONFIG LLM_BASE_URL LLM_API_KEY LLM_MODEL LLM_MODEL_OPTIONS
   echo "HOME is $HOME again, and the run's variables are removed from this terminal."
 }
@@ -122,7 +122,7 @@ if [ "${1:-}" = teardown ]; then
   exit "$_gm_status"
 fi
 
-_gm_setup "$_gm_dir" "${1:-}"
+_gm_setup "$_gm_dir"
 _gm_status=$?
 unset -f _gm_setup _gm_teardown _gm_fail
 unset _gm_dir
@@ -137,14 +137,14 @@ if [ "$_gm_sourced" = 1 ]; then
 fi
 
 [ "$_gm_status" = 0 ] || exit "$_gm_status"
-# What follows the key is the command to run.
-shift
 if [ "$#" -gt 0 ]; then
+  # Only LiteLLM needs the Anthropic key. The agent talks to LiteLLM with LLM_API_KEY.
+  unset ANTHROPIC_API_KEY
   exec "$@"
 fi
 cat <<'EOF2'
 The setup is done, but the variables ended with this script. To use them, either
 
-  source dev-scripts/run-local.sh <anthropic-api-key>              keep them in your terminal
-  dev-scripts/run-local.sh <anthropic-api-key> node src/run.ts     run a command with them
+  dev-scripts/run-local.sh node src/run.ts     run a command with them
+  source dev-scripts/run-local.sh              keep them in your terminal
 EOF2

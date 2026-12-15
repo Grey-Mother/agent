@@ -81,7 +81,8 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
   const prompt: string = `${ctx.task}\n\n---\n${context}`;
 
-  if (forgeEnabled(settings)) await reportRunning(settings); else log(`Forge service is not set. we didn't notify him that we've started the task.`);
+  await preflight(settings);
+  if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
   const run = await runOpenCode(settings, prompt, env);
