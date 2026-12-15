@@ -274,6 +274,7 @@ test('code: fix mode pushes to the pull request\'s branch and may read and reply
   assert.match(prompt, /CHANGE IT: you are on branch agent\/code-earlier-run, the branch of its open pull request/);
   assert.match(prompt, /FIX MODE/);
   assert.match(prompt, /If the task has a "Changes requested at code review" section/);
+  assert.match(prompt, /Don't change anything that no thread and no such section asks for\./);
   assert.match(prompt, /addPullRequestReviewThreadReply/);
   assert.doesNotMatch(prompt, /open a DRAFT pull request/);
   const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
