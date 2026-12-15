@@ -14,8 +14,8 @@ let llm: MockServer;
 let forge: MockServer;
 /** What GitHub answers when asked for the pull request of the run's branch. */
 let pullRequests: () => unknown[] = () => [];
-/** What forge answers when asked for the input of a code run. */
-let forgeInput: unknown = null;
+/** What forge answers when asked for the prompt of a code run. */
+let forgePrompt: unknown = null;
 const BRANCH = 'agent/code-20261208-101500-a3f2';
 const RUN_PATH = '/v1/tickets/FAC-12/runs/code-20261208-101500-a3f2';
 const pr12 = { number: 12, html_url: 'https://github.com/acme/orders/pull/12', title: '[agent] Order status', draft: true, state: 'open', merged_at: null };
@@ -39,7 +39,7 @@ before(async () => {
   llm = await mockServer(llmRoutes);
   forge = await mockServer((request) => {
     if (request.method === 'PATCH' && request.path === RUN_PATH) return forgeReportAnswer(request);
-    if (request.method === 'GET' && request.path === `${RUN_PATH}/input`) return forgeInput ? { body: forgeInput } : undefined;
+    if (request.method === 'GET' && request.path === `${RUN_PATH}/prompt`) return forgePrompt ? { body: forgePrompt } : undefined;
     if (request.method === 'GET' && request.path === '/v1/tickets/FAC-12') return { body: { id: 'FAC-12', artifacts: [] } };
     return undefined;
   });
@@ -118,16 +118,16 @@ test('code: prepare refuses to continue from a run that did not succeed, or with
 });
 
 test('code: with forge, prepare fetches the plan for its run', async () => {
-  forgeInput = planOutput([twoRepos[0]]);
+  forgePrompt = planOutput([twoRepos[0]]);
   const box = codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' });
   forge.requests.length = 0;
   await prepare(box.settings());
-  assert.equal(`${forge.requests[0]?.method} ${forge.requests[0]?.path}`, `GET ${RUN_PATH}/input`);
+  assert.equal(`${forge.requests[0]?.method} ${forge.requests[0]?.path}`, `GET ${RUN_PATH}/prompt`);
   assert.ok(existsSync(join(box.dir, 'workspace', 'orders', 'README.md')));
 
-  forgeInput = null;
+  forgePrompt = null;
   const empty = codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' });
-  await assert.rejects(prepare(empty.settings()), /forge has no input for run code-20261208-101500-a3f2 of ticket FAC-12/);
+  await assert.rejects(prepare(empty.settings()), /forge has no prompt for run code-20261208-101500-a3f2 of ticket FAC-12/);
 });
 
 test('code: a pushed branch with a pull request on GitHub is a success', async () => {
@@ -164,10 +164,10 @@ test('code: a pushed branch with a pull request on GitHub is a success', async (
 });
 
 test('code: with forge, the report that ends the run fits forge\'s contract', async () => {
-  forgeInput = planOutput(twoRepos);
+  forgePrompt = planOutput(twoRepos);
   const box = codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' });
   await prepare(box.settings());
-  forgeInput = null;
+  forgePrompt = null;
   process.env.FAKE_OPENCODE_SCENARIO = 'code';
   process.env.FAKE_BRANCH = BRANCH;
   pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', BRANCH) } }];

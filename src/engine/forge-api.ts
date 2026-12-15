@@ -1,21 +1,23 @@
-// Client of forge: the service a run gets its input from and reports to.
+// Client of forge: the service a run gets its prompt from and reports to.
 // The contract is api/forge-api.openapi.yaml. A run is a resource of its ticket there:
-//   GET   /v1/tickets/{ticketId}/runs/{runId}/input   what the run starts from
+//   GET   /v1/tickets/{ticketId}/runs/{runId}/prompt  what the run starts from
 //   GET   /v1/tickets/{ticketId}                      the ticket, for the artifacts attached to it
 //   PATCH /v1/tickets/{ticketId}/runs/{runId}         {"status": "running"}, then the output document,
 //                                                     whose result.artifacts forge attaches to the ticket
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
 // remembering to make them.
 import { fail, log } from './log.ts';
-import { ARTIFACT_URL, cleanArtifactName, isArtifactType, isRecord } from './output.ts';
+import { ARTIFACT_URL, cleanArtifactName, isArtifactType, isOutputDocument, isRecord, isSucceeded } from './output.ts';
 import type { OutputDocument, RunArtifact, RunStatus } from './types.ts';
 import type { Settings } from './settings.ts';
 
-/**
- * What a run starts from: the output document of the run it continues from, or, for a run that
- * starts from a task, a document that carries only that task.
- */
-export type RunInput = Partial<OutputDocument>;
+// NOTE: what a run that starts from a task gets: that task alone
+export interface TaskPrompt {
+  task: string;
+}
+
+/** What a run starts from: the output document of the run it continues from, or a task. */
+export type RunPrompt = OutputDocument | TaskPrompt;
 
 // NOTE: a resource a person or an earlier run attached to the ticket; forge keeps its address, not its content
 export interface TicketArtifact {
@@ -28,7 +30,7 @@ export interface TicketArtifact {
 // NOTE: the run as forge has it after a report
 export interface ForgeRun {
   status: string;
-  error: string | null;
+  error?: string;
 }
 
 const ATTEMPTS = 3;
@@ -80,19 +82,33 @@ function runPath(settings: Settings): string {
   return `/v1/tickets/${encodeURIComponent(settings.ticketId)}/runs/${encodeURIComponent(settings.runId)}`;
 }
 
+function isTaskPrompt(value: unknown): value is TaskPrompt {
+  const task: boolean = isRecord(value) && !('status' in value) && typeof value.task === 'string';
+
+  return task;
+}
+
+// NOTE: forge's /prompt answer: an output document with the fields the engine reads, or a task alone
+function isRunPrompt(value: unknown): value is RunPrompt {
+  const prompt: boolean = isOutputDocument(value) || isTaskPrompt(value);
+
+  return prompt;
+}
+
 /**
  * What this run starts from. Null when forge has none (404): it does not know the run, the
  * run has already ended, or there is nothing to continue from.
  */
-export async function fetchInput(settings: Settings): Promise<RunInput | null> {
-  const path = `${runPath(settings)}/input`;
+export async function fetchPrompt(settings: Settings): Promise<RunPrompt | null> {
+  const path: string = `${runPath(settings)}/prompt`;
   log(`forge: GET ${path}`);
   const res = await request(settings, 'GET', path);
   if (res.status === 404) return null;
   if (!res.ok) fail(`forge GET ${path} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body: unknown = await res.json();
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) fail(`forge GET ${path} did not return a JSON object`);
-  return body as RunInput;
+  if (!isRunPrompt(body)) fail(`forge GET ${path} did not return a task or an output document (status, run_id, agent_type and task)`);
+  const prompt: RunPrompt = body;
+  return prompt;
 }
 
 // NOTE: forge's answer cut short, for a log line or an error
@@ -158,7 +174,7 @@ function isArtifact(artifact: TicketArtifact | undefined): artifact is TicketArt
   return kept;
 }
 
-// NOTE: artifacts are not in a run's input: forge returns them with the ticket, the oldest attach first
+// NOTE: artifacts are not in forge's /prompt answer: it returns them with the ticket, the oldest attach first
 export async function fetchTicketArtifacts(settings: Settings): Promise<TicketArtifact[]> {
   const path: string = `/v1/tickets/${encodeURIComponent(settings.ticketId)}`;
 
@@ -227,12 +243,6 @@ function isDocumentRefused(res: Response): boolean {
   return refused;
 }
 
-function isSucceeded(document: OutputDocument): boolean {
-  const succeeded: boolean = document.status === 'succeeded';
-
-  return succeeded;
-}
-
 // NOTE: forge records a succeeded run as failed when it cannot use the result, and the run then exits with forge's reason
 export function isMissed(run: ForgeRun | null): run is ForgeRun {
   const missed: boolean = run?.status === 'failed' || run?.status === 'incomplete';
@@ -262,9 +272,10 @@ async function resendWithoutArtifacts(settings: Settings, document: OutputDocume
 async function reportRefused(settings: Settings, document: OutputDocument, refused: Response): Promise<never> {
   const why: string = await refusal(refused);
   const error: string = `forge refused the run's output document (${why})`;
-  const status: RunStatus = isSucceeded(document) ? 'failed' : document.status;
+  const status: RunStatus = isSucceeded(document.status) ? 'failed' : document.status;
   const reason: string = document.error ? `${document.error}; ${error}` : error;
-  const ended: OutputDocument = { ...document, status, error: reason, task: '', summary: '', result: null };
+  const { result: _refused, ...rest }: OutputDocument = document;
+  const ended: OutputDocument = { ...rest, status, error: reason, task: '', summary: '' };
 
   log(`WARNING: ${error}; reporting the run as ${status}`);
 
@@ -280,7 +291,7 @@ function forgeRunOf(body: unknown): ForgeRun | null {
 
   if (typeof status !== 'string') return null;
 
-  const run: ForgeRun = { status, error: typeof error === 'string' ? error : null };
+  const run: ForgeRun = { status, ...(typeof error === 'string' && error && { error }) };
 
   return run;
 }

@@ -48,7 +48,7 @@ const RISK = { level: (v) => ['R0', 'R1', 'R2', 'R3'].includes(v), reason: (v) =
  */
 function reportProblem(body) {
   if (body?.status !== 'running' && !ENDED.includes(body?.status)) return 'unknown status';
-  if (body.error != null && typeof body.error !== 'string') return 'error must be a string or null';
+  if (body.error !== undefined && (typeof body.error !== 'string' || !body.error)) return 'error must be a string of at least 1 character';
   const { result } = body;
   if (!isObject(result)) return '';
   if (body.status === 'running' && result.artifacts !== undefined) return 'a running report cannot have result.artifacts';
@@ -102,7 +102,7 @@ createServer((req, res) => {
       return tickets.has(id) ? send(res, 200, { id, artifacts: tickets.get(id).artifacts }) : send(res, 404, { error: 'no such ticket' });
     }
 
-    const match = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)(\/input)?$/.exec(url.pathname);
+    const match = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)(\/prompt)?$/.exec(url.pathname);
     if (!match) return send(res, 404, { error: 'not found' });
     if (!req.headers['x-request-id']) return send(res, 400, { error: 'X-Request-Id is required' });
     const found = ticket(decodeURIComponent(match[1]));
@@ -110,7 +110,7 @@ createServer((req, res) => {
     if (!run) return send(res, 404, { error: 'no such run' });
 
     if (req.method === 'GET' && match[3]) {
-      // A run that has ended has no input, so a pod that starts late does not repeat the work.
+      // A run that has ended has no prompt, so a pod that starts late does not repeat the work.
       if (ENDED.includes(run.status)) return send(res, 404, { error: 'the run has ended' });
       const previous = PREVIOUS[run.agent_type];
       // A run that starts from a task gets the ticket's task.
@@ -146,8 +146,8 @@ createServer((req, res) => {
         id: decodeURIComponent(match[2]),
         ticket_id: decodeURIComponent(match[1]),
         status: run.status,
-        error: output && run.status !== 'succeeded' ? (output.error ?? null) : null,
-        result: isObject(output?.result) ? output.result : null,
+        ...(output?.error && run.status !== 'succeeded' && { error: output.error }),
+        ...(isObject(output?.result) && { result: output.result }),
       });
     }
     return send(res, 404, { error: 'not found' });

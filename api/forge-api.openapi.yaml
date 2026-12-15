@@ -15,12 +15,12 @@ info:
     already knows the run's ticket and agent type; the pod only reads and reports on the run it
     was started for. A run makes at most four calls, all from the engine and never from the model:
 
-    1. `GET   /v1/tickets/{ticketId}/runs/{runId}/input`: the prepare container fetches what the
+    1. `GET   /v1/tickets/{ticketId}/runs/{runId}/prompt`: the prepare container fetches what the
        run starts from. Every agent type makes this call: one that starts from a task (plan) gets
        the task, one that continues earlier work gets the previous agent's output document.
     2. `GET   /v1/tickets/{ticketId}`: the prepare container reads the ticket for the artifacts
        attached to it (plans, designs, data, links), by people and by earlier runs. They are not
-       part of a run's input. The agent gets them as a list of addresses.
+       part of forge's /prompt answer. The agent gets them as a list of addresses.
     3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
        container reports that the work begins, after it checked that the LLM gateway answers.
     4. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
@@ -58,9 +58,9 @@ servers:
   - url: http://forge.grey-mother.svc:3000
     description: Set the real address with the chart value forge.url
 paths:
-  /v1/tickets/{ticketId}/runs/{runId}/input:
+  /v1/tickets/{ticketId}/runs/{runId}/prompt:
     get:
-      operationId: getRunInput
+      operationId: getRunPrompt
       summary: What the run starts from
       parameters:
         - $ref: '#/components/parameters/ticketId'
@@ -76,11 +76,11 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - { $ref: '#/components/schemas/TaskInput' }
+                  - { $ref: '#/components/schemas/TaskPrompt' }
                   - { $ref: '#/components/schemas/OutputDocument' }
         '404':
           description: |
-            The run has no input: forge does not know it, it has already ended, or there is
+            The run has no prompt: forge does not know it, it has already ended, or there is
             nothing to continue from. The run fails without calling a model, so a pod that starts
             late does not repeat finished work.
   /v1/tickets/{ticketId}:
@@ -224,7 +224,7 @@ components:
       type: string
       pattern: '^[a-z][a-z0-9-]*$'
       examples: [plan, code, review]
-    TaskInput:
+    TaskPrompt:
       type: object
       description: What a run that starts from a task gets. The client reads only `task`.
       required: [task]
@@ -256,7 +256,7 @@ components:
     OutputDocument:
       type: object
       description: What every run produces, whatever its agent type.
-      required: [version, run_id, ticket_id, agent_type, status, error, task, summary, result, usage, started_at, finished_at]
+      required: [version, run_id, ticket_id, agent_type, status, task, summary, started_at, finished_at]
       properties:
         version: { const: 1 }
         run_id: { $ref: '#/components/schemas/RunId' }
@@ -276,8 +276,9 @@ components:
             review: a pull request without a review).
             `failed`: the run did not finish (timeout, model error, invalid output, failed preparation).
         error:
-          type: [string, 'null']
-          description: Why the status is not `succeeded`.
+          type: string
+          minLength: 1
+          description: Why the status is not `succeeded`; left out when there is none. Forge refuses a null or empty `error` (400).
         task:
           type: string
           description: The task in plain words. Later agents inherit it from the first one.
@@ -286,22 +287,20 @@ components:
           description: The agent's final message.
         result:
           description: |
-            Defined by the agent type. Null when the run failed before a result existed.
+            Defined by the agent type. Left out when the run failed before a result existed.
             A failed run can still carry a result, for example pull requests it already opened.
             Whatever the agent type, four fields keep forge's shape when the result has them:
             `artifacts` (`RunArtifact`, at most 20), `pull_requests` (`ReportedPullRequest`),
-            `reviews` (`ReportedReview`) and `risk` (`ReportedRisk`). In the document a run
-            gets as its input, each item of `artifacts` also has the `id` forge saved it under.
+            `reviews` (`ReportedReview`) and `risk` (`ReportedRisk`). In forge's /prompt answer,
+            each item of `artifacts` also has the `id` forge saved it under.
           oneOf:
             - { $ref: '#/components/schemas/PlanResult' }
             - { $ref: '#/components/schemas/CodeResult' }
             - { $ref: '#/components/schemas/ReviewResult' }
             - { type: object, description: The result of an agent type you added. }
-            - { type: 'null' }
         usage:
-          oneOf:
-            - { $ref: '#/components/schemas/Usage' }
-            - { type: 'null' }
+          $ref: '#/components/schemas/Usage'
+          description: Left out when the model never ran.
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time }
     RunArtifact:
@@ -354,7 +353,7 @@ components:
       description: |
         The run as forge has it after a report. The client reads `status`, `error` and, for the
         log, how many items `result.artifacts` has. It ignores the other fields.
-      required: [status, error]
+      required: [status]
       properties:
         id: { $ref: '#/components/schemas/RunId' }
         ticket_id: { $ref: '#/components/schemas/TicketId' }
@@ -362,11 +361,11 @@ components:
           type: string
           enum: [requested, running, succeeded, incomplete, failed]
         error:
-          type: [string, 'null']
-          description: Why the run did not succeed, as forge stored it. For example `invalid code output`.
+          type: string
+          description: Why the run did not succeed, as forge stored it; left out when it has none. For example `invalid code output`.
         result:
-          type: [object, 'null']
-          description: The stored `result`. Each item of its `artifacts` is the artifact as saved, with its `id`.
+          type: object
+          description: The stored `result`, left out when there is none. Each item of its `artifacts` is the artifact as saved, with its `id`.
     Usage:
       type: object
       required: [model, steps, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost, errors]
@@ -392,11 +391,11 @@ components:
             appears twice. A succeeded plan has at least one with access `write`.
           items:
             type: object
-            required: [repo, access, base, changes]
+            required: [repo, access, changes]
             properties:
               repo: { type: string, description: owner/name, examples: [acme/orders-service] }
               access: { type: string, enum: [write, read], description: 'write: change it and open a pull request. read: reference only.' }
-              base: { type: [string, 'null'], description: Branch to start from. Null means the default branch. }
+              base: { type: string, minLength: 1, description: Branch to start from. Left out for the default branch. }
               changes: { type: string }
         plan_md: { type: string, description: The design, in Markdown. }
     CodeResult:

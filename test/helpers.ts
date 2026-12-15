@@ -171,27 +171,46 @@ const PULL_REQUEST: Record<string, Check> = { repo: isText, number: isId, url: m
 const RISK: Record<string, Check> = { level: oneOf('R0', 'R1', 'R2', 'R3'), reason: isText };
 const STATUS: Check = oneOf('running', 'succeeded', 'incomplete', 'failed');
 
+// NOTE: forge refuses an error that is null or empty; a report without one leaves it out
+function errorProblem(error: unknown): string {
+  const problem: string = error === undefined || (isText(error) && error) ? '' : 'error is not a string of at least 1 character';
+
+  return problem;
+}
+
+function isSucceeded(body: Record<string, unknown>): boolean {
+  const succeeded: boolean = body.status === 'succeeded';
+
+  return succeeded;
+}
+
 // NOTE: why forge answers 400 to a run report, or '' when it takes it: four fields of result are closed, nothing else is checked
 export function forgeReportProblem(body: unknown): string {
   if (!isObject(body) || !STATUS(body.status)) return 'status is not one of running, succeeded, incomplete, failed';
-  if (body.error != null && !isText(body.error)) return 'error is not a string';
-  const result: unknown = body.result;
+  const error: string = errorProblem(body.error);
+  if (error) return error;
+  return resultProblem(body.status, body.result);
+}
+
+// NOTE: the four fields of a report's result whose shape forge checks
+function resultProblem(status: unknown, result: unknown): string {
   if (!isObject(result)) return '';
   const list = (name: string, fields: Record<string, Check>, max = Infinity): string => {
     const value: unknown = result[name];
     if (value === undefined) return '';
     return Array.isArray(value) && value.length <= max && value.every((item) => closed(item, fields)) ? '' : `result.${name} is not in the shape forge checks`;
   };
-  if (body.status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
+  if (status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
   if (result.risk !== undefined && !closed(result.risk, RISK)) return 'result.risk is not in the shape forge checks';
   return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST);
 }
 
 // NOTE: forge's answer to a run report: 400 for one it refuses, else the run; `stored` is what forge records in place of the report's status
-export function forgeReportAnswer(request: Recorded, stored: { status?: string; error?: string | null } = {}): { status?: number; body: unknown } {
+export function forgeReportAnswer(request: Recorded, stored: { status?: string; error?: string } = {}): { status?: number; body: unknown } {
   const problem: string = forgeReportProblem(request.body);
   if (problem) return { status: 400, body: { description: problem } };
   const result: unknown = request.body.result;
+  const error: string | undefined = stored.error ?? (isSucceeded(request.body) ? undefined : request.body.error);
   const saved: unknown = isObject(result) && Array.isArray(result.artifacts) ? { ...result, artifacts: result.artifacts.map((a: object, i: number) => ({ id: `artifact-${i + 1}`, ...a })) } : result;
   return {
     body: {
@@ -200,8 +219,8 @@ export function forgeReportAnswer(request: Recorded, stored: { status?: string; 
       name: 'plan',
       attempt: 1,
       status: stored.status ?? request.body.status,
-      error: stored.error ?? (request.body.status === 'succeeded' ? null : (request.body.error ?? null)),
-      result: isObject(saved) ? saved : null,
+      ...(error && { error }),
+      ...(isObject(saved) && { result: saved }),
       created: '2026-12-08T10:15:00.000Z',
       modified: '2026-12-08T10:25:00.000Z',
     },
