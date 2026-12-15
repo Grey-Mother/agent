@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fail, log } from './log.ts';
-import type { OutputDocument, RepoRecord, RunArtifact } from './types.ts';
+import type { OutputDocument, RepoRecord, RunArtifact, RunStatus } from './types.ts';
 
 export const OUTPUT_BEGIN_MARK = '===== AGENT OUTPUT BEGIN';
 export const OUTPUT_END_MARK = '===== AGENT OUTPUT END';
@@ -15,6 +15,26 @@ const ARTIFACT_TYPES: Record<RunArtifact['type'], true> = { plan: true, design: 
 const MAX_ARTIFACTS: number = 20;
 const MAX_ARTIFACT_NAME: number = 300;
 const MAX_ARTIFACT_URL: number = 512;
+
+const RUN_STATUSES: readonly unknown[] = ['succeeded', 'incomplete', 'failed'];
+
+// NOTE: the fields the engine reads from an earlier run's document; the agent type checks its result
+export function isOutputDocument(value: unknown): value is OutputDocument {
+  const document: boolean =
+    isRecord(value) &&
+    RUN_STATUSES.includes(value.status) &&
+    typeof value.run_id === 'string' &&
+    typeof value.agent_type === 'string' &&
+    typeof value.task === 'string';
+
+  return document;
+}
+
+export function isSucceeded(status: RunStatus): boolean {
+  const succeeded: boolean = status === 'succeeded';
+
+  return succeeded;
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   const record: boolean = typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -108,8 +128,9 @@ export function parseOutputDocument(text: string, where: string): OutputDocument
   } catch {
     return fail(`${where} is not valid JSON`);
   }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(`${where} is not a JSON object`);
-  return value as OutputDocument;
+  if (!isOutputDocument(value)) fail(`${where} is not an output document: it needs status, run_id, agent_type and task`);
+  const document: OutputDocument = value;
+  return document;
 }
 
 /** Prints the document between marker lines. Without forge, the launcher reads it back from the pod log. */

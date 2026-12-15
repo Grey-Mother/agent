@@ -43,7 +43,7 @@ whoever starts runs ──▶ Job (from the published template)
 own controller in a software factory. Both do the same thing: read the Job template the chart
 published, fill in four values, create the Job. See [docs/job-template.md](docs/job-template.md).
 
-A run gets its input from, and reports to, **forge**, the Grey-Mother API. The calls are few
+A run gets its prompt from, and reports to, **forge**, the Grey-Mother API. The calls are few
 and their contract is kept here ([api/forge-api.openapi.yaml](api/forge-api.openapi.yaml),
 [docs/forge-api.md](docs/forge-api.md)). Forge is optional for a run. Without it, a run prints
 its output document in the pod log and the launcher hands it to the next agent.
@@ -186,7 +186,7 @@ What this does not protect against, and what you must set up yourself, is in
 
 - [docs/architecture.md](docs/architecture.md): the pod, the two containers, the life of a run
 - [docs/output.md](docs/output.md): the output document and each agent type's result
-- [docs/forge-api.md](docs/forge-api.md): the contract with the service runs get their input from and report to (forge)
+- [docs/forge-api.md](docs/forge-api.md): the contract with the service runs get their prompt from and report to (forge)
 - [docs/job-template.md](docs/job-template.md): the contract for whoever starts runs
 - [docs/agent-types.md](docs/agent-types.md): adding an agent type
 - [docs/security.md](docs/security.md): the security model and its limits

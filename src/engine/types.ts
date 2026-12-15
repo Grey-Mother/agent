@@ -34,13 +34,15 @@ export interface OutputDocument {
   ticket_id: string | null;
   agent_type: string;
   status: RunStatus;
-  error: string | null;
+  /** Why the run did not succeed; left out when it did. */
+  error?: string;
   task: string;
   /** The agent's final message. */
   summary: string;
-  // NOTE: the agent type's own, except artifacts, pull_requests, reviews and risk, whose shape forge fixes
-  result: unknown;
-  usage: Usage | null;
+  // NOTE: the agent type's own, except artifacts, pull_requests, reviews and risk, whose shape forge fixes; left out when the run failed before a result existed
+  result?: unknown;
+  /** Left out when the model never ran. */
+  usage?: Usage;
   started_at: string;
   finished_at: string;
 }

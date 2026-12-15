@@ -2,7 +2,7 @@
 
 In a software factory, something has to know where each ticket stands and carry one agent's
 output to the next. In Grey-Mother that service is **forge**: an agent run calls forge to get
-its input and to report its state.
+its prompt and to report its state.
 
 This page is about the part of forge's API an agent run calls. This project holds that
 contract and implements the client; forge implements the server. The contract is
@@ -26,7 +26,7 @@ to make them.
 
 | # | Call | Made by | When |
 |---|---|---|---|
-| 1 | `GET /v1/tickets/{ticketId}/runs/{runId}/input` | prepare | Before any token is minted. Every agent type makes it |
+| 1 | `GET /v1/tickets/{ticketId}/runs/{runId}/prompt` | prepare | Before any token is minted. Every agent type makes it |
 | 2 | `GET /v1/tickets/{ticketId}` | prepare | Right after call 1, for the ticket's artifacts. Every agent type makes it |
 | 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway check passed, before OpenCode starts |
 | 4 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | After the result was checked. Its `status` is `succeeded`, `incomplete` or `failed` |
@@ -43,14 +43,14 @@ Call 1 returns what the run starts from, and **forge decides what that is**:
 - For an agent type that continues earlier work: the output document of the run it continues
   from. In a plan, code, review chain, a code run gets the plan run's document and a review run
   gets the code run's document. Its status must be `succeeded`.
-- 404 when the run has no input: forge does not know the run, the run has already ended,
+- 404 when the run has no prompt: forge does not know the run, the run has already ended,
   or there is nothing to continue from. The run then fails before any token is minted or any
   model is called, so a pod that starts late does not repeat finished work.
 
 Call 2 returns the ticket, and the run uses one thing from it: its **artifacts**. An artifact
 is a resource attached to the ticket, such as a plan, a design, a data set or another link. A
 person attaches one, and so does a run that reports one (see call 4 below). Forge keeps its
-address, not its content, and does not put artifacts in a run's input.
+address, not its content, and does not put artifacts in its /prompt answer.
 
 - The engine writes the list (type, name, address) to `_input/artifacts.md` and adds a line
   about it to the agent's prompt. The agent opens the ones the task needs with its own tools,
@@ -65,7 +65,8 @@ address, not its content, and does not put artifacts in a run's input.
 ## The report that ends a run
 
 Call 4 sends the whole [output document](output.md). Forge stores it as it is and reads three
-things from it: `status`, `error` and `result`.
+things from it: `status`, `error` and `result`. Forge refuses a null or empty `error`, so a run
+without a reason sends no `error` at all; forge's answer likewise leaves out a field with no value.
 
 **Four fields of `result` have a shape forge fixes.** When the result has them, forge checks
 them, and an item with a missing, wrong or extra field makes it refuse the whole report (400):

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createPublicKey, createVerify } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,8 +11,9 @@ import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
 import { EventSummary } from '../src/engine/opencode.ts';
 import { extractOutputDocument } from '../src/engine/output.ts';
+import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
-import { APP_PRIVATE_KEY, mockServer } from './helpers.ts';
+import { APP_PRIVATE_KEY, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
 
 test('the App JWT is signed with the private key and lives 9 minutes', () => {
   const jwt = createAppJwt('12345', APP_PRIVATE_KEY, 1_000_000);
@@ -169,4 +170,37 @@ test('agent types can come from another folder, and one with a built-in name rep
   mkdirSync(join(extra, 'broken'));
   writeFileSync(join(extra, 'broken', 'agent.mjs'), 'export default { input: "task" };');
   await assert.rejects(loadAgentType(loadSettings({ AGENT_TYPE: 'broken', RUN_ID: 'broken-1', AGENT_TYPES_DIR: extra })), /no prepare\(\) hook/);
+});
+
+test('a run has an error only when it did not succeed, and one that ended with no message still says why', async () => {
+  const extra = mkdtempSync(join(tmpdir(), 'agent-test-'));
+  const results: Record<string, string> = { done: 'return { result: null };', unsaid: "return { status: 'incomplete', message: '', result: null };", silent: "throw '';" };
+  for (const [name, body] of Object.entries(results)) {
+    mkdirSync(join(extra, name));
+    writeFileSync(join(extra, name, 'agent.mjs'), `export default { input: 'task', async prepare() {}, prompt() { return ''; }, async result() { ${body} } };`);
+  }
+  const outputOf = (dir: string): Record<string, unknown> => JSON.parse(readFileSync(join(dir, 'out', 'output.json'), 'utf8'));
+  const [github, llm] = await Promise.all([mockServer(githubAppRoutes), mockServer(llmRoutes)]);
+  const env: Record<string, string> = { AGENT_TYPES_DIR: extra, GITHUB_API_URL: github.url, LLM_BASE_URL: `${llm.url}/v1` };
+
+  try {
+    const done = sandbox('done', env);
+    writeFileSync(join(done.dir, 'meta', 'task'), 'Do it.');
+    await run(done.settings());
+    assert.equal('error' in outputOf(done.dir), false);
+
+    const unsaid = sandbox('unsaid', env);
+    writeFileSync(join(unsaid.dir, 'meta', 'task'), 'Do it.');
+    await assert.rejects(run(unsaid.settings()), /incomplete/);
+    assert.equal(outputOf(unsaid.dir).error, 'the work is incomplete');
+
+    const silent = sandbox('silent', env);
+    writeFileSync(join(silent.dir, 'meta', 'task'), 'Do it.');
+    await assert.rejects(run(silent.settings()));
+    assert.deepEqual([outputOf(silent.dir).status, outputOf(silent.dir).error], ['failed', 'the run failed without saying why']);
+    // NOTE: no result existed, so the document has none, not a null
+    assert.equal('result' in outputOf(silent.dir), false);
+  } finally {
+    await Promise.all([github.close(), llm.close()]);
+  }
 });

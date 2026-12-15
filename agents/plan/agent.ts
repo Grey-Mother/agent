@@ -10,7 +10,8 @@ import type { AgentType, CatalogEntry } from '../../src/index.ts';
 export interface PlanRepo {
   repo: string;
   access: 'read' | 'write';
-  base: string | null;
+  /** Left out for the repository's default branch. */
+  base?: string;
   changes: string;
 }
 
@@ -88,7 +89,7 @@ const plan: AgentType = {
         else if (entry.access !== 'write' && entry.access !== 'read') errors.push(`${found.repo}: "access" must be "write" or "read"`);
         // GitHub refuses every push to an archived repository, so the code agent could not deliver.
         else if (entry.access === 'write' && found.archived) errors.push(`${found.repo} is archived and cannot be changed`);
-        else repos.push({ repo: found.repo, access: entry.access, base: typeof entry.base === 'string' ? entry.base : null, changes: typeof entry.changes === 'string' ? entry.changes : '' });
+        else repos.push({ repo: found.repo, access: entry.access, ...(typeof entry.base === 'string' && entry.base && { base: entry.base }), changes: typeof entry.changes === 'string' ? entry.changes : '' });
         if (found) listed.add(found.repo);
       }
     }
