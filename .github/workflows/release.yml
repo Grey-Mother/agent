@@ -4,6 +4,10 @@
 #   - a release candidate: someone pushes a pre-release tag such as v0.2.0-rc.1, for testing
 # A plain tag vX.Y.Z pushed by hand publishes nothing: releases go through release:tag.
 # The image name follows the other Grey-Mother services: <repository>/tags:<git tag>.
+#
+# The jobs, in order: check (tests, chart lint), build (one per architecture), build-merge
+# (the image tag), chart. Each architecture builds on its own native runner, with no emulation,
+# and pushes by digest (no tag); build-merge joins the two digests under the one real tag.
 name: Release
 on:
   push:
@@ -23,12 +27,22 @@ permissions:
   contents: read
   packages: write
 
+env:
+  # The version asked for by release:tag, or the pushed tag.
+  TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
-  release:
+  # Before anything is published: a commit that fails its tests, or a chart that does not lint
+  # or package, must not leave an image behind without its chart.
+  check:
+    name: Tests and chart check
     runs-on: ubuntu-latest
-    env:
-      # The version asked for by release:tag, or the pushed tag.
-      TAG: ${{ inputs.tag || github.ref_name }}
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      repository: ${{ steps.version.outputs.repository }}
+      image: ${{ steps.version.outputs.image }}
     steps:
       # The commit release:tag asks for. Empty for a pushed tag, which checks out that tag.
       - uses: actions/checkout@v7
@@ -44,6 +58,7 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "repository=ghcr.io/grey-mother/agent/tags" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/grey-mother/agent/tags:$TAG" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
@@ -54,35 +69,105 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-      # Before anything is published: a chart that does not lint or package must not leave an
-      # image behind without its chart.
       - uses: azure/setup-helm@v5
       - name: Check the chart
         run: |
           helm lint chart/agent
           helm package chart/agent --version "${{ steps.version.outputs.version }}" --app-version "$TAG" --destination "$RUNNER_TEMP/chart-check"
 
-      - uses: docker/setup-qemu-action@v4
+  build:
+    name: build:${{ matrix.arch }}
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      amd64: ${{ steps.digest.outputs.amd64 }} # each matrix leg sets only its own digest
+      arm64: ${{ steps.digest.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: docker/build-push-action@v7
+      # The platform is named so that a runner of the wrong architecture fails the build:
+      # nothing here can emulate another one.
+      - name: Build and push image by digest
+        id: build
+        uses: docker/build-push-action@v7
         with:
           context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.version.outputs.image }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ needs.check.outputs.repository }},push=true,push-by-digest=true
           labels: |
             org.opencontainers.image.source=https://github.com/Grey-Mother/agent
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
-
-      # The chart's appVersion is the image tag, which is the chart's default image.
-      - name: Publish the chart
+      - name: Hand the digest to build-merge
+        id: digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          helm package chart/agent --version "${{ steps.version.outputs.version }}" --app-version "$TAG"
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The ${{ matrix.arch }} build gave no image digest: '$DIGEST'"
+            exit 1
+          fi
+          echo "${{ matrix.arch }}=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  build-merge:
+    name: build:merge
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Join the two digests under the image tag
+        env:
+          IMAGE: ${{ needs.check.outputs.image }}
+          REPOSITORY: ${{ needs.check.outputs.repository }}
+          AMD64: ${{ needs.build.outputs.amd64 }}
+          ARM64: ${{ needs.build.outputs.arm64 }}
+        run: |
+          docker buildx imagetools create -t "$IMAGE" "$REPOSITORY@$AMD64" "$REPOSITORY@$ARM64"
+          docker buildx imagetools inspect "$IMAGE" # prints the tag's digest and both platforms
+
+  # After the image: the chart's appVersion is the image tag, which is the chart's default image.
+  chart:
+    name: Publish the chart
+    needs: [check, build-merge]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: azure/setup-helm@v5
+      - name: Publish the chart
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          helm package chart/agent --version "$VERSION" --app-version "$TAG"
           echo "${{ github.token }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm push "agent-${{ steps.version.outputs.version }}.tgz" oci://ghcr.io/grey-mother/charts
+          helm push "agent-$VERSION.tgz" oci://ghcr.io/grey-mother/charts
