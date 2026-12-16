@@ -45,6 +45,8 @@ interface PlanEntry {
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+/** Fix mode's GitHub calls. In the image root owns it, so the model cannot change it. */
+const REVIEW_THREADS = `${import.meta.dirname}/review-threads.mjs`;
 
 /** The plan decides which repositories get a write token, so every entry is checked strictly. */
 function validatePlan(ctx: PrepareContext): PlanEntry[] {
@@ -167,15 +169,9 @@ const code: AgentType = {
       { action: 'shell', resource: '*gh api *', effect: 'deny' },
     ];
     if (!fixOf(ctx)) return rules;
-    // Fix mode reads review threads and replies on them. Resolving is the next review's call.
-    return [
-      ...rules,
-      { action: 'shell', resource: '*gh api graphql *', effect: 'allow' },
-      { action: 'shell', resource: '*resolveReviewThread*', effect: 'deny' },
-      { action: 'shell', resource: '*mergePullRequest*', effect: 'deny' },
-      { action: 'shell', resource: '*closePullRequest*', effect: 'deny' },
-      { action: 'shell', resource: '*markPullRequestReadyForReview*', effect: 'deny' },
-    ];
+    // Fix mode lists review threads and replies on them through a script with fixed queries, so
+    // gh api stays denied. Resolving is the next review's call, and merging is a person's.
+    return [...rules, { action: 'external_directory', resource: `${import.meta.dirname}/*`, effect: 'allow' }];
   },
 
   prompt(ctx) {
@@ -202,18 +198,17 @@ const code: AgentType = {
     if (fix) {
       lines.push(
         '- FIX MODE. An earlier run implemented the plan and opened the pull requests; reviewers (an agent and',
-        '  people) left review threads on them. Your job is the unresolved threads, not the plan again:',
+        '  people) left review threads on them. Your job is the unresolved threads, not the plan again.',
+        '  If the task has a "Changes requested at code review" section, a person asked for those changes at',
+        '  forge\'s code review gate: make them as well, and say in your final message what you changed.',
         '  1. List each pull request\'s review threads:',
-        '       gh api graphql -f owner=<owner> -f name=<name> -F number=<number> -f query=\'query($owner: String!, $name: String!, $number: Int!) {',
-        '         repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) {',
-        '         nodes { id isResolved path line comments(first: 50) { nodes { author { login } body } } } } } } }\'',
+        `       node ${REVIEW_THREADS} list <pull request url>`,
         '  2. Fix every unresolved thread tagged [blocker] or [should-fix], and every unresolved thread a person',
-        '     opened. A [nit] is up to you. Don\'t change anything no thread asks for.',
+        '     opened. A [nit] is up to you. Don\'t change anything that no thread and no such section asks for.',
         `  3. Commit and push ${branch}. Don't open another pull request.`,
         '  4. Reply on every thread you handled: what you changed and the commit, or why you did not change it.',
         '     Write the reply to a file under /tmp and post it:',
-        '       gh api graphql -f thread=<thread id> -F body=@/tmp/reply.md -f query=\'mutation($thread: ID!, $body: String!) {',
-        '         addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { url } } }\'',
+        `       node ${REVIEW_THREADS} reply <thread id> /tmp/reply.md`,
         '  Never resolve a thread: the next review checks your fix and resolves it.',
         `- Push only to ${branch}.`,
       );
