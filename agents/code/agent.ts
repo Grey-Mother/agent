@@ -167,10 +167,17 @@ const code: AgentType = {
       { action: 'shell', resource: '*gh api *', effect: 'deny' },
     ];
     if (!fixOf(ctx)) return rules;
-    // Fix mode reads review threads and replies on them. Resolving is the next review's call.
+    // Fix mode reads review threads and replies on them, so only those two calls are allowed.
+    // Resolving is the next review's call, and merging is a person's. The last rule that matches wins.
     return [
       ...rules,
-      { action: 'shell', resource: '*gh api graphql *', effect: 'allow' },
+      { action: 'shell', resource: '*gh api graphql *reviewThreads*', effect: 'allow' },
+      { action: 'shell', resource: '*gh api graphql *addPullRequestReviewThreadReply*', effect: 'allow' },
+      // A query read from a file or stdin hides what it does.
+      { action: 'shell', resource: '*gh api *query=@*', effect: 'deny' },
+      { action: 'shell', resource: '*gh api *--input*', effect: 'deny' },
+      { action: 'shell', resource: '*AutoMerge*', effect: 'deny' },
+      { action: 'shell', resource: '*enqueuePullRequest*', effect: 'deny' },
       { action: 'shell', resource: '*resolveReviewThread*', effect: 'deny' },
       { action: 'shell', resource: '*mergePullRequest*', effect: 'deny' },
       { action: 'shell', resource: '*closePullRequest*', effect: 'deny' },

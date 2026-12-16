@@ -284,6 +284,11 @@ test('code: fix mode pushes to the pull request\'s branch and may read and reply
   assert.equal(effect('gh api graphql -f thread=T -F body=@/tmp/reply.md -f query=\'mutation { addPullRequestReviewThreadReply }\''), 'allow');
   assert.equal(effect('gh api graphql -f thread=T -f query=\'mutation { resolveReviewThread }\''), 'deny');
   assert.equal(effect('gh api graphql -f query=\'mutation { mergePullRequest }\''), 'deny');
+  assert.equal(effect('gh api graphql -f query=\'mutation { enablePullRequestAutoMerge }\''), 'deny');
+  assert.equal(effect('gh api graphql -f query=\'mutation { addPullRequestReviewThreadReply enablePullRequestAutoMerge }\''), 'deny');
+  assert.equal(effect('gh api graphql -f query=\'mutation { updatePullRequest }\''), 'deny');
+  assert.equal(effect('gh api graphql -F query=@/tmp/reviewThreads.graphql'), 'deny');
+  assert.equal(effect('gh api graphql --input /tmp/reviewThreads.json'), 'deny');
   assert.equal(effect('gh api repos/acme/orders/pulls/12/merge -X PUT'), 'deny');
 });
 
@@ -298,7 +303,7 @@ test('code: without fix mode, gh api stays denied', async () => {
   const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
   assert.doesNotMatch(prompt, /Changes requested at code review/);
   const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
-  assert.ok(!config.permissions.some((rule: any) => rule.resource === '*gh api graphql *'));
+  assert.ok(!config.permissions.some((rule: any) => rule.resource.startsWith('*gh api graphql ')));
 });
 
 test('code: a fix input that names another branch or repository gets no token', async () => {
