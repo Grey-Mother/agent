@@ -20,12 +20,13 @@ with a prompt and a few small hooks.
 
 | Type | Starts from | GitHub token (1 hour) | Produces |
 |---|---|---|---|
-| `plan` | a task in plain words | read-only, every repository the App is installed on | a design, and the list of repositories to change |
-| `code` | a plan | write, only the repositories the plan marks for change | one draft pull request per changed repository |
+| `plan` | a task in plain words | read-only, every repository the App is installed on | a plan, and the list of repositories to change |
+| `code` | a plan and its repositories | write, only the repositories the plan names | one draft pull request per changed repository |
 | `review` | the pull requests of a code run | read code, comment on those pull requests | a review comment on each pull request, and a verdict |
 
-Each run ends with one [output document](docs/output.md), the same shape for every type. It is
-the input of the next agent.
+Each run ends with one [output document](docs/output.md), the same shape for every type. What
+the next agent needs from it (the repositories, the plan, the pull requests) reaches that agent
+through forge, or straight from the document when you run without forge.
 
 ## How a run works
 
@@ -33,20 +34,22 @@ the input of the next agent.
 whoever starts runs ──▶ Job (from the published template)
                           │
                           ├─ prepare (init container)      holds: GitHub App key
-                          │    get the task or the previous agent's output, mint tokens, clone, exit
+                          │    get the run's instructions, mint tokens, clone, exit
                           │
                           └─ agent (main container)         holds: 1-hour GitHub token, gateway key
-                               report "running" ─▶ run OpenCode ─▶ check the result ─▶ report the output
+                               report "running" ─▶ run OpenCode ─▶ check the result ─▶ save artifacts ─▶ report the output
 ```
 
 "Whoever starts runs" is the launcher in this repository when you try things by hand, and your
 own controller in a software factory. Both do the same thing: read the Job template the chart
 published, fill in four values, create the Job. See [docs/job-template.md](docs/job-template.md).
 
-A run gets its prompt from, and reports to, **forge**, the Grey-Mother API. The calls are few
-and their contract is kept here ([api/forge-api.openapi.yaml](api/forge-api.openapi.yaml),
-[docs/forge-api.md](docs/forge-api.md)). Forge is optional for a run. Without it, a run prints
-its output document in the pod log and the launcher hands it to the next agent.
+A run gets its instructions from, and reports to, **forge**, the Grey-Mother API. One call
+gives a run its task, its system prompt, its model and the ticket it works on; what a run made,
+such as a plan, is saved there as an artifact. The calls are few and are written down here
+([api/forge-api.openapi.yaml](api/forge-api.openapi.yaml), [docs/forge-api.md](docs/forge-api.md)).
+Forge is optional for a run. Without it, a run prints its output document in the pod log and
+the launcher hands it to the next agent.
 
 ## Requirements
 
@@ -129,7 +132,7 @@ node src/launch.ts code --from <plan-run-id>
 node src/launch.ts review --from <code-run-id>
 ```
 
-Review the plan before you run `code` on it: the plan decides which repositories get a write token.
+Review the plan before you run `code` on it: the plan names the repositories that get a write token.
 
 Without a plan or a code run, name the targets yourself:
 
@@ -148,14 +151,15 @@ nothing to install. Finished runs are kept for 24 hours:
 
 | You want to | Do this | Image build? |
 |---|---|---|
-| Change what an agent is told | Set `agents.<type>.systemPrompt` in your Helm values | No |
+| Change what an agent is told | With forge: change the agent's `system_prompt` in forge's pipeline file, which every run gets with its instructions. Without forge: set `agents.<type>.systemPrompt` in your Helm values | No |
 | Add a skill (a recipe the agent opens when a task calls for it) | Set `agents.<type>.skills.<id>` | No |
 | Give agents your architecture notes and conventions | Set `context.<name>.md` | No |
-| Use another model | `--model`, or `llm.defaultModel` | No |
+| Use another model | With forge: the `model` in forge's pipeline file. Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
 | Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent/tags:<version>` and set `image.repository` and `image.tag` | Yes |
 | Add an agent type | Add `agents/<type>/` ([docs/agent-types.md](docs/agent-types.md)) | Yes |
 
-The image ships default prompts for the three agent types. Keep your own prompts, skills and
+The image ships default prompts for the three agent types. A run uses them only when forge
+sends it no system prompt, which is every run without forge. Keep your own prompts, skills and
 context docs in your own repository, next to your Helm values:
 
 ```bash
@@ -186,7 +190,7 @@ What this does not protect against, and what you must set up yourself, is in
 
 - [docs/architecture.md](docs/architecture.md): the pod, the two containers, the life of a run
 - [docs/output.md](docs/output.md): the output document and each agent type's result
-- [docs/forge-api.md](docs/forge-api.md): the contract with the service runs get their prompt from and report to (forge)
+- [docs/forge-api.md](docs/forge-api.md): the contract with the service runs get their instructions from and report to (forge)
 - [docs/job-template.md](docs/job-template.md): the contract for whoever starts runs
 - [docs/agent-types.md](docs/agent-types.md): adding an agent type
 - [docs/security.md](docs/security.md): the security model and its limits

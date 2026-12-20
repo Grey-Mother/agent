@@ -106,14 +106,12 @@ test('newRunId is a valid Job name', () => {
 
 test('manual inputs for runs without a previous agent', () => {
   const plan = manualPlan('do it', ['acme/orders@release/1', 'acme/web'], ['acme/types']);
-  assert.deepEqual((plan.result as any).repos, [
-    { repo: 'acme/orders', access: 'write', base: 'release/1', changes: '' },
-    { repo: 'acme/web', access: 'write', base: null, changes: '' },
-    { repo: 'acme/types', access: 'read', base: null, changes: '' },
-  ]);
+  // The same names a plan run reports, plus what only a run started by hand can say: a base branch and a repository to read.
+  assert.deepEqual(plan.result, { title: '', repositories: ['acme/orders', 'acme/web'], bases: { 'acme/orders': 'release/1' }, reference_repositories: ['acme/types'] });
   assert.throws(() => manualPlan('t', ['not a repo'], []), /--repo must look like/);
+  assert.throws(() => manualPlan('t', ['acme/orders'], ['not a repo']), /--context-repo must look like/);
   const prs = manualPullRequests('t', ['https://github.com/acme/orders/pull/12']);
-  assert.deepEqual((prs.result as any).pull_requests[0], { repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' });
+  assert.deepEqual((prs.result as any).pull_requests[0], { repository: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' });
   assert.throws(() => manualPullRequests('t', ['https://github.com/acme/orders/issues/12']), /--pr must look like/);
 });
 
@@ -157,7 +155,7 @@ test('agent types can come from another folder, and one with a built-in name rep
   const extra = mkdtempSync(join(tmpdir(), 'agent-test-'));
   for (const name of ['audit', 'plan']) {
     mkdirSync(join(extra, name));
-    writeFileSync(join(extra, name, 'agent.mjs'), `export default { input: 'task', marker: '${name}-from-extra', async prepare() {}, prompt() { return ''; }, async result() { return { result: null }; } };`);
+    writeFileSync(join(extra, name, 'agent.mjs'), `export default { marker: '${name}-from-extra', async prepare() {}, prompt() { return ''; }, async result() { return { result: null }; } };`);
   }
   const audit = loadSettings({ AGENT_TYPE: 'audit', RUN_ID: 'audit-1', AGENT_TYPES_DIR: extra });
   assert.equal(((await loadSpecificAgent(audit)) as any).marker, 'audit-from-extra');
@@ -165,10 +163,10 @@ test('agent types can come from another folder, and one with a built-in name rep
   const plan = loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', AGENT_TYPES_DIR: extra });
   assert.equal(((await loadSpecificAgent(plan)) as any).marker, 'plan-from-extra');
   // Built-in types still load without the extra folder, and unknown ones are refused.
-  assert.equal((await loadSpecificAgent(loadSettings({ AGENT_TYPE: 'review', RUN_ID: 'r-1' }))).input, 'previous');
+  assert.equal(typeof (await loadSpecificAgent(loadSettings({ AGENT_TYPE: 'review', RUN_ID: 'r-1' }))).result, 'function');
   await assert.rejects(loadSpecificAgent(loadSettings({ AGENT_TYPE: 'nope', RUN_ID: 'n-1' })), /unknown agent type 'nope'/);
   mkdirSync(join(extra, 'broken'));
-  writeFileSync(join(extra, 'broken', 'agent.mjs'), 'export default { input: "task" };');
+  writeFileSync(join(extra, 'broken', 'agent.mjs'), 'export default { marker: "no hooks" };');
   await assert.rejects(loadSpecificAgent(loadSettings({ AGENT_TYPE: 'broken', RUN_ID: 'broken-1', AGENT_TYPES_DIR: extra })), /no prepare\(\) hook/);
 });
 
@@ -177,7 +175,7 @@ test('a run has an error only when it did not succeed, and one that ended with n
   const results: Record<string, string> = { done: 'return { result: null };', unsaid: "return { status: 'incomplete', message: '', result: null };", silent: "throw '';" };
   for (const [name, body] of Object.entries(results)) {
     mkdirSync(join(extra, name));
-    writeFileSync(join(extra, name, 'agent.mjs'), `export default { input: 'task', async prepare() {}, prompt() { return ''; }, async result() { ${body} } };`);
+    writeFileSync(join(extra, name, 'agent.mjs'), `export default { async prepare() {}, prompt() { return ''; }, async result() { ${body} } };`);
   }
   const outputOf = (dir: string): Record<string, unknown> => JSON.parse(readFileSync(join(dir, 'out', 'output.json'), 'utf8'));
   const [github, llm] = await Promise.all([mockServer(githubAppRoutes), mockServer(llmRoutes)]);

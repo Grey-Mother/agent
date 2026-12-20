@@ -18,7 +18,7 @@ const USAGE = `Start an agent run and follow it.
   agent-launch review --from <code-run-id>                 review the pull requests of that run
   agent-launch review --pr https://github.com/acme/orders/pull/12 --task "..."
   agent-launch <type> --ticket <id> --run-id <id>          with forge: a run it already knows;
-                                                           the task and the input come from it
+                                                           everything the run needs comes from it
   agent-launch output <run-id>                             print a finished run's output document
 
 The first argument is the agent type: plan, code, review, or one you added.
@@ -34,7 +34,8 @@ Options:
   --ticket <id>            the ticket this run belongs to
   --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created
-  --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
+  --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel).
+                           With forge, the model its instructions name wins
   -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother
   --template-file <path>   read the Job template from a file and not from the cluster
   --no-follow              start the run and exit
@@ -223,7 +224,8 @@ async function main(): Promise<void> {
   if (input) {
     console.log(`input:  ${input.agent_type ?? '?'} run ${input.run_id ?? '?'}`);
     const result = input.result as any;
-    for (const r of Array.isArray(result?.repos) ? result.repos : []) console.log(`        [${r.access}] ${r.repo}${r.base ? ` @${r.base}` : ''}`);
+    for (const name of Array.isArray(result?.repositories) ? result.repositories : []) console.log(`        ${name}${result?.bases?.[name] ? ` @${result.bases[name]}` : ''}`);
+    for (const name of Array.isArray(result?.reference_repositories) ? result.reference_repositories : []) console.log(`        ${name} (read only)`);
     for (const pr of Array.isArray(result?.pull_requests) ? result.pull_requests : []) console.log(`        ${pr.url}`);
   }
   if (values['no-follow']) {

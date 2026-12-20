@@ -77,8 +77,9 @@ export const githubAppRoutes: Route = (request) => {
   return undefined;
 };
 
+// NOTE: forge-model is the one forge's instructions name in the tests; test-model is the deployment's
 export const llmRoutes: Route = (request) =>
-  request.method === 'GET' && request.path === '/v1/models' ? { body: { data: [{ id: 'test-model' }] } } : undefined;
+  request.method === 'GET' && request.path === '/v1/models' ? { body: { data: [{ id: 'test-model' }, { id: 'forge-model' }] } } : undefined;
 
 export interface Sandbox {
   dir: string;
@@ -165,9 +166,11 @@ const matches = (pattern: RegExp, max: number): Check => (value) => typeof value
 function closed(item: unknown, fields: Record<string, Check>): boolean {
   return isObject(item) && Object.keys(item).every((key) => key in fields) && Object.entries(fields).every(([key, check]) => check(item[key]));
 }
-const ARTIFACT: Record<string, Check> = { type: oneOf('plan', 'design', 'data', 'link'), name: matches(/^[^]+$/, 300), url: matches(/^(https|http|s3):\/\//, 512) };
-const REVIEW: Record<string, Check> = { repo: isText, number: isId, verdict: oneOf('approve', 'request_changes', 'comment') };
-const PULL_REQUEST: Record<string, Check> = { repo: isText, number: isId, url: matches(/^https:\/\//, Infinity) };
+// NOTE: a report names an artifact by its id alone: the agent created it first with POST /v1/artifacts
+const ARTIFACT: Record<string, Check> = { id: isText };
+const REVIEW: Record<string, Check> = { repository: isText, number: isId, verdict: oneOf('approve', 'request_changes', 'comment') };
+const PULL_REQUEST: Record<string, Check> = { repository: isText, number: isId, url: matches(/^https:\/\//, Infinity) };
+const REPOSITORY: Check = matches(/^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/, Infinity);
 const RISK: Record<string, Check> = { level: oneOf('R0', 'R1', 'R2', 'R3'), reason: isText };
 const STATUS: Check = oneOf('running', 'succeeded', 'incomplete', 'failed');
 
@@ -184,7 +187,7 @@ function isSucceeded(body: Record<string, unknown>): boolean {
   return succeeded;
 }
 
-// NOTE: why forge answers 400 to a run report, or '' when it takes it: four fields of result are closed, nothing else is checked
+// NOTE: why forge answers 400 to a run report, or '' when it takes it: five fields of result are checked, nothing else is
 export function forgeReportProblem(body: unknown): string {
   if (!isObject(body) || !STATUS(body.status)) return 'status is not one of running, succeeded, incomplete, failed';
   const error: string = errorProblem(body.error);
@@ -192,7 +195,14 @@ export function forgeReportProblem(body: unknown): string {
   return resultProblem(body.status, body.result);
 }
 
-// NOTE: the four fields of a report's result whose shape forge checks
+// NOTE: one or more owner/name, none twice
+function repositoriesProblem(value: unknown): string {
+  if (value === undefined) return '';
+  const fits: boolean = Array.isArray(value) && value.length >= 1 && value.every(REPOSITORY) && new Set(value).size === value.length;
+  return fits ? '' : 'result.repositories is not in the shape forge checks';
+}
+
+// NOTE: the five fields of a report's result whose shape forge checks
 function resultProblem(status: unknown, result: unknown): string {
   if (!isObject(result)) return '';
   const list = (name: string, fields: Record<string, Check>, max = Infinity): string => {
@@ -202,7 +212,7 @@ function resultProblem(status: unknown, result: unknown): string {
   };
   if (status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
   if (result.risk !== undefined && !closed(result.risk, RISK)) return 'result.risk is not in the shape forge checks';
-  return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST);
+  return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST) || repositoriesProblem(result.repositories);
 }
 
 // NOTE: forge's answer to a run report: 400 for one it refuses, else the run; `stored` is what forge records in place of the report's status
@@ -211,7 +221,8 @@ export function forgeReportAnswer(request: Recorded, stored: { status?: string; 
   if (problem) return { status: 400, body: { description: problem } };
   const result: unknown = request.body.result;
   const error: string | undefined = stored.error ?? (isSucceeded(request.body) ? undefined : request.body.error);
-  const saved: unknown = isObject(result) && Array.isArray(result.artifacts) ? { ...result, artifacts: result.artifacts.map((a: object, i: number) => ({ id: `artifact-${i + 1}`, ...a })) } : result;
+  // NOTE: forge answers each artifact as attached: its id, type and name, never its content
+  const saved: unknown = isObject(result) && Array.isArray(result.artifacts) ? { ...result, artifacts: result.artifacts.map((a: object) => ({ ...a, type: 'plan', name: 'Saved by the run' })) } : result;
   return {
     body: {
       id: request.path.split('/').at(-1),
@@ -224,5 +235,22 @@ export function forgeReportAnswer(request: Recorded, stored: { status?: string; 
       created: '2026-12-08T10:15:00.000Z',
       modified: '2026-12-08T10:25:00.000Z',
     },
+  };
+}
+
+// NOTE: the ticket in the context of a run's instructions, as forge cuts it down
+export interface InstructionsTicket {
+  repositories?: string[];
+  pull_requests?: unknown[];
+  artifacts?: unknown[];
+}
+
+// NOTE: forge's answer to GET .../instructions; `extra` adds or overrides its top-level fields
+export function forgeInstructions(task: string, ticket: InstructionsTicket = {}, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    context: { ticket: { id: 'FAC-12', key: 'GM-12', type: 'feature', tags: [], repositories: [], ...ticket } },
+    task,
+    system_prompt: '# The station\n\n<worker>\nForge says who you are.\n</worker>',
+    ...extra,
   };
 }

@@ -3,6 +3,7 @@ export type {
   Access,
   AgentResult,
   AgentType,
+  ArtifactType,
   CloneRequest,
   OutputDocument,
   PermissionRule,
@@ -11,6 +12,9 @@ export type {
   RunArtifact,
   RunContext,
   RunStatus,
+  RunTicket,
+  TicketArtifact,
+  TicketPullRequest,
   Usage,
 } from './engine/types.ts';
 export type { Permissions } from './engine/github-app.ts';

@@ -9,24 +9,63 @@ import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
 import { childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
-import { cleanArtifacts, isSucceeded, parseOutputDocument, printOutputDocument, readRepos, withArtifacts } from './output.ts';
+import { isSucceeded, printOutputDocument, readRepos, withArtifacts } from './output.ts';
+import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import { checkForge, isMissed, reportEnded, reportRunning, forgeEnabled } from './forge-api.ts';
+import { checkForge, isMissed, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun } from './forge-api.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
-import type { AgentResult, AgentType, OutputDocument, RunArtifact, RunContext } from './types.ts';
+import type { AgentResult, AgentType, OutputDocument, RunArtifact, RunContext, RunTicket } from './types.ts';
 
 function readIfExists(file: string): string | null {
   return existsSync(file) ? readFileSync(file, 'utf8') : null;
 }
 
+// NOTE: prepare saved the ticket; a run without one (a type that needs none) gets an empty ticket
+function readTicket(settings: Settings): RunTicket {
+  const saved: string | null = readIfExists(join(settings.metaDir, TICKET_FILE));
+  const empty: RunTicket = { repositories: [], pull_requests: [], artifacts: [] };
+  const ticket: RunTicket = saved ? JSON.parse(saved) : empty;
+
+  return ticket;
+}
+
+// NOTE: the model forge's instructions name wins over the deployment's; prepare saved it only when forge named one
+function withRunModel(settings: Settings): Settings {
+  const model: string = (readIfExists(join(settings.metaDir, MODEL_FILE)) ?? '').trim();
+  const effective: Settings = model ? { ...settings, llmModel: model } : settings;
+
+  return effective;
+}
+
+interface Saved {
+  // NOTE: what goes into result.artifacts: with forge the ids of the saved artifacts, without it the artifacts themselves
+  artifacts: readonly unknown[];
+  error: string;
+}
+
+// NOTE: without forge there is nowhere to save an artifact, so it travels in the output document, content included
+async function saveMade(settings: Settings, made: RunArtifact[]): Promise<Saved> {
+  if (!made.length || !forgeEnabled(settings)) return { artifacts: made, error: '' };
+
+  try {
+    const saved: Saved = { artifacts: await saveArtifacts(settings, made), error: '' };
+
+    return saved;
+  } catch (err) {
+    const error: string = err instanceof Fatal ? err.message : errorMessage(err);
+    const unsaved: Saved = { artifacts: [], error };
+
+    return unsaved;
+  }
+}
+
 function createContext(settings: Settings, startedAt: string, env: NodeJS.ProcessEnv): RunContext {
-  const inputText = readIfExists(join(settings.metaDir, 'input.json'));
   return {
     settings,
     owner: (readIfExists(join(settings.metaDir, 'owner')) ?? '').trim(),
-    task: readIfExists(join(settings.metaDir, 'task')) ?? '',
-    input: inputText ? parseOutputDocument(inputText, 'the input prepare saved') : null,
+    task: readIfExists(join(settings.metaDir, TASK_FILE)) ?? '',
+    ticket: readTicket(settings),
     repos: readRepos(settings.metaDir),
     startedAt,
     log,
@@ -67,7 +106,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   const githubToken = (readIfExists(settings.githubTokenFile) ?? '').trim();
   const env = childEnv(settings, githubToken);
   const ctx = createContext(settings, startedAt, env);
-  if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, 'task')})`);
+  if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, TASK_FILE)})`);
   mkdirSync(settings.outDir, { recursive: true });
 
   await configureGit(settings, env);
@@ -76,7 +115,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
-  const note: string = artifactsNote(settings);
+  const note: string = artifactsNote(ctx.ticket.artifacts);
   const facts: string = agent.prompt(ctx);
   const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
   const prompt: string = `${ctx.task}\n\n---\n${context}`;
@@ -113,14 +152,16 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   }
 
   const base: Pick<Outcome, 'summary' | 'usage'> = { summary: run.summary, usage: run.usage };
-  // NOTE: what the run made goes into the result, where forge reads it: result.artifacts
-  const artifacts: RunArtifact[] = cleanArtifacts(checked?.artifacts ?? []);
-  const result: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, artifacts);
+  // NOTE: what the run made is saved in forge first; the result then names it, where forge reads it: result.artifacts
+  const saved: Saved = await saveMade(settings, checked?.artifacts ?? []);
+  const result: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, saved.artifacts);
   if (runError) {
     // The run failed, but still report what got done (for example pull requests already opened).
     return { ...base, status: 'failed', error: runError, message: runError, result };
   }
   if (!checked) return { ...base, status: 'failed', error: checkError, message: checkError };
+  // NOTE: work the next run cannot find is not delivered, so the run does not count as a success
+  if (saved.error) return { ...base, status: 'failed', error: saved.error, message: saved.error, result };
 
   const shown = agent.show?.(ctx, checked.result);
   if (shown) process.stdout.write(`${shown.trimEnd()}\n`);
@@ -142,8 +183,9 @@ function reasonOf(outcome: Outcome): string {
 }
 
 /** Runs the agent container from start to finish. Returns the output document; throws when the run did not succeed. */
-export async function run(settings: Settings): Promise<OutputDocument> {
+export async function run(deployed: Settings): Promise<OutputDocument> {
   const startedAt = new Date().toISOString();
+  const settings: Settings = withRunModel(deployed);
   checkForge(settings);
   const agent = await loadSpecificAgent(settings);
 
@@ -164,7 +206,7 @@ export async function run(settings: Settings): Promise<OutputDocument> {
     agent_type: settings.agentType,
     status: outcome.status,
     ...(!isSucceeded(outcome.status) && { error: reasonOf(outcome) }),
-    task: readIfExists(join(settings.metaDir, 'task')) ?? '',
+    task: readIfExists(join(settings.metaDir, TASK_FILE)) ?? '',
     summary: outcome.summary,
     ...(outcome.result != null && { result: outcome.result }),
     ...(outcome.usage && { usage: outcome.usage }),

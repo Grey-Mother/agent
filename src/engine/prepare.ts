@@ -1,7 +1,7 @@
 // Container 1 (init): prepare the run. The only container that holds the GitHub App key.
-//   1. load what the run starts from: its task and, for agent types that continue earlier work,
-//      the previous agent's output. With forge both come from there, and so do the artifacts
-//      people attached to the ticket
+//   1. load what the run starts from: its task, its system prompt, its model, and the ticket it
+//      works on (repositories, pull requests, artifacts). With forge that is the run's
+//      instructions; without it, the run's input ConfigMap
 //   2. copy the organization context docs into the workspace
 //   3. run the agent type's own preparation: mint the short-lived tokens it needs, clone repositories
 // It exits before the agent container starts, so the App key is gone before any model runs.
@@ -13,13 +13,25 @@ import { git } from './exec.ts';
 import { appLogin, mintToken, revokeToken } from './github-app.ts';
 import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
-import { isOutputDocument, isSucceeded, parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
+import { isRecord, isSucceeded, parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
+import { MODEL_FILE, SYSTEM_PROMPT_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import { checkForge, fetchPrompt, fetchTicketArtifacts, reportEnded, forgeEnabled } from './forge-api.ts';
-import type { TicketArtifact } from './forge-api.ts';
-import type { RunPrompt } from './forge-api.ts';
+import { checkForge, fetchArtifactContent, fetchInstructions, forgeEnabled, isTicketPullRequest, reportEnded } from './forge-api.ts';
+import type { ArtifactReference, RunInstructions } from './forge-api.ts';
 import { writeTicketArtifacts } from './ticket-artifacts.ts';
-import type { AgentType, CloneRequest, OutputDocument, PrepareContext, RepoRecord } from './types.ts';
+import type { ArtifactContent } from './ticket-artifacts.ts';
+import type { CloneRequest, OutputDocument, PrepareContext, RepoRecord, RunTicket, TicketPullRequest } from './types.ts';
+
+// NOTE: what a run starts from, whether forge or the run's input ConfigMap gave it
+interface RunStart {
+  task: string;
+  // NOTE: empty when the source gives none: the run then keeps the agent type's own
+  systemPrompt: string;
+  // NOTE: empty when the source names none: the run then keeps the model of its deployment
+  model: string;
+  ticket: Omit<RunTicket, 'artifacts'>;
+  artifacts: ArtifactContent[];
+}
 
 const REPO_DIR = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
@@ -27,24 +39,115 @@ function readTrimmed(file: string): string {
   return readFileSync(file, 'utf8').trim();
 }
 
-/**
- * What the run starts from. With forge it comes from there, whatever the agent type.
- * Without one, an agent type that continues earlier work reads the previous agent's output from
- * the run's input ConfigMap. Forge's /prompt answer and the ConfigMap's input.json are the same
- * document: what the run starts from.
- */
-async function loadInput(settings: Settings, type: AgentType): Promise<RunPrompt | null> {
-  if (forgeEnabled(settings)) {
-    const input: RunPrompt | null = await fetchPrompt(settings);
-    // NOTE: also what stops a pod that starts late: forge has no prompt for a run that has ended
-    if (!input) {
-      fail(`forge has no prompt for run ${settings.runId} of ticket ${settings.ticketId}: it does not know the run, the run has ended, or there is nothing to continue from`);
-    }
-    return input;
+async function readArtifact(settings: Settings, { id, type, name }: ArtifactReference): Promise<ArtifactContent> {
+  const content: string = await fetchArtifactContent(settings, id);
+  const artifact: ArtifactContent = { type, name, content };
+
+  return artifact;
+}
+
+// NOTE: forge decides everything a run starts from: the task, who the agent is, the model, and the ticket
+async function startFromForge(settings: Settings): Promise<RunStart> {
+  const instructions: RunInstructions = await fetchInstructions(settings);
+  const { task, model = '', system_prompt: systemPrompt = '' }: RunInstructions = instructions;
+  const { repositories, pull_requests: pullRequests = [], artifacts: listed = [] } = instructions.context.ticket;
+  const artifacts: ArtifactContent[] = [];
+
+  // NOTE: one at a time, in the ticket's order: at most 20, each up to 1 MB
+  for (const reference of listed) {
+    const artifact: ArtifactContent = await readArtifact(settings, reference);
+
+    artifacts.push(artifact);
   }
-  const file = join(settings.runInputDir, 'input.json');
-  if (type.input === 'previous' && existsSync(file)) return parseOutputDocument(readFileSync(file, 'utf8'), 'the input (input.json)');
-  return null;
+
+  const start: RunStart = { task, systemPrompt, model, ticket: { repositories, pull_requests: pullRequests }, artifacts };
+
+  return start;
+}
+
+function isText(value: unknown): value is string {
+  const text: boolean = typeof value === 'string';
+
+  return text;
+}
+
+function isArtifactContent(value: unknown): value is ArtifactContent {
+  const artifact: boolean = isRecord(value) && isText(value.content);
+
+  return artifact;
+}
+
+function listIn(result: Record<string, unknown>, name: string): unknown[] {
+  const value: unknown = result[name];
+  const list: unknown[] = Array.isArray(value) ? value : [];
+
+  return list;
+}
+
+// NOTE: the shape only; which repositories get a token is each agent type's check
+function repositoriesIn(result: Record<string, unknown>, name: string): string[] {
+  const list: unknown[] = listIn(result, name);
+
+  if (!list.every(isText)) return fail(`the input (input.json) is not usable: result.${name} is not a list of owner/name`);
+
+  return list;
+}
+
+function pullRequestsIn(result: Record<string, unknown>): TicketPullRequest[] {
+  const list: unknown[] = listIn(result, 'pull_requests');
+
+  if (!list.every(isTicketPullRequest)) return fail('the input (input.json) is not usable: each of result.pull_requests needs a repository, a number and a url');
+
+  return list;
+}
+
+function basesIn(result: Record<string, unknown>): Record<string, string> {
+  const bases: unknown = result.bases ?? {};
+
+  if (!isRecord(bases) || !Object.values(bases).every(isText)) return fail('the input (input.json) is not usable: result.bases is not a map of owner/name to a branch');
+
+  const checked: Record<string, string> = Object.fromEntries(Object.entries(bases).filter((entry): entry is [string, string] => isText(entry[1])));
+
+  return checked;
+}
+
+/**
+ * Without forge, the previous run's output document stands in for the ticket: a plan run's
+ * repositories and plan, a code run's pull requests. What a run made (result.artifacts, with
+ * content) reaches the next one as the ticket's artifacts would.
+ */
+function ticketOf(document: OutputDocument): Pick<RunStart, 'ticket' | 'artifacts'> {
+  const result: Record<string, unknown> = isRecord(document.result) ? document.result : {};
+  const ticket: RunStart['ticket'] = {
+    repositories: repositoriesIn(result, 'repositories'),
+    pull_requests: pullRequestsIn(result),
+    bases: basesIn(result),
+    reference_repositories: repositoriesIn(result, 'reference_repositories'),
+  };
+  const artifacts: ArtifactContent[] = listIn(result, 'artifacts').filter(isArtifactContent);
+  const stood: Pick<RunStart, 'ticket' | 'artifacts'> = { ticket, artifacts };
+
+  return stood;
+}
+
+// NOTE: a run started by hand: its input ConfigMap may hold the previous run's output as input.json
+function startFromInput(settings: Settings): RunStart {
+  const file: string = join(settings.runInputDir, 'input.json');
+  const empty: RunStart = { task: '', systemPrompt: '', model: '', ticket: { repositories: [], pull_requests: [] }, artifacts: [] };
+
+  if (!existsSync(file)) return empty;
+
+  const document: OutputDocument = parseOutputDocument(readFileSync(file, 'utf8'), 'the input (input.json)');
+
+  if (!isSucceeded(document.status)) {
+    fail(`the previous run did not succeed (run ${document.run_id}, status: ${document.status}); refusing to continue from it`);
+  }
+
+  log(`input: output of a previous '${document.agent_type}' run (${document.run_id})`);
+
+  const start: RunStart = { ...empty, task: document.task, ...ticketOf(document) };
+
+  return start;
 }
 
 // NOTE: a failure here must not fail the run: the token expires within the hour anyway, and the log says so
@@ -58,7 +161,7 @@ async function revoke(settings: Settings, token: string): Promise<void> {
   }
 }
 
-function createContext(settings: Settings, owner: string, task: string, input: OutputDocument | null): PrepareContext {
+function createContext(settings: Settings, owner: string, task: string, ticket: RunTicket): PrepareContext {
   const appFile = (name: string): string => join(settings.githubAppDir, name);
   const tokenDir = dirname(settings.githubTokenFile);
 
@@ -87,7 +190,7 @@ function createContext(settings: Settings, owner: string, task: string, input: O
     settings,
     owner,
     task,
-    input,
+    ticket,
     log,
     fail,
     async appLogin() {
@@ -163,34 +266,28 @@ async function prepareRun(settings: Settings): Promise<void> {
   const owner = existsSync(ownerFile) ? readTrimmed(ownerFile) : '';
   writeFileSync(join(settings.metaDir, 'owner'), owner);
 
-  // 1. Input. Only an agent type that continues earlier work treats it as a previous output;
-  // for one that starts from a task, forge's document just carries that task.
+  // 1. What the run starts from. Forge is asked before any token is minted: it has no
+  // instructions for a run that has ended, so a pod that starts late stops here.
+  const start: RunStart = forgeEnabled(settings) ? await startFromForge(settings) : startFromInput(settings);
   const taskFile = join(settings.runInputDir, 'task');
-  let task = existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '';
-  const loaded = await loadInput(settings, agent);
-  let input: OutputDocument | null = null;
-  if (agent.input === 'previous') {
-    if (!loaded) fail(`the ${settings.agentType} agent needs the previous agent's output (input.json in the run's input ConfigMap, or forge)`);
-    // NOTE: a task alone (forge's answer for a ticket that skipped plan) leaves the input empty, and the agent type decides
-    if (isOutputDocument(loaded)) {
-      if (!isSucceeded(loaded.status)) {
-        fail(`the previous run did not succeed (run ${loaded.run_id}, status: ${loaded.status}); refusing to continue from it`);
-      }
-      input = loaded;
-      log(`input: output of a previous '${input.agent_type}' run (${input.run_id})`);
-      writeFileSync(join(settings.metaDir, 'input.json'), JSON.stringify(input, null, 2));
-    }
-  }
-  // No task given with the request (the run's input ConfigMap): the task comes with the input.
-  if (!task.trim() && loaded) task = loaded.task;
-  writeFileSync(join(settings.metaDir, 'task'), task);
+  const given = existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '';
+  // A task given with the request (the run's input ConfigMap) wins over the one that came with the input.
+  const task = given.trim() ? given : start.task;
+  writeFileSync(join(settings.metaDir, TASK_FILE), task);
 
-  // NOTE: the ticket's artifacts are not in forge's /prompt answer: forge returns them with the ticket
-  if (forgeEnabled(settings)) {
-    const artifacts: TicketArtifact[] = await fetchTicketArtifacts(settings);
-    writeTicketArtifacts(settings, artifacts);
-    log(`ticket artifacts: ${artifacts.length}`);
+  // NOTE: forge's system prompt replaces the agent type's own and the ConfigMap's; without one the run keeps those
+  if (start.systemPrompt.trim()) {
+    writeFileSync(join(settings.metaDir, SYSTEM_PROMPT_FILE), start.systemPrompt);
+    log(`system prompt: from forge's instructions (${start.systemPrompt.length} characters)`);
   }
+  if (start.model) {
+    writeFileSync(join(settings.metaDir, MODEL_FILE), start.model);
+    log(`model: ${start.model}, from forge's instructions`);
+  }
+
+  const ticket: RunTicket = { ...start.ticket, artifacts: writeTicketArtifacts(settings, start.artifacts) };
+  writeFileSync(join(settings.metaDir, TICKET_FILE), JSON.stringify(ticket, null, 2));
+  log(`ticket: ${ticket.repositories.length} repositories, ${ticket.pull_requests.length} pull request(s), ${ticket.artifacts.length} artifact(s)`);
 
   // 2. Organization context docs.
   let docs = 0;
@@ -204,7 +301,7 @@ async function prepareRun(settings: Settings): Promise<void> {
   log(`organization context: ${docs} doc(s)`);
 
   // 3. What this agent type needs.
-  await agent.prepare(createContext(settings, owner, task, input));
+  await agent.prepare(createContext(settings, owner, task, ticket));
 
   if (existsSync(settings.githubTokenFile)) chmodSync(settings.githubTokenFile, 0o440);
   else log('note: this agent type has no GitHub token');
@@ -221,7 +318,7 @@ export async function prepare(settings: Settings): Promise<void> {
     await prepareRun(settings);
   } catch (err) {
     if (forgeEnabled(settings) && settings.ticketId) {
-      const taskFile = join(settings.metaDir, 'task');
+      const taskFile = join(settings.metaDir, TASK_FILE);
       const document: OutputDocument = {
         version: 1,
         run_id: settings.runId,

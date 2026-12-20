@@ -26,6 +26,5 @@ export async function loadSpecificAgent(settings: Settings): Promise<AgentType> 
   for (const hook of ['prepare', 'prompt', 'result'] as const) {
     if (typeof type[hook] !== 'function') fail(`${file}: the agent type has no ${hook}() hook`);
   }
-  if (type.input !== 'task' && type.input !== 'previous') fail(`${file}: "input" must be 'task' or 'previous'`);
   return type as AgentType;
 }

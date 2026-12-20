@@ -1,30 +1,44 @@
-// Client of forge: the service a run gets its prompt from and reports to.
+// Client of forge: the service a run gets its instructions from and reports to.
 // The contract is api/forge-api.openapi.yaml. A run is a resource of its ticket there:
-//   GET   /v1/tickets/{ticketId}/runs/{runId}/prompt  what the run starts from
-//   GET   /v1/tickets/{ticketId}                      the ticket, for the artifacts attached to it
-//   PATCH /v1/tickets/{ticketId}/runs/{runId}         {"status": "running"}, then the output document,
-//                                                     whose result.artifacts forge attaches to the ticket
+//   GET   /v1/tickets/{ticketId}/runs/{runId}/instructions  who the agent is and what to do in this run
+//   GET   /v1/artifacts/{artifactId}                        the content of an artifact of the ticket
+//   POST  /v1/artifacts                                     save something the run made, with its content
+//   PATCH /v1/tickets/{ticketId}/runs/{runId}               {"status": "running"}, then the output document,
+//                                                           whose result.artifacts forge attaches to the ticket
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
 // remembering to make them.
 import { fail, log } from './log.ts';
-import { ARTIFACT_URL, cleanArtifactName, isArtifactType, isOutputDocument, isRecord, isSucceeded } from './output.ts';
-import type { OutputDocument, RunArtifact, RunStatus } from './types.ts';
+import { isRecord, isSucceeded } from './output.ts';
+import type { OutputDocument, RunArtifact, RunStatus, TicketPullRequest } from './types.ts';
 import type { Settings } from './settings.ts';
 
-// NOTE: what a run that starts from a task gets: that task alone
-export interface TaskPrompt {
-  task: string;
+// NOTE: an artifact of the ticket as the instructions list it, without its content
+export interface ArtifactReference {
+  id: string;
+  type: string;
+  name: string;
 }
 
-/** What a run starts from: the output document of the run it continues from, or a task. */
-export type RunPrompt = OutputDocument | TaskPrompt;
+// NOTE: the ticket in the instructions' context, with the fields the engine reads
+export interface InstructionsTicket {
+  repositories: string[];
+  pull_requests?: TicketPullRequest[];
+  artifacts?: ArtifactReference[];
+}
 
-// NOTE: a resource a person or an earlier run attached to the ticket; forge keeps its address, not its content
-export interface TicketArtifact {
+/** Forge's answer for a run: who the agent is, what to do, and the ticket it is done for. */
+export interface RunInstructions {
+  // NOTE: left out when the ticket's pipeline sets none: the run keeps the model of its deployment
+  model?: string;
+  context: { ticket: InstructionsTicket };
+  task: string;
+  // NOTE: forge always sends it; without one the run keeps the agent type's own system prompt
+  system_prompt?: string;
+}
+
+// NOTE: an artifact a report names: forge attaches it to the ticket by its id
+export interface SavedArtifact {
   id: string;
-  type: RunArtifact['type'];
-  name: string;
-  url: string;
 }
 
 // NOTE: the run as forge has it after a report
@@ -34,10 +48,11 @@ export interface ForgeRun {
 }
 
 const ATTEMPTS = 3;
-// NOTE: what forge asks an agent to send as the user who makes a request
-const AGENT_USER: string = '*';
+// NOTE: what forge asks an agent to send as the user who makes a request; the run routes take no user
+const AGENT_USER: Record<string, string> = { 'X-User-Id': '*' };
 // NOTE: the answers of a run report that are followed by one more report
 const BAD_REQUEST: number = 400;
+const NOT_FOUND: number = 404;
 const CONFLICT: number = 409;
 const TOO_LARGE: number = 413;
 
@@ -51,7 +66,7 @@ export function checkForge(settings: Settings): void {
 }
 
 // NOTE: every call carries the run's ID as X-Request-Id: forge requires it, and its logs follow a run by it
-async function request(settings: Settings, method: 'GET' | 'PATCH', path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
   const url = `${settings.forgeApiUrl}${path}`;
   let lastError = '';
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
@@ -82,33 +97,10 @@ function runPath(settings: Settings): string {
   return `/v1/tickets/${encodeURIComponent(settings.ticketId)}/runs/${encodeURIComponent(settings.runId)}`;
 }
 
-function isTaskPrompt(value: unknown): value is TaskPrompt {
-  const task: boolean = isRecord(value) && !('status' in value) && typeof value.task === 'string';
+function artifactPath(id: string): string {
+  const path: string = `/v1/artifacts/${encodeURIComponent(id)}`;
 
-  return task;
-}
-
-// NOTE: forge's /prompt answer: an output document with the fields the engine reads, or a task alone
-function isRunPrompt(value: unknown): value is RunPrompt {
-  const prompt: boolean = isOutputDocument(value) || isTaskPrompt(value);
-
-  return prompt;
-}
-
-/**
- * What this run starts from. Null when forge has none (404): it does not know the run, the
- * run has already ended, or there is nothing to continue from.
- */
-export async function fetchPrompt(settings: Settings): Promise<RunPrompt | null> {
-  const path: string = `${runPath(settings)}/prompt`;
-  log(`forge: GET ${path}`);
-  const res = await request(settings, 'GET', path);
-  if (res.status === 404) return null;
-  if (!res.ok) fail(`forge GET ${path} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const body: unknown = await res.json();
-  if (!isRunPrompt(body)) fail(`forge GET ${path} did not return a task or an output document (status, run_id, agent_type and task)`);
-  const prompt: RunPrompt = body;
-  return prompt;
+  return path;
 }
 
 // NOTE: forge's answer cut short, for a log line or an error
@@ -136,60 +128,147 @@ function parseJson(text: string): unknown {
   }
 }
 
-// NOTE: a forge from before tickets had artifacts sends no list, which is a ticket without any
-function listedArtifacts(ticket: Record<string, unknown>, path: string): unknown[] {
-  const list: unknown = ticket.artifacts;
+function isText(value: unknown): value is string {
+  const text: boolean = typeof value === 'string';
 
-  if (list === undefined) return [];
-  if (!Array.isArray(list)) return fail(`forge GET ${path} did not return a list of artifacts`);
+  return text;
+}
+
+function isOptionalText(value: unknown): value is string | undefined {
+  const optional: boolean = value === undefined || isText(value);
+
+  return optional;
+}
+
+function isListOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
+  const list: boolean = Array.isArray(value) && value.every(isItem);
 
   return list;
 }
 
-function isAddress(url: unknown): url is string {
-  const address: boolean = typeof url === 'string' && ARTIFACT_URL.test(url);
+function isOptionalListOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] | undefined {
+  const optional: boolean = value === undefined || isListOf(value, isItem);
 
-  return address;
+  return optional;
 }
 
-// NOTE: the type goes into a table the agent reads, so anything but the four types becomes a link
-function ticketArtifactOf(entry: unknown): TicketArtifact | undefined {
-  const { id, type, name, url }: Record<string, unknown> = isRecord(entry) ? entry : {};
-  const cleanName: string = cleanArtifactName(name);
+export function isTicketPullRequest(value: unknown): value is TicketPullRequest {
+  const pullRequest: boolean = isRecord(value) && isText(value.repository) && Number.isInteger(value.number) && isText(value.url) && isOptionalText(value.merged);
 
-  if (!cleanName || !isAddress(url)) {
-    log(`forge: left out an artifact of the ticket without a usable name or address (id: ${String(id ?? '?')})`);
-
-    return undefined;
-  }
-
-  const artifact: TicketArtifact = { id: String(id ?? ''), type: isArtifactType(type) ? type : 'link', name: cleanName, url };
-
-  return artifact;
+  return pullRequest;
 }
 
-function isArtifact(artifact: TicketArtifact | undefined): artifact is TicketArtifact {
-  const kept: boolean = artifact !== undefined;
+function isArtifactReference(value: unknown): value is ArtifactReference {
+  const reference: boolean = isRecord(value) && isText(value.id) && isText(value.type) && isText(value.name);
 
-  return kept;
+  return reference;
 }
 
-// NOTE: artifacts are not in forge's /prompt answer: it returns them with the ticket, the oldest attach first
-export async function fetchTicketArtifacts(settings: Settings): Promise<TicketArtifact[]> {
-  const path: string = `/v1/tickets/${encodeURIComponent(settings.ticketId)}`;
+// NOTE: the shape only; which repositories get a token is each agent type's check
+function isInstructionsTicket(value: unknown): value is InstructionsTicket {
+  const ticket: boolean =
+    isRecord(value) &&
+    isListOf(value.repositories, isText) &&
+    isOptionalListOf(value.pull_requests, isTicketPullRequest) &&
+    isOptionalListOf(value.artifacts, isArtifactReference);
 
-  log(`forge: GET ${path} (X-Request-Id: ${settings.runId})`);
+  return ticket;
+}
 
-  const res: Response = await request(settings, 'GET', path, undefined, { 'X-User-Id': AGENT_USER });
+function isRunInstructions(value: unknown): value is RunInstructions {
+  const instructions: boolean =
+    isRecord(value) &&
+    isText(value.task) &&
+    isOptionalText(value.model) &&
+    isOptionalText(value.system_prompt) &&
+    isRecord(value.context) &&
+    isInstructionsTicket(value.context.ticket);
+
+  return instructions;
+}
+
+function isNotFound(res: Response): boolean {
+  const notFound: boolean = res.status === NOT_FOUND;
+
+  return notFound;
+}
+
+/**
+ * Who the agent is and what to do in this run. Forge has none (404) for a run it does not
+ * know, a run that has ended and a run of a done or cancelled ticket: the run then stops here.
+ */
+export async function fetchInstructions(settings: Settings): Promise<RunInstructions> {
+  const path: string = `${runPath(settings)}/instructions`;
+
+  log(`forge: GET ${path}`);
+
+  const res: Response = await request(settings, 'GET', path);
   const text: string = await res.text();
-  const ticket: unknown = parseJson(text);
+  const why: string = shortAnswer(res, text);
+  const body: unknown = parseJson(text);
+
+  // NOTE: also what stops a pod that starts late, before any token is minted
+  if (isNotFound(res)) fail(`forge has no instructions for run ${settings.runId} of ticket ${settings.ticketId} (${why}): it does not know the run, the run has ended, or its ticket is done or cancelled`);
+  if (!res.ok) fail(`forge GET ${path} returned ${why}`);
+  if (!isRunInstructions(body)) fail(`forge GET ${path} did not return instructions the engine can read: it needs a task and a context with the ticket's repositories`);
+
+  const instructions: RunInstructions = body;
+
+  return instructions;
+}
+
+/** The content of an artifact of the ticket: a plan's Markdown, a design, a data set, or a link. */
+export async function fetchArtifactContent(settings: Settings, id: string): Promise<string> {
+  const path: string = artifactPath(id);
+
+  log(`forge: GET ${path}`);
+
+  const res: Response = await request(settings, 'GET', path, undefined, AGENT_USER);
+  const text: string = await res.text();
+  const body: unknown = parseJson(text);
+  const content: unknown = isRecord(body) ? body.content : undefined;
 
   if (!res.ok) fail(`forge GET ${path} returned ${shortAnswer(res, text)}`);
-  if (!isRecord(ticket)) fail(`forge GET ${path} did not return a ticket: ${shortAnswer(res, text)}`);
+  if (!isText(content)) return fail(`forge GET ${path} did not return an artifact with its content`);
 
-  const artifacts: TicketArtifact[] = listedArtifacts(ticket, path).map(ticketArtifactOf).filter(isArtifact);
+  return content;
+}
 
-  return artifacts;
+// NOTE: the same content twice is two artifacts in forge, so a POST repeated after a lost answer leaves one that no ticket has
+async function createArtifact(settings: Settings, artifact: RunArtifact): Promise<SavedArtifact> {
+  const path: string = '/v1/artifacts';
+  const { type, name, content }: RunArtifact = artifact;
+
+  log(`forge: POST ${path} (${type}: ${JSON.stringify(name)}, ${content.length} characters)`);
+
+  const res: Response = await request(settings, 'POST', path, { type, name, content }, AGENT_USER);
+  const text: string = await res.text();
+  const body: unknown = parseJson(text);
+  const id: unknown = isRecord(body) ? body.id : undefined;
+
+  if (!res.ok) fail(`forge did not save the artifact ${JSON.stringify(name)}: POST ${path} returned ${shortAnswer(res, text)}`);
+  if (!isText(id)) return fail(`forge POST ${path} did not return the artifact's id`);
+
+  const saved: SavedArtifact = { id };
+
+  return saved;
+}
+
+/**
+ * Saves what the run made in forge, with its content. A report never creates an artifact: it
+ * names each by the id returned here, and forge then attaches it to the ticket.
+ */
+export async function saveArtifacts(settings: Settings, artifacts: readonly RunArtifact[]): Promise<SavedArtifact[]> {
+  const saved: SavedArtifact[] = [];
+
+  // NOTE: one at a time, so the ids come back in the order the agent type listed them
+  for (const artifact of artifacts) {
+    const one: SavedArtifact = await createArtifact(settings, artifact);
+
+    saved.push(one);
+  }
+
+  return saved;
 }
 
 async function patchRun(settings: Settings, body: { status: 'running' } | OutputDocument): Promise<Response> {
@@ -250,7 +329,7 @@ export function isMissed(run: ForgeRun | null): run is ForgeRun {
   return missed;
 }
 
-// NOTE: a ticket holds 20 artifacts and forge refuses the whole report past that; a 409 about the ticket's state is refused again and fails the call
+// NOTE: a ticket holds 20 artifacts and forge refuses the whole report past that. The artifacts are saved in forge but not on the ticket, where the next run looks for them, so a succeeded run becomes incomplete; a 409 about the ticket's state is refused again and fails the call
 async function resendWithoutArtifacts(settings: Settings, document: OutputDocument, refused: Response): Promise<Response> {
   const { artifacts: unsaved, ...rest }: Record<string, unknown> = resultOf(document);
   const count: number = artifactsIn(document.result).length;
@@ -259,9 +338,12 @@ async function resendWithoutArtifacts(settings: Settings, document: OutputDocume
   if (!mayLackRoom) return refused;
 
   const why: string = await refusal(refused);
-  const without: OutputDocument = { ...document, result: { ...rest, unsaved_artifacts: unsaved } };
+  const error: string = `forge did not attach the run's ${count} artifact(s) to the ticket (${why})`;
+  const status: RunStatus = isSucceeded(document.status) ? 'incomplete' : document.status;
+  const reason: string = document.error ? `${document.error}; ${error}` : error;
+  const without: OutputDocument = { ...document, status, error: reason, result: { ...rest, unsaved_artifacts: unsaved } };
 
-  log(`WARNING: forge refused the report (${why}); sending it again without its ${count} artifact(s)`);
+  log(`WARNING: ${error}; sending the report again without them, as ${status}`);
 
   const res: Response = await patchRun(settings, without);
 

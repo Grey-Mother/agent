@@ -43,10 +43,11 @@ variable reaches the cluster with a chart upgrade. Whoever starts runs is not re
 
 ## The run's input
 
-**With forge, the run needs nothing else.** Every agent type gets its prompt from forge, by
-ticket and run ID: the task for an agent type that starts from one (plan), the
-previous agent's output for the others. A controller only creates the Job; it never writes task
-text. See [forge-api.md](forge-api.md).
+**With forge, the run needs nothing else.** Every agent type gets its instructions from forge,
+by ticket and run ID: the task, the system prompt, the model, and the ticket's repositories,
+pull requests and artifacts. A controller only creates the Job; it never writes task text. The
+model it fills in (`__MODEL__`) is the one a run uses when forge's instructions name none. See
+[forge-api.md](forge-api.md).
 
 **Without forge**, which is how runs are started by hand, the input travels in a ConfigMap
 named `<run-id>-input`. An agent type that starts from a task (plan) reads the key `task`:
@@ -61,8 +62,9 @@ data:
     Add the ability to create new user types. Audit everything they do.
 ```
 
-For an agent type that continues earlier work, put the previous run's output document in the
-same ConfigMap under the key `input.json`.
+For a run that continues earlier work, put the previous run's output document in the same
+ConfigMap under the key `input.json`. It stands in for the ticket: a plan run's repositories and
+plan for a code run, a code run's pull requests for a review run.
 
 Create the ConfigMap before the Job: its volume is optional, so a pod that starts first would
 run without it. Then make the Job the ConfigMap's owner, so both are deleted together. The

@@ -7,23 +7,25 @@ The same six stages happen for every run.
 
 1. **A request arrives.** Something decides that an agent should run: a person with the
    launcher, or a controller that consumes a queue. The request names an agent type and,
-   in a factory, the ticket it belongs to. A request for the plan agent also carries the task.
+   in a factory, the ticket it belongs to. A request made by hand also carries the task.
 2. **The Job is created** from the template the Helm chart published
    ([job-template.md](job-template.md)). For a run started by hand, the task text goes into a
    ConfigMap named `<run-id>-input`.
-3. **prepare gets the run ready.** It gets what the run starts from: the task and, for agent
-   types that continue earlier work, the previous agent's output. Both come from forge
-   (forge, in Grey-Mother) when there is one, and from the input ConfigMap otherwise. It
-   validates that output, mints the GitHub tokens this run needs, clones the repositories,
-   copies the organization docs into the workspace, and exits.
-4. **The agent container starts.** It installs the agent type's system prompt, skills and
+3. **prepare gets the run ready.** It gets what the run starts from: the task, the system
+   prompt, the model, and the ticket the work is for, with its repositories, pull requests and
+   artifacts. All of it comes from forge in one call, the run's instructions, when there is a
+   forge, and from the input ConfigMap otherwise. It writes the ticket's artifacts to files,
+   validates the repositories and pull requests, mints the GitHub tokens this run needs, clones
+   the repositories, copies the organization docs into the workspace, and exits.
+4. **The agent container starts.** It installs the system prompt, the agent type's skills and
    permission rules into OpenCode, checks that the LLM gateway answers and offers the model,
    and reports the run as `running` to forge.
 5. **OpenCode does the work.** It asks the model what to do, runs the tool the model picked,
    sends the result back, and repeats until the task is done or the timeout hits.
 6. **The work is checked and reported.** A check written for the agent type looks at what
-   really exists. The engine builds the [output document](output.md), prints it, and reports
-   it to forge, which ends the run there.
+   really exists. The engine saves what the run made (a plan, for example) in forge as
+   artifacts, builds the [output document](output.md), prints it, and reports it to forge,
+   which ends the run there.
 
 ## The two containers
 
@@ -33,24 +35,25 @@ shell commands. So the key lives in a container that finishes before the model s
 
 | | prepare (init container) | agent (main container) |
 |---|---|---|
-| Does | Gets the input, mints tokens, clones, exits | Runs OpenCode, checks the result, reports |
+| Does | Gets the instructions, mints tokens, clones, exits | Runs OpenCode, checks the result, saves artifacts, reports |
 | Holds | The GitHub App private key | A 1-hour GitHub token for this run, and the LLM gateway key |
 | Never has | The LLM gateway key. No model runs here | The GitHub App key. Any Kubernetes access |
 | Talks to | GitHub, forge | The LLM gateway, GitHub, forge, public HTTPS |
 | Default size | 0.25 CPU, up to 1 GiB | 1 CPU, up to 6 GiB, 45 minutes |
 
-This is also why prepare, and not the agent container, gets the previous output: for the code
-agent, the plan decides which repositories get a write token. prepare checks every entry before
-it mints anything. A repository outside the organization, or an access level other than `read`
-or `write`, stops the run with no token created.
+This is also why prepare, and not the agent container, gets the instructions: for the code
+agent, the ticket's repositories decide which ones get a write token, and a plan run named
+them. prepare checks every entry before it mints anything. A repository outside the
+organization, or a pull request that is not in one of the ticket's repositories, stops the run
+with no token created.
 
 ## What the GitHub token allows
 
 | Agent | Permissions | On which repositories | Reaches the agent container |
 |---|---|---|---|
 | plan | Read: code, pull requests, issues | Every repository the App is installed on | Yes |
-| code | Write: code, pull requests, issues | Only the repositories the plan marks `write` | Yes |
-| code, reference repositories | Read | The repositories the plan marks `read` | No. prepare clones them and deletes the token |
+| code | Write: code, pull requests, issues | Only the ticket's repositories, which its plan run named. In a fix run, only those with a pull request that is not merged | Yes |
+| code, reference repositories | Read | In a fix run, the ticket's other repositories. By hand, the ones named with `--context-repo` | No. prepare clones them and deletes the token |
 | review | Read code, write pull requests | The repositories of the pull requests under review | Yes |
 
 Every token expires after one hour. That is GitHub's fixed lifetime for installation tokens,
@@ -61,24 +64,24 @@ and the reason the pod's deadline must stay under an hour.
 | Mount | Kind | prepare | agent | Holds |
 |---|---|---|---|---|
 | `/workspace` | emptyDir | write | write | The clones, and `_context/`, `_input/`, `_output/` |
-| `/meta` | emptyDir | write | read-only | The task, the validated input, the list of clones. The checks at the end read from here, so the model cannot edit what it is checked against |
+| `/meta` | emptyDir | write | read-only | The task, the ticket, forge's system prompt and model, the list of clones. The checks at the end read from here, so the model cannot edit what it is checked against |
 | `/secrets/github` | emptyDir, in memory | write | read-only | The short-lived token. Never written to disk |
 | `/secrets/github-app` | Secret | read-only | not mounted | The App ID, the owner name, the private key |
 | `/out` | emptyDir | not mounted | write | OpenCode's events and log, `output.json` |
-| `/config` | ConfigMap `agent-<type>`, optional | not mounted | read-only | Overrides: the system prompt, extra skills |
+| `/config` | ConfigMap `agent-<type>`, optional | not mounted | read-only | Extra skills, and a system prompt for runs that get none from forge |
 | `/context` | ConfigMap `org-context`, optional | read-only | not mounted | Organization docs |
-| `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | For runs started by hand: the task and, without forge, the previous output |
+| `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | For runs started by hand: the task and, without forge, the previous run's output |
 
 ## What an agent is told
 
 | Layer | What it is | Comes from |
 |---|---|---|
-| System prompt | The standing rules of one agent type: its role, how to work, the output it must write | `agents/<type>/system-prompt.md` in the image, or `agents.<type>.systemPrompt` in your Helm values |
+| System prompt | Who the agent is: its role, how to work, the output it must write, and the checks and advisors it starts as subagents | Forge, with the run's instructions: the ticket's pipeline words it. A run that gets none from forge uses `agents.<type>.systemPrompt` in your Helm values, or else `agents/<type>/system-prompt.md` in the image |
 | Skills | Step-by-step recipes for recurring jobs. The agent opens one only when the task calls for it, so it costs tokens only when used | `agents/<type>/skills/` in the image, plus `agents.<type>.skills` in your Helm values |
 | Organization context | A catalog of your repositories, generated from GitHub at the start of each plan run, plus your own architecture notes and conventions | `context` in your Helm values |
-| Run prompt | The task, plus the facts of this run: which repositories are cloned, the branch name, where to write the output | The agent type's `prompt` hook |
+| Run prompt | The task, plus the facts of this run: which repositories are cloned, the branch name, where to write the output, where the ticket's artifacts are | The task from forge (or the request); the facts from the agent type's `prompt` hook |
 
-Each run loads only its own type's prompt and skills. The plan agent never sees coding skills.
+Each run loads only its own prompt and its own type's skills. The plan agent never sees coding skills.
 
 ## The harness
 
@@ -103,7 +106,7 @@ src/launch.ts                  the launcher
 scripts/create-job.sh          the launcher's core with bash and kubectl only, for testing
 src/engine/                    the shared engine
 agents/<type>/agent.ts         the hooks of one agent type
-agents/<type>/system-prompt.md its default standing instructions
+agents/<type>/system-prompt.md its standing instructions for a run that gets none from forge
 chart/agent/                   the Helm chart, including the Job template
 api/forge-api.openapi.yaml     forge contract
 ```

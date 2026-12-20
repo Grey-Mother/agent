@@ -53,19 +53,23 @@ function manualDocument(agentType: string, task: string, result: unknown): Outpu
   return { version: 1, run_id: 'manual', ticket_id: null, agent_type: agentType, status: 'succeeded', task, summary: '', result, started_at: now, finished_at: now };
 }
 
-/** No plan: a minimal one that just names the repositories. For `code --repo org/name[@base]`. */
+/**
+ * No plan: a minimal one that just names the repositories. For `code --repo org/name[@base]`.
+ * A base branch and a repository to read only exist for a run started by hand: forge's ticket has neither.
+ */
 export function manualPlan(task: string, repos: string[], contextRepos: string[]): OutputDocument {
-  const entries: { repo: string; access: 'read' | 'write'; base: string | null; changes: string }[] = [];
+  const repositories: string[] = [];
+  const bases: Record<string, string> = {};
   for (const spec of repos) {
     const match = REPO_AT_BASE.exec(spec);
     if (!match) return fail(`--repo must look like org/name or org/name@branch: ${spec}`);
-    entries.push({ repo: match[1] as string, access: 'write', base: match[2] ?? null, changes: '' });
+    repositories.push(match[1] as string);
+    if (match[2]) bases[match[1] as string] = match[2];
   }
   for (const spec of contextRepos) {
     if (!REPO.test(spec)) return fail(`--context-repo must look like org/name: ${spec}`);
-    entries.push({ repo: spec, access: 'read', base: null, changes: '' });
   }
-  return manualDocument('manual', task, { title: '', repos: entries, plan_md: '' });
+  return manualDocument('manual', task, { title: '', repositories, bases, reference_repositories: contextRepos });
 }
 
 /** No code run: a minimal output that just names the pull requests. For `review --pr <url>`. */
@@ -73,7 +77,7 @@ export function manualPullRequests(task: string, urls: string[]): OutputDocument
   const pullRequests = urls.map((url) => {
     const match = PR_URL.exec(url);
     if (!match) return fail(`--pr must look like https://github.com/org/name/pull/123: ${url}`);
-    return { repo: match[2] as string, number: Number(match[3]), url };
+    return { repository: match[2] as string, number: Number(match[3]), url };
   });
   return manualDocument('manual', task, { branch: '', pull_requests: pullRequests, unpublished: [] });
 }

@@ -1,8 +1,8 @@
 // Agent type "review": review the pull requests the code agent opened.
 //   GitHub access: read code, write on pull requests only (enough to post a review, not to push),
 //                  on the repositories of those pull requests that are still open
-//   Input:         the code agent's output (or a minimal one the launcher builds from --pr)
-//   Output:        result = { reviews: [{ repo, number, verdict }], details: [{ repo, number, url, summary, review_url }], missing: [...] }
+//   Input:         the ticket's pull requests, which a code run opened (by hand: --from, --input or --pr)
+//   Output:        result = { reviews: [{ repository, number, verdict }], details: [{ repository, number, url, summary, review_url }], missing: [...] }
 //                  NOTE: forge refuses a report whose review has any other field, so the rest is in details.
 // The agent only comments. Its verdict goes into the result, for whoever runs the factory to act
 // on; it never approves or blocks a pull request on GitHub.
@@ -13,14 +13,14 @@ export type Verdict = 'approve' | 'request_changes' | 'comment';
 
 // NOTE: the verdict on one pull request; forge's contract fixes these three fields
 export interface Review {
-  repo: string;
+  repository: string;
   number: number;
   verdict: Verdict;
 }
 
 // NOTE: what forge's contract has no field for, per reviewed pull request; review_url is the review this run posted
 export interface ReviewDetails {
-  repo: string;
+  repository: string;
   number: number;
   url: string;
   summary: string;
@@ -30,7 +30,7 @@ export interface ReviewDetails {
 export interface ReviewResult {
   reviews: Review[];
   details: ReviewDetails[];
-  missing: { repo: string; url: string; problem: string }[];
+  missing: { repository: string; url: string; problem: string }[];
 }
 
 interface Target {
@@ -42,7 +42,7 @@ interface Target {
   head_sha: string;
 }
 
-// NOTE: a pull request as the input lists it
+// NOTE: a pull request of the ticket, checked
 interface Listed {
   repo: string;
   number: number;
@@ -70,14 +70,14 @@ interface Judged extends ReviewDetails {
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VERDICTS: Verdict[] = ['approve', 'request_changes', 'comment'];
 
-/** The code agent's output decides which repositories get a token, so every entry is checked strictly. */
+/** The ticket's pull requests decide which repositories get a token, so every entry is checked strictly. */
 function validatePullRequests(ctx: PrepareContext): Listed[] {
-  const list = (ctx.input?.result as any)?.pull_requests;
-  if (!Array.isArray(list) || list.length === 0) return ctx.fail('nothing to review: the input lists no pull requests (result.pull_requests)');
+  const list = ctx.ticket.pull_requests;
+  if (!Array.isArray(list) || list.length === 0) return ctx.fail('nothing to review: the ticket has no pull requests (a code run opens them; by hand: --from, --input or --pr)');
   const errors: string[] = [];
-  const targets: { repo: string; number: number; url: string }[] = [];
+  const targets: Listed[] = [];
   for (const pr of list) {
-    const repo: unknown = pr?.repo;
+    const repo: unknown = pr?.repository;
     const url: unknown = pr?.url;
     if (typeof repo !== 'string' || !REPO.test(repo)) {
       errors.push(`bad repository name: ${JSON.stringify(repo)}`);
@@ -89,14 +89,14 @@ function validatePullRequests(ctx: PrepareContext): Listed[] {
     }
     const prefix = `https://${ctx.settings.githubHost}/${repo}/pull/`.toLowerCase();
     const number = typeof url === 'string' && url.toLowerCase().startsWith(prefix) ? Number(url.slice(prefix.length)) : NaN;
-    if (!Number.isInteger(number) || number <= 0) {
-      errors.push(`${repo}: the pull request URL must look like https://${ctx.settings.githubHost}/${repo}/pull/<number>`);
+    if (!Number.isInteger(number) || number <= 0 || number !== pr.number) {
+      errors.push(`${repo}: the pull request URL must look like https://${ctx.settings.githubHost}/${repo}/pull/<its number>`);
       continue;
     }
     if (targets.some((t) => t.repo.toLowerCase() === repo.toLowerCase())) errors.push(`${repo}: more than one pull request in the same repository`);
     else targets.push({ repo, number, url: url as string });
   }
-  if (errors.length) ctx.fail(`cannot review this input: ${errors.join('; ')}`);
+  if (errors.length) ctx.fail(`cannot review the ticket's pull requests: ${errors.join('; ')}`);
   return targets;
 }
 
@@ -134,7 +134,7 @@ async function openPullRequests(ctx: PrepareContext, listed: Listed[]): Promise<
 
   for (const one of skipped) ctx.log(`${one.pr.url} is ${stateOf(one)}: not reviewing it`);
 
-  if (!open.length) ctx.fail('nothing to review: no pull request in the input is open');
+  if (!open.length) ctx.fail('nothing to review: no pull request of the ticket is open');
 
   return open;
 }
@@ -155,22 +155,22 @@ async function checkOut(ctx: PrepareContext, tokenFile: string, { pr, details }:
   return target;
 }
 
-function toReview({ repo, number, verdict }: Judged): Review {
-  const review: Review = { repo, number, verdict };
+function toReview({ repository, number, verdict }: Judged): Review {
+  const review: Review = { repository, number, verdict };
 
   return review;
 }
 
-function toDetails({ repo, number, url, summary, review_url }: Judged): ReviewDetails {
-  const details: ReviewDetails = { repo, number, url, summary, review_url };
+function toDetails({ repository, number, url, summary, review_url }: Judged): ReviewDetails {
+  const details: ReviewDetails = { repository, number, url, summary, review_url };
 
   return details;
 }
 
 // NOTE: matched on the pull request, never on the position in the list
 function urlOf(details: ReviewDetails[], review: Review): string {
-  const found: ReviewDetails | undefined = details.find((one) => one.repo === review.repo && one.number === review.number);
-  const url: string = found?.url ?? `${review.repo}#${review.number}`;
+  const found: ReviewDetails | undefined = details.find((one) => one.repository === review.repository && one.number === review.number);
+  const url: string = found?.url ?? `${review.repository}#${review.number}`;
 
   return url;
 }
@@ -192,9 +192,14 @@ async function latestReview(ctx: RunContext, target: Target, appLogin: string): 
   return found;
 }
 
-const review: AgentType = {
-  input: 'previous',
+// NOTE: the model names the repository as its instructions say, which is `repo` in forge's reviewer prompt and in the image's own
+function writtenFor(reviews: any[], target: Target): any {
+  const written: any = reviews.find((r) => [r?.repository, r?.repo].some((name) => typeof name === 'string' && name.toLowerCase() === target.repo.toLowerCase()));
 
+  return written;
+}
+
+const review: AgentType = {
   async prepare(ctx) {
     const listed: Listed[] = validatePullRequests(ctx);
     const login: string = await ctx.appLogin();
@@ -252,7 +257,7 @@ const review: AgentType = {
   prompt(ctx) {
     const targets = JSON.parse(ctx.readMeta('pull-requests.json') ?? '[]') as Target[];
     const lines = [
-      'The text above is the task the pull requests were written for.',
+      'The text above says what the pull requests are supposed to achieve.',
       '',
       'Run context (automated, no human is watching):',
       `- You are in ${ctx.settings.workspace}. The pull requests to review, each checked out at its head commit:`,
@@ -292,18 +297,18 @@ const review: AgentType = {
     const judged: Judged[] = [];
     const missing: ReviewResult['missing'] = [];
     for (const target of targets) {
-      const written = (parsed.reviews as any[]).find((r) => typeof r?.repo === 'string' && r.repo.toLowerCase() === target.repo.toLowerCase());
+      const written = writtenFor(parsed.reviews, target);
       const posted = await latestReview(ctx, target, appLogin);
       let problem = '';
       if (!posted) problem = 'has no review on GitHub from this run';
       else if (!written) problem = 'has no entry in _output/review.json';
       else if (!VERDICTS.includes(written.verdict)) problem = `has an unknown verdict in _output/review.json (use: ${VERDICTS.join(', ')})`;
       if (problem) {
-        missing.push({ repo: target.repo, url: target.url, problem });
+        missing.push({ repository: target.repo, url: target.url, problem });
         ctx.log(`WARNING: ${target.url} ${problem}`);
         continue;
       }
-      judged.push({ repo: target.repo, number: target.number, url: target.url, verdict: written.verdict, summary: String(written.summary ?? ''), review_url: String(posted.html_url ?? '') });
+      judged.push({ repository: target.repo, number: target.number, url: target.url, verdict: written.verdict, summary: String(written.summary ?? ''), review_url: String(posted.html_url ?? '') });
       ctx.log(`review: ${target.url} -> ${written.verdict}`);
     }
 

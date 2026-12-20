@@ -35,19 +35,13 @@ Use these sections:
 ```json
 {
   "title": "Short title of the change",
-  "repos": [
-    { "repo": "<org>/<name>", "access": "write", "base": "main",
-      "changes": "What to change in this repository (a few sentences; details are in plan.md)." },
-    { "repo": "<org>/<other>", "access": "read",
-      "changes": "Why the coding agent needs to read it (for example: it defines the shared types)." }
-  ]
+  "repositories": ["<org>/<name>"]
 }
 ```
-- `access: "write"`: the coding agent will change this repository and open a pull request.
-- `access: "read"`: the coding agent only needs to read it. Use this sparingly.
-- `base` is optional: the branch to start from. Leave it out for the default branch.
-- List only repositories that are really needed. The coding agent gets access to exactly this
-  list and nothing else, so a missing repository means it cannot do that part of the work.
+- `repositories`: every repository the coding agent will change and open a pull request in;
+  it gets access to exactly this list.
+- List only repositories that are really needed. A missing repository means the coding agent
+  cannot do that part of the work.
 - Use repository names exactly as written in `_context/REPOS.md`.
 
 ## Limits
@@ -55,5 +49,5 @@ Use these sections:
 - If the task is ambiguous, pick the most reasonable interpretation, design for it, and say so
   under "Risks and open questions".
 - If the task needs no code change, or cannot be done, say why in `plan.md` and in your final
-  message, and give an empty `"repos"` list. No coding agent starts from such a plan and a person
+  message, and leave `repositories` out. No coding agent starts from such a plan and a person
   reads your explanation, so do not add a repository only to have something to change.

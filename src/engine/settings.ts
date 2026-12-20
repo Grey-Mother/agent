@@ -19,19 +19,19 @@ export interface Settings {
   workspace: string;
   /** Organization docs and the repository catalog, for the agent to read. */
   contextDir: string;
-  /** The previous agent's output, as files. */
+  /** What the run starts from, as files: the ticket's artifacts and what the agent type adds. */
   agentInputDir: string;
   /** Files the agent must produce. */
   agentOutputDir: string;
-  /** Written by prepare, read-only in the agent container. */
+  /** Written by prepare, read-only in the agent container: the task, the ticket, forge's system prompt and model. */
   metaDir: string;
   /** The agent container's own files: events, logs, output.json. */
   outDir: string;
-  /** ConfigMap agent-<type>: overrides for the system prompt and extra skills. Optional. */
+  /** ConfigMap agent-<type>: a system prompt for runs without forge's, and extra skills. Optional. */
   configDir: string;
   /** ConfigMap org-context: organization docs. Optional. */
   contextSrcDir: string;
-  /** Per-run ConfigMap: task and, without forge, input.json. Optional. */
+  /** Per-run ConfigMap: task and, without forge, input.json (the previous run's output). Optional. */
   runInputDir: string;
   /** Secret github-app: app-id, private-key.pem, org. Mounted in prepare only. */
   githubAppDir: string;
@@ -60,6 +60,12 @@ export interface Settings {
   gitAuthorName: string;
   gitAuthorEmail: string;
 }
+
+// NOTE: the files prepare writes to the meta folder for the agent container, which can read them but not change them
+export const TASK_FILE: string = 'task';
+export const TICKET_FILE: string = 'ticket.json';
+export const SYSTEM_PROMPT_FILE: string = 'system-prompt.md';
+export const MODEL_FILE: string = 'model';
 
 const HOST = /^[A-Za-z0-9.-]+(:[0-9]+)?$/;
 export const AGENT_TYPE = /^[a-z][a-z0-9-]*$/;
