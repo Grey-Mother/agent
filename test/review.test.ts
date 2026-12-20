@@ -18,7 +18,7 @@ let headSha = '';
 let state = 'open';
 /** What forge answers when asked for the instructions of a review run. */
 let instructions: unknown = null;
-const RUN_PATH = '/v1/tickets/FAC-12/runs/review-20261208-101500-a3f2';
+const RUN_PATH = '/v1/tickets/35c396a1-bff2-46c2-9354-3b5216996597/runs/9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d';
 
 const codeOutput = (pullRequests: unknown[]): unknown => ({
   version: 1,
@@ -87,7 +87,7 @@ test('review: prepare mints a token that can comment but not push, and checks ou
   assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: clone }).toString().trim(), headSha);
   assert.equal(readFileSync(join(clone, 'feature.txt'), 'utf8'), 'proposed change\n');
   const targets = JSON.parse(readFileSync(join(box.dir, 'meta', 'pull-requests.json'), 'utf8'));
-  assert.deepEqual(targets, [{ repo: 'acme/orders', number: 12, url: pr12.url, dir: 'orders', base: 'main', head_sha: headSha }]);
+  assert.deepEqual(targets, [{ repository: 'acme/orders', number: 12, url: pr12.url, dir: 'orders', base: 'main', head_sha: headSha }]);
   // Who the reviews will be posted as: the check at the end looks for this author.
   assert.equal(readFileSync(join(box.dir, 'meta', 'app-login'), 'utf8'), APP_LOGIN);
 });
@@ -99,7 +99,8 @@ test('review: pull requests outside the organization, or with a URL that does no
     [[{ ...pr12, url: 'https://evil.example/acme/orders/pull/12' }], /the pull request URL must look like/],
     [[{ ...pr12, number: 13 }], /the pull request URL must look like/],
     [[{ repo: 'acme/orders', url: pr12.url }], /each of result\.pull_requests needs a repository, a number and a url/],
-    [[], /the ticket has no pull requests/],
+    [[], /the ticket has no pull request that is not merged/],
+    [[{ ...pr12, merged: '2026-12-17T11:00:00.000Z' }], /the ticket has no pull request that is not merged/],
   ] as const) {
     const box = reviewSandbox(codeOutput([...pullRequests]));
     await assert.rejects(prepare(box.settings()), message);
@@ -172,14 +173,19 @@ test('review: a verdict without a review on GitHub makes the run incomplete', as
 });
 
 test('review: with forge, the report that ends the run fits forge\'s contract', async () => {
-  // Forge lists the ticket's pull requests with the repository lower-cased, and the merged ones too.
+  // Forge lists the ticket's merged pull requests too. They are not reviewed again, and a repository can have one next to an open one.
+  const merged = '2026-12-17T11:00:00.000Z';
   instructions = forgeInstructions('Review the pull requests of ticket GM-12 against it.\n\n# Order status', {
     repositories: ['acme/orders', 'acme/web'],
-    pull_requests: [pr12, { repository: 'acme/web', number: 3, url: 'https://github.com/acme/web/pull/3', merged: '2026-12-17T11:00:00.000Z' }],
+    pull_requests: [{ repository: 'acme/orders', number: 7, url: 'https://github.com/acme/orders/pull/7', merged }, pr12, { repository: 'acme/web', number: 3, url: 'https://github.com/acme/web/pull/3', merged }],
   });
-  const box = reviewSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' });
+  const box = reviewSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' });
   await prepare(box.settings());
   assert.equal(readFileSync(join(box.dir, 'meta', 'task'), 'utf8'), 'Review the pull requests of ticket GM-12 against it.\n\n# Order status');
+  // GitHub is asked about the one pull request forge has not seen merged, and no token covers acme/web.
+  assert.deepEqual(github.requests.filter((r) => r.method === 'POST').map((r) => r.body.repositories), [['orders'], ['orders']]);
+  // This review names the repository as the image's own prompt does; forge's prompt says `repo`, which the other tests use.
+  process.env.FAKE_REVIEW_FIELD = 'repository';
   process.env.FAKE_OPENCODE_SCENARIO = 'review';
   reviews = [{ submitted_at: new Date(Date.now() + 1000).toISOString(), user: { login: APP_LOGIN, type: 'Bot' }, html_url: 'https://github.com/acme/orders/pull/12#pullrequestreview-3' }];
   forge.requests.length = 0;
@@ -194,4 +200,5 @@ test('review: with forge, the report that ends the run fits forge\'s contract', 
   // A new review link every round would fill the ticket's 20 artifacts, so a review reports none.
   assert.ok(!('artifacts' in ended.result));
   assert.equal(ended.result.details[0].review_url, 'https://github.com/acme/orders/pull/12#pullrequestreview-3');
+  delete process.env.FAKE_REVIEW_FIELD;
 });

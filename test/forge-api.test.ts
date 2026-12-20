@@ -1,8 +1,8 @@
 // The report that ends a run, against a forge that answers the way the real one does.
 // NOTE: node:test exists only under that name, so it keeps its prefix
+import { fetchArtifactContent, fetchInstructions, reportEnded, reportRunning, saveArtifacts } from '../src/engine/forge-api.ts';
 import { forgeReportAnswer, forgeReportProblem, mockServer, sandbox } from './helpers.ts';
-import { fetchInstructions, reportEnded, saveArtifacts } from '../src/engine/forge-api.ts';
-import type { ForgeRun, SavedArtifact } from '../src/engine/forge-api.ts';
+import type { ForgeRun, SavedArtifact, SavedArtifacts } from '../src/engine/forge-api.ts';
 import type { OutputDocument, RunArtifact } from '../src/engine/types.ts';
 import { isSucceeded, withArtifacts } from '../src/engine/output.ts';
 import type { MockServer, Recorded, Route } from './helpers.ts';
@@ -11,15 +11,15 @@ import { forgeInstructions } from './helpers.ts';
 import assert from 'assert/strict';
 import { test } from 'node:test';
 
-const RUN_PATH = '/v1/tickets/FAC-12/runs/review-20261208-101500-a3f2';
+const RUN_PATH = '/v1/tickets/35c396a1-bff2-46c2-9354-3b5216996597/runs/9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d';
 // NOTE: an artifact as a report names it: the id forge gave when the run saved it
 const saved = (n: number): SavedArtifact => ({ id: `artifact-${n}` });
 
 function document(result: unknown, status: OutputDocument['status'] = 'succeeded'): OutputDocument {
   return {
     version: 1,
-    run_id: 'review-20261208-101500-a3f2',
-    ticket_id: 'FAC-12',
+    run_id: '9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d',
+    ticket_id: '35c396a1-bff2-46c2-9354-3b5216996597',
     agent_type: 'review',
     status,
     ...(!isSucceeded(status) && { error: 'it did not work' }),
@@ -40,7 +40,7 @@ interface Reported {
 // NOTE: sends `sent` as the report that ends the run to a forge that answers with `route`
 async function report(sent: OutputDocument, route: Route): Promise<Reported> {
   const forge: MockServer = await mockServer(route);
-  const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' }).settings();
+  const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' }).settings();
   const [outcome]: PromiseSettledResult<ForgeRun | null>[] = await Promise.allSettled([reportEnded(settings, sent)]);
 
   await forge.close();
@@ -61,7 +61,7 @@ test('forge: a report forge takes returns the run as forge recorded it', async (
   const { requests, recorded } = await report(sent, (request) => forgeReportAnswer(request));
   assert.deepEqual(recorded, { status: 'succeeded' });
   assert.deepEqual(requests.map((r) => `${r.method} ${r.path}`), [`PATCH ${RUN_PATH}`]);
-  assert.equal(requests[0]?.headers['x-request-id'], 'review-20261208-101500-a3f2');
+  assert.equal(requests[0]?.headers['x-request-id'], '9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d');
 
   // Forge changes nothing on a run it has already ended, and answers the run as it has it.
   const late = await report(sent, (request) => forgeReportAnswer(request, { status: 'failed', error: 'timeout' }));
@@ -137,39 +137,98 @@ test('artifacts: the run saves each in forge with its content, and the report na
     { type: 'link', name: 'The dashboard', content: 'https://grafana.example.com/d/orders' },
   ];
   const forge: MockServer = await mockServer((request) => (request.method === 'POST' && request.path === '/v1/artifacts' ? { status: 201, body: { id: `id-of-${request.body.type}`, ...request.body } } : undefined));
-  const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' }).settings();
-  const ids: SavedArtifact[] = await saveArtifacts(settings, made);
+  const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' }).settings();
+  const { saved, error }: SavedArtifacts = await saveArtifacts(settings, made);
 
   await forge.close();
 
   // In the order the agent type listed them, and nothing but the id: forge's report takes no other field.
-  assert.deepEqual(ids, [{ id: 'id-of-plan' }, { id: 'id-of-link' }]);
+  assert.deepEqual([saved, error], [[{ id: 'id-of-plan' }, { id: 'id-of-link' }], '']);
   assert.deepEqual(forge.requests.map((r) => r.body), made);
-  assert.deepEqual(forge.requests.map((r) => [r.headers['x-request-id'], r.headers['x-user-id']]), [['review-20261208-101500-a3f2', '*'], ['review-20261208-101500-a3f2', '*']]);
-  assert.equal(forgeReportProblem({ status: 'succeeded', result: { artifacts: ids } }), '');
+  assert.deepEqual(forge.requests.map((r) => [r.headers['x-request-id'], r.headers['x-user-id']]), [['9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d', '*'], ['9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d', '*']]);
+  assert.equal(forgeReportProblem({ status: 'succeeded', result: { artifacts: saved } }), '');
 
   // They go into the result. A result that is not an object carries none, and no list means no field.
-  assert.deepEqual(withArtifacts({ title: 'x' }, ids), { title: 'x', artifacts: ids });
+  assert.deepEqual(withArtifacts({ title: 'x' }, saved), { title: 'x', artifacts: saved });
   assert.deepEqual(withArtifacts({ title: 'x' }, []), { title: 'x' });
-  assert.equal(withArtifacts(null, ids), null);
+  assert.equal(withArtifacts(null, saved), null);
+});
+
+test('artifacts: when forge does not save one, the ones saved before it are kept and the rest are not sent', async () => {
+  const made: RunArtifact[] = [
+    { type: 'plan', name: 'Order status', content: '## Goal' },
+    { type: 'data', name: 'Too large', content: 'x' },
+    { type: 'link', name: 'Never sent', content: 'https://example.com' },
+  ];
+  const forge: MockServer = await mockServer((request) => (request.body.type === 'plan' ? { status: 201, body: { id: 'id-of-plan' } } : { status: 400, body: { description: 'content is too long' } }));
+  const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' }).settings();
+  const { saved, error }: SavedArtifacts = await saveArtifacts(settings, made);
+
+  await forge.close();
+
+  // The report still names what forge has, so it is attached to the ticket and not left behind.
+  assert.deepEqual(saved, [{ id: 'id-of-plan' }]);
+  assert.equal(error, 'forge did not save the artifact "Too large": POST /v1/artifacts returned 400: {"description":"content is too long"}');
+  assert.deepEqual(forge.requests.map((r) => r.body.name), ['Order status', 'Too large']);
+});
+
+test('artifacts: content over forge\'s 1 MB is refused when it is read', async () => {
+  const forge: MockServer = await mockServer(() => ({ body: { id: 'a1', type: 'data', name: 'Big', content: 'x'.repeat(1048577) } }));
+  const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' }).settings();
+  const [outcome]: PromiseSettledResult<string>[] = await Promise.allSettled([fetchArtifactContent(settings, 'a1')]);
+
+  await forge.close();
+
+  assert.equal(outcome?.status === 'rejected' && outcome.reason.message, 'forge GET /v1/artifacts/a1 returned 1048577 characters; an artifact\'s content is at most 1048576');
+});
+
+test('forge: the running report starts the work only when forge has the run as running', async () => {
+  const answers: Record<string, Route> = {
+    running: (request) => forgeReportAnswer(request),
+    // A run forge already ended: it answers 200, changes nothing, and returns the run as it has it.
+    cancelled: (request) => forgeReportAnswer(request, { status: 'failed', error: 'cancelled' }),
+    timedOut: (request) => forgeReportAnswer(request, { status: 'failed', error: 'timeout' }),
+    // A stand-in for forge that answers without the run is trusted.
+    bare: () => ({ body: {} }),
+  };
+  const started: Record<string, string> = {};
+
+  for (const [name, route] of Object.entries(answers)) {
+    const forge: MockServer = await mockServer(route);
+    const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' }).settings();
+    const [outcome]: PromiseSettledResult<void>[] = await Promise.allSettled([reportRunning(settings)]);
+
+    await forge.close();
+    started[name] = outcome?.status === 'fulfilled' ? 'starts' : String(outcome?.reason?.message);
+  }
+
+  assert.deepEqual(started, {
+    running: 'starts',
+    cancelled: 'forge has the run as failed (cancelled), not as running: the work does not start',
+    timedOut: 'forge has the run as failed (timeout), not as running: the work does not start',
+    bare: 'starts',
+  });
 });
 
 test('forge: the instructions must have a task and the ticket, in the shape the engine reads', async () => {
   const ticketWith = (ticket: Record<string, unknown>): unknown => forgeInstructions('Add an order status endpoint.', ticket);
   const answers: Record<string, unknown> = {
     plain: ticketWith({}),
-    full: forgeInstructions('Add it.', { repositories: ['acme/orders'], pull_requests: [{ repository: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12', merged: '2026-12-17T11:00:00.000Z' }], artifacts: [{ id: 'a1', type: 'plan', name: 'Plan' }] }, { model: 'claude-opus-5-5' }),
+    full: forgeInstructions('Add it.', { repositories: ['acme/orders'], pull_requests: [{ repository: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12', merged: '2026-12-17T11:00:00.000Z' }], artifacts: [{ id: '9c2f4b1e-7a3d-4c58-b6e0-1f5a8d3c2b47', type: 'plan', name: 'Plan' }] }, { model: 'claude-opus-5-5' }),
     taskOnly: { task: 'Add an order status endpoint.' },
     noRepositories: ticketWith({ repositories: undefined }),
     badPullRequest: ticketWith({ pull_requests: [{ repo: 'acme/orders', number: 12, url: 'x' }] }),
     badArtifact: ticketWith({ artifacts: [{ type: 'plan', name: 'Plan' }] }),
+    // An id becomes part of a path, and a model's name reaches the log: neither may be more than one plain word.
+    pathInId: ticketWith({ artifacts: [{ id: '../tickets', type: 'plan', name: 'Plan' }] }),
+    linesInModel: forgeInstructions('Add it.', {}, { model: 'claude-opus-5-5\n[agent] done' }),
     list: [ticketWith({})],
   };
   const fetched: Record<string, string> = {};
 
   for (const [name, answer] of Object.entries(answers)) {
     const forge: MockServer = await mockServer((request) => (request.path === `${RUN_PATH}/instructions` ? { body: answer } : undefined));
-    const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' }).settings();
+    const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' }).settings();
     const [outcome]: PromiseSettledResult<unknown>[] = await Promise.allSettled([fetchInstructions(settings)]);
 
     await forge.close();
@@ -177,5 +236,5 @@ test('forge: the instructions must have a task and the ticket, in the shape the 
   }
 
   const refused: string = `forge GET ${RUN_PATH}/instructions did not return instructions the engine can read: it needs a task and a context with the ticket's repositories`;
-  assert.deepEqual(fetched, { plain: 'taken', full: 'taken', taskOnly: refused, noRepositories: refused, badPullRequest: refused, badArtifact: refused, list: refused });
+  assert.deepEqual(fetched, { plain: 'taken', full: 'taken', taskOnly: refused, noRepositories: refused, badPullRequest: refused, badArtifact: refused, pathInId: refused, linesInModel: refused, list: refused });
 });

@@ -36,6 +36,18 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return record;
 }
 
+export function isText(value: unknown): value is string {
+  const text: boolean = typeof value === 'string';
+
+  return text;
+}
+
+export function isListOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
+  const list: boolean = Array.isArray(value) && value.every(isItem);
+
+  return list;
+}
+
 export function isArtifactType(value: unknown): value is ArtifactType {
   const known: boolean = typeof value === 'string' && Object.hasOwn(ARTIFACT_TYPES, value);
 

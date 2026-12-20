@@ -14,9 +14,10 @@
 // A run reports on a run the server already knows. How runs come to exist is the server's own
 // business and not part of the contract; this example has one extra call for it:
 //
-//   curl -X POST localhost:8080/v1/tickets/FAC-12/runs -H 'Content-Type: application/json' \
+//   T=35c396a1-bff2-46c2-9354-3b5216996597     any id names a ticket here; forge's are UUIDs
+//   curl -X POST localhost:8080/v1/tickets/$T/runs -H 'Content-Type: application/json' -H 'X-Request-Id: me' \
 //     -d '{"agent_type": "plan", "task": "Add GET /orders/:id/status."}'
-//   -> {"run_id": "plan-1"}    start the Job with: --ticket FAC-12 --run-id plan-1
+//   -> {"run_id": "<a UUID>"}    start the Job with: --ticket $T --run-id <that UUID>
 //
 // Then create a code run the same way (no task needed), and a review run after that: each gets
 // what the run before it reported.
@@ -140,7 +141,8 @@ createServer((req, res) => {
       if (isText(body.task)) found.task = body.task;
       // Also not part of the contract: repositories a person named, as forge's PATCH /v1/tickets/{id} would set them.
       if (Array.isArray(body.repositories)) found.repositories = body.repositories;
-      const runId = `${body.agent_type}-${found.runs.size + 1}`;
+      // A UUID, as forge's run ids are: it also names the Job and the run's branch.
+      const runId = randomUUID();
       found.runs.set(runId, { agent_type: body.agent_type, status: 'requested', output: null });
       return send(res, 201, { run_id: runId });
     }

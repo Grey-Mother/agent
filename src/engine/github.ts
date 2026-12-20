@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { fail } from './log.ts';
 
 export interface CatalogEntry {
-  repo: string;
+  /** owner/name */
+  repository: string;
   description: string | null;
   language: string | null;
   topics: string[];
@@ -37,7 +38,7 @@ export async function listInstallationRepos(apiUrl: string, tokenFile: string): 
     const repositories: any[] = body.repositories ?? [];
     for (const r of repositories) {
       entries.push({
-        repo: r.full_name,
+        repository: r.full_name,
         description: r.description ?? null,
         language: r.language ?? null,
         topics: r.topics ?? [],
@@ -48,7 +49,7 @@ export async function listInstallationRepos(apiUrl: string, tokenFile: string): 
     }
     if (repositories.length < 100) break;
   }
-  return entries.sort((a, b) => a.repo.toLowerCase().localeCompare(b.repo.toLowerCase()));
+  return entries.sort((a, b) => a.repository.toLowerCase().localeCompare(b.repository.toLowerCase()));
 }
 
 /** The catalog as a Markdown table. Archived repositories are left out. */
@@ -56,7 +57,7 @@ export function catalogMarkdown(owner: string, entries: CatalogEntry[]): string 
   const cell = (value: string): string => value.replace(/[|\r\n]/g, ' ');
   const rows = entries
     .filter((e) => !e.archived)
-    .map((e) => `| ${e.repo} | ${e.language ?? ''} | ${cell(e.description ?? '')} | ${e.topics.join(', ')} | ${(e.pushed_at ?? '').slice(0, 10)} |`);
+    .map((e) => `| ${e.repository} | ${e.language ?? ''} | ${cell(e.description ?? '')} | ${e.topics.join(', ')} | ${(e.pushed_at ?? '').slice(0, 10)} |`);
   return [
     `# Repositories in ${owner}`,
     '',

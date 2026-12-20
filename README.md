@@ -154,7 +154,7 @@ nothing to install. Finished runs are kept for 24 hours:
 | Change what an agent is told | With forge: change the agent's `system_prompt` in forge's pipeline file, which every run gets with its instructions. Without forge: set `agents.<type>.systemPrompt` in your Helm values | No |
 | Add a skill (a recipe the agent opens when a task calls for it) | Set `agents.<type>.skills.<id>` | No |
 | Give agents your architecture notes and conventions | Set `context.<name>.md` | No |
-| Use another model | With forge: the `model` in forge's pipeline file. Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
+| Use another model | The default is `claude-opus-5-5`. With forge: set the `model` in forge's pipeline file, which wins. Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
 | Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent/tags:<version>` and set `image.repository` and `image.tag` | Yes |
 | Add an agent type | Add `agents/<type>/` ([docs/agent-types.md](docs/agent-types.md)) | Yes |
 
@@ -217,11 +217,44 @@ node ./dist/src/run.js # this will run the agent itself OR
 node ./dist/src/prepare.js # this will run the prepare process of the init container
 ```
 
+Prepare gets what the run starts from, and then mints a GitHub token. For that step it needs
+the GitHub App: put its `app-id`, `private-key.pem` and `org` files in a folder and set
+`GM_GITHUB_APP_DIR` to it before you source the script. Without them prepare fails there and,
+with forge, reports the run as failed.
+
 When you finish developing, run the `teardown` command so your terminal returns to normal:
 
 ```bash
 source dev-scripts/run-local.sh teardown # this will return the HOME directory back to the original
 ```
+
+To test a run against a real forge, start one locally. The script runs forge in Docker with
+its own Postgres and Kafka, and prints how to submit a ticket and which variables point the
+agent at it:
+
+```bash
+dev-scripts/deploy-forge-api.sh               # start Postgres, Kafka and forge on http://localhost:3000
+FORGE_VERSION=<tag> dev-scripts/deploy-forge-api.sh  # a forge release, such as v1.3.0; the default is main, its newest build
+dev-scripts/deploy-forge-api.sh logs          # follow forge's log
+dev-scripts/deploy-forge-api.sh stop          # stop everything and remove the database
+```
+
+The default is forge's `main` because the agent needs the API no forge release has yet: the
+run's instructions, and artifacts that hold their content.
+
+Then submit a ticket. Forge creates its first run, a plan run, and the script prints both IDs
+as `TICKET_ID` and `RUN_ID`; with `eval` they are set in your terminal, where
+`dev-scripts/run-local.sh` picks them up:
+
+```bash
+export FORGE_API_URL=http://localhost:3000
+eval "$(dev-scripts/create-ticket.sh)"                # the title comes from GM_TASK
+source dev-scripts/run-local.sh
+node ./dist/src/prepare.js                            # gets the run's instructions from the local forge
+node ./dist/src/run.js                                # the run reports to the local forge
+```
+
+Forge starts without a GitHub App unless you give it one; the top of the script says how.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 

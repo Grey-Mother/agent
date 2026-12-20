@@ -7,8 +7,8 @@ run needs on to it. Without forge it is what the next agent receives as input.
 ```json
 {
   "version": 1,
-  "run_id": "code-20261205-101500-a3f2",
-  "ticket_id": "FAC-12",
+  "run_id": "5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30",
+  "ticket_id": "35c396a1-bff2-46c2-9354-3b5216996597",
   "agent_type": "code",
   "status": "succeeded",
   "task": "Add the ability to create new user types.",
@@ -30,7 +30,8 @@ run needs on to it. Without forge it is what the next agent receives as input.
 | `failed` | The run did not finish: timeout, model error, invalid output, failed preparation | 1 |
 
 `error` says why the status is not `succeeded`, and is left out when it is. A failed run can still carry a `result`, for
-example pull requests the agent opened before it timed out. A run that failed before a result existed has no `result`,
+example pull requests the agent opened before it timed out. It hands over no artifacts, so a plan cut short by a timeout
+never becomes the ticket's plan. A run that failed before a result existed has no `result`,
 and one where the model never ran has no `usage`. No field is ever `null`, except `ticket_id` for a run started by hand.
 
 ## Results
@@ -65,7 +66,7 @@ has nothing to implement. So a succeeded plan always names at least one reposito
 **code**
 
 ```json
-{ "branch": "agent/code-20261205-101500-a3f2",
+{ "branch": "agent/5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30",
   "pull_requests": [
     { "repository": "acme/users-service", "number": 87, "url": "https://github.com/acme/users-service/pull/87" } ],
   "unpublished": [] }
@@ -79,7 +80,9 @@ the document: they change after the run, so whoever needs them asks GitHub. The 
 them as they were, and warns about a pull request that is not a draft.
 
 In a fix run, `branch` is the branch of the pull requests the run pushed to, and
-`pull_requests` are those same pull requests.
+`pull_requests` are those same pull requests. A run is a fix run when GitHub still has a pull
+request of the ticket open; one that was closed there, merged or not, is not fixed, and when
+none is open the run is a first build.
 
 **review**
 
@@ -93,15 +96,16 @@ In a fix run, `branch` is the branch of the pull requests the run pushed to, and
   "missing": [] }
 ```
 
-`verdict` is `approve`, `request_changes` or `comment`. It is the agent's opinion, for you or
+The agent writes its verdicts to `_output/review.json`, one entry per pull request, naming it by `repository` (`repo`, as
+forge's reviewer prompt says, is read too). `verdict` is `approve`, `request_changes` or `comment`. It is the agent's opinion, for you or
 your factory to act on. On GitHub the agent only posts a comment review: it never approves or
 blocks a pull request. `details` has the rest for each review, in the same order: the agent's
 summary and the review it posted. `missing` lists pull requests that got no review from the
 GitHub App during the run; a review by anyone else does not count. Any entry makes the run
 `incomplete`.
 
-A pull request that is merged or closed on GitHub when the run starts is not reviewed and gets
-no entry.
+A pull request forge has seen merged, or that is merged or closed on GitHub when the run
+starts, is not reviewed and gets no entry.
 
 ## Where it goes
 

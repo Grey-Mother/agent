@@ -8,7 +8,8 @@ Start a run by hand (from a clone of https://github.com/Grey-Mother/agent, Node 
   node src/launch.ts plan -n {{ .Release.Namespace }} --task "Describe the change you want"
 {{- if not .Values.llm.defaultModel }}
 
-llm.defaultModel is empty: pass --model <name> to the launcher, or set it in your values.
+llm.defaultModel is empty: whoever fills the Job template has no model to put in it. Set it in
+your values (the chart's own default is claude-opus-5-5), or pass --model <name> to the launcher.
 {{- end }}
 {{- if not .Values.forge.url }}
 

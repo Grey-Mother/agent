@@ -9,28 +9,58 @@ import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
 import { childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
-import { isSucceeded, printOutputDocument, readRepos, withArtifacts } from './output.ts';
+import { isArtifactType, isListOf, isRecord, isSucceeded, isText, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import { checkForge, isMissed, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
-import type { ForgeRun } from './forge-api.ts';
+import { checkForge, isMissed, isTicketPullRequest, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
+import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
-import type { AgentResult, AgentType, OutputDocument, RunArtifact, RunContext, RunTicket } from './types.ts';
+import type { AgentResult, AgentType, OutputDocument, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
 
 function readIfExists(file: string): string | null {
   return existsSync(file) ? readFileSync(file, 'utf8') : null;
 }
 
-// NOTE: prepare saved the ticket; a run without one (a type that needs none) gets an empty ticket
-function readTicket(settings: Settings): RunTicket {
-  const saved: string | null = readIfExists(join(settings.metaDir, TICKET_FILE));
-  const empty: RunTicket = { repositories: [], pull_requests: [], artifacts: [] };
-  const ticket: RunTicket = saved ? JSON.parse(saved) : empty;
+function isTicketArtifact(value: unknown): value is TicketArtifact {
+  const artifact: boolean = isRecord(value) && isArtifactType(value.type) && isText(value.name) && isText(value.file);
+
+  return artifact;
+}
+
+function isRunTicket(value: unknown): value is RunTicket {
+  const ticket: boolean =
+    isRecord(value) &&
+    isListOf(value.repositories, isText) &&
+    isListOf(value.pull_requests, isTicketPullRequest) &&
+    isListOf(value.artifacts, isTicketArtifact);
 
   return ticket;
 }
 
-// NOTE: the model forge's instructions name wins over the deployment's; prepare saved it only when forge named one
+// NOTE: undefined for text that is not JSON, so the caller's message can name the file
+function parseJson(text: string): unknown {
+  try {
+    const value: unknown = JSON.parse(text);
+
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+// NOTE: prepare saved the ticket; a run without one (a type that needs none) gets an empty ticket
+function readTicket(settings: Settings): RunTicket {
+  const file: string = join(settings.metaDir, TICKET_FILE);
+  const saved: string | null = readIfExists(file);
+  const empty: RunTicket = { repositories: [], pull_requests: [], artifacts: [] };
+  const ticket: unknown = saved ? parseJson(saved) : empty;
+
+  if (!isRunTicket(ticket)) return fail(`${file} is not usable: it needs the ticket's repositories, pull requests and artifacts, as prepare saves them`);
+
+  return ticket;
+}
+
+// NOTE: the model forge's instructions name wins over the deployment's and the default; prepare saved it only when forge named one
 function withRunModel(settings: Settings): Settings {
   const model: string = (readIfExists(join(settings.metaDir, MODEL_FILE)) ?? '').trim();
   const effective: Settings = model ? { ...settings, llmModel: model } : settings;
@@ -41,6 +71,7 @@ function withRunModel(settings: Settings): Settings {
 interface Saved {
   // NOTE: what goes into result.artifacts: with forge the ids of the saved artifacts, without it the artifacts themselves
   artifacts: readonly unknown[];
+  // NOTE: why forge did not save one of them, or ''
   error: string;
 }
 
@@ -48,16 +79,10 @@ interface Saved {
 async function saveMade(settings: Settings, made: RunArtifact[]): Promise<Saved> {
   if (!made.length || !forgeEnabled(settings)) return { artifacts: made, error: '' };
 
-  try {
-    const saved: Saved = { artifacts: await saveArtifacts(settings, made), error: '' };
+  const { saved, error }: SavedArtifacts = await saveArtifacts(settings, made);
+  const result: Saved = { artifacts: saved, error };
 
-    return saved;
-  } catch (err) {
-    const error: string = err instanceof Fatal ? err.message : errorMessage(err);
-    const unsaved: Saved = { artifacts: [], error };
-
-    return unsaved;
-  }
+  return result;
 }
 
 function createContext(settings: Settings, startedAt: string, env: NodeJS.ProcessEnv): RunContext {
@@ -100,7 +125,7 @@ interface Outcome {
 }
 
 async function work(agent: AgentType, settings: Settings, startedAt: string): Promise<Outcome> {
-  for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey], ['LLM_MODEL', settings.llmModel]] as const) {
+  for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
     if (!value) fail(`${name} is required`);
   }
   const githubToken = (readIfExists(settings.githubTokenFile) ?? '').trim();
@@ -152,8 +177,10 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   }
 
   const base: Pick<Outcome, 'summary' | 'usage'> = { summary: run.summary, usage: run.usage };
-  // NOTE: what the run made is saved in forge first; the result then names it, where forge reads it: result.artifacts
-  const saved: Saved = await saveMade(settings, checked?.artifacts ?? []);
+  // NOTE: what the run made is saved in forge first; the result then names it, where forge reads it: result.artifacts.
+  // A run that failed hands over nothing: a plan cut short by the timeout must not become the ticket's plan
+  const made: RunArtifact[] = runError ? [] : (checked?.artifacts ?? []);
+  const saved: Saved = await saveMade(settings, made);
   const result: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, saved.artifacts);
   if (runError) {
     // The run failed, but still report what got done (for example pull requests already opened).

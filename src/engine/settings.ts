@@ -48,6 +48,7 @@ export interface Settings {
 
   llmBaseUrl: string;
   llmApiKey: string;
+  /** LLM_MODEL, or the default. The model forge's instructions name for the run wins over both. */
   llmModel: string;
   /** Extra OpenCode options for the model entry, for example {"compatibility":{"cacheFormat":"anthropic"}}. */
   llmModelOptions: Record<string, unknown>;
@@ -67,10 +68,15 @@ export const TICKET_FILE: string = 'ticket.json';
 export const SYSTEM_PROMPT_FILE: string = 'system-prompt.md';
 export const MODEL_FILE: string = 'model';
 
+// NOTE: the model of a run that is given none: no LLM_MODEL in its deployment, and none in forge's instructions
+export const DEFAULT_LLM_MODEL: string = 'claude-opus-5-5';
+
 const HOST = /^[A-Za-z0-9.-]+(:[0-9]+)?$/;
 export const AGENT_TYPE = /^[a-z][a-z0-9-]*$/;
 export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const TICKET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+// NOTE: a model name goes into the Job's YAML, OpenCode's arguments and the log, so it is one plain word
+export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
 
 const builtInAgents = resolve(dirname(fileURLToPath(import.meta.url)), '../../agents');
 
@@ -132,7 +138,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     forgeApiUrl: get('FORGE_API_URL').replace(/\/+$/, ''),
     llmBaseUrl: get('LLM_BASE_URL').replace(/\/+$/, ''),
     llmApiKey: get('LLM_API_KEY'),
-    llmModel: get('LLM_MODEL'),
+    llmModel: get('LLM_MODEL', DEFAULT_LLM_MODEL),
     llmModelOptions,
     timeoutSeconds,
     opencodeBin: get('OPENCODE_BIN', 'opencode'),

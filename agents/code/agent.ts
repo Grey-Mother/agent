@@ -4,12 +4,12 @@
 //                  the agent gets no token for that one.
 //   Input:         the ticket: its repositories and, once a code run opened them, its pull requests.
 //                  The plan is in the task, and among the ticket's artifacts.
-//                  Fix mode: the ticket has pull requests that are not merged, so an earlier code run
-//                  opened them and this run was asked for changes. It pushes to their branches and
-//                  fixes their unresolved review threads instead of opening new ones.
+//                  Fix mode: the ticket has pull requests that are still open on GitHub, so an earlier
+//                  code run opened them and this run was asked for changes. It pushes to their
+//                  branches and fixes their unresolved review threads instead of opening new ones.
 //   Output:        result = { branch, pull_requests: [{ repository, number, url }], unpublished: [...] }
 //                  NOTE: forge refuses a report whose pull request has any other field.
-import { READ_PERMISSIONS, WRITE_PERMISSIONS } from '../../src/index.ts';
+import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, WRITE_PERMISSIONS } from '../../src/index.ts';
 import type { AgentType, PermissionRule, PrepareContext, RepoRecord, RunContext, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
 
 // NOTE: a pull request as the run reports it; forge's contract fixes these three fields
@@ -41,31 +41,69 @@ export interface CodeResult {
 
 // NOTE: a repository to clone: `base` is the branch to start from, null for its default branch
 interface Target {
-  repo: string;
+  repository: string;
   base: string | null;
 }
 
-// NOTE: a pull request an earlier code run opened and this run fixes; `repo` is spelled as the ticket's repositories spell it
-interface OpenPullRequest {
-  repo: string;
+// NOTE: the repositories of a list that can be used, and why the others cannot
+interface Targets {
+  accepted: Target[];
+  errors: string[];
+}
+
+// NOTE: a pull request of the ticket that forge has not seen merged; `repository` is spelled as the ticket's repositories spell it
+interface ListedPullRequest {
+  repository: string;
   number: number;
   url: string;
 }
 
-const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+// NOTE: a pull request this run fixes: open on GitHub, with the branch the run pushes to
+interface OpenPullRequest extends ListedPullRequest {
+  branch: string;
+}
+
+const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 /** Fix mode's GitHub calls. In the image root owns it, so the model cannot change it. */
 const REVIEW_THREADS = `${import.meta.dirname}/review-threads.mjs`;
+// NOTE: prepare's decision on fix mode, where the agent container reads it and the model cannot change it
+const FIX_FILE: string = 'fix-pull-requests.json';
 
-const repoName = (repo: string): string => repo.split('/')[1] as string;
-const sameRepo = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+const nameOf = (repository: string): string => repository.split('/')[1] as string;
+const sameRepository = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+function isRepositoryName(value: unknown): value is string {
+  const name: boolean = typeof value === 'string' && REPOSITORY.test(value);
+
+  return name;
+}
 
 // NOTE: why a repository name cannot be used, or '' when it can; `taken` are the names already accepted
-function repoProblem(ctx: PrepareContext, repo: unknown, taken: string[]): string {
-  if (typeof repo !== 'string' || !REPO.test(repo)) return `bad repository name: ${JSON.stringify(repo)}`;
-  if (!sameRepo(repo.split('/')[0] as string, ctx.owner)) return `${repo} is not in the ${ctx.owner} organization`;
-  if (taken.some((other) => sameRepo(other, repo))) return `${repo} is listed more than once`;
+function repositoryProblem(ctx: PrepareContext, repository: string, taken: Target[]): string {
+  if (!sameRepository(repository.split('/')[0] as string, ctx.owner)) return `${repository} is not in the ${ctx.owner} organization`;
+  if (taken.some((other) => sameRepository(other.repository, repository))) return `${repository} is listed more than once`;
   return '';
+}
+
+// NOTE: `taken` are the repositories other lists already claimed: a repository is cloned once
+function targetsOf(ctx: PrepareContext, list: unknown[], bases: Record<string, string>, taken: Target[]): Targets {
+  const accepted: Target[] = [];
+  const errors: string[] = [];
+  for (const repository of list) {
+    if (!isRepositoryName(repository)) {
+      errors.push(`bad repository name: ${JSON.stringify(repository)}`);
+      continue;
+    }
+    const base: string | null = bases[repository] ?? null;
+    const problem: string = repositoryProblem(ctx, repository, [...taken, ...accepted]);
+    if (problem) errors.push(problem);
+    else if (base !== null && !BRANCH.test(base)) errors.push(`${repository}: bad base branch`);
+    else accepted.push({ repository, base });
+  }
+  const targets: Targets = { accepted, errors };
+
+  return targets;
 }
 
 /** The ticket decides which repositories get a write token, so every entry is checked strictly. */
@@ -74,78 +112,123 @@ function validateRepositories(ctx: PrepareContext): { write: Target[]; read: Tar
   if (!Array.isArray(repositories) || repositories.length === 0) {
     return ctx.fail('nothing to change: the ticket lists no repositories (its plan run names them; by hand: --from, --input or --repo)');
   }
-  const errors: string[] = [];
-  const taken: string[] = [];
-  const targets = (list: unknown[]): Target[] => {
-    const accepted: Target[] = [];
-    for (const repo of list) {
-      const problem = repoProblem(ctx, repo, taken);
-      const base = typeof repo === 'string' ? (bases[repo] ?? null) : null;
-      if (problem) errors.push(problem);
-      else if (base !== null && !BRANCH.test(base)) errors.push(`${repo}: bad base branch`);
-      else accepted.push({ repo: repo as string, base });
-      if (!problem) taken.push(repo as string);
-    }
-    return accepted;
-  };
-  const write = targets(repositories);
-  const read = targets(reference);
+  const write: Targets = targetsOf(ctx, repositories, bases, []);
+  const read: Targets = targetsOf(ctx, reference, bases, write.accepted);
+  const errors: string[] = [...write.errors, ...read.errors];
   if (errors.length) ctx.fail(`cannot use the ticket's repositories: ${errors.join('; ')}`);
-  return { write, read };
+  return { write: write.accepted, read: read.accepted };
 }
 
 const isUnmerged = (pr: TicketPullRequest): boolean => !pr.merged;
 
+// NOTE: why a pull request of the ticket cannot be used, or '' when it can; `target` is the ticket's repository it is in
+function pullRequestProblem(ctx: PrepareContext, pr: TicketPullRequest, target: Target | undefined, listed: ListedPullRequest[]): string {
+  if (!target) return `not a repository of the ticket: ${JSON.stringify(pr.repository)}`;
+  const url: string = `https://${ctx.settings.githubHost}/${target.repository}/pull/${pr.number}`.toLowerCase();
+  if (typeof pr.url !== 'string' || pr.url.toLowerCase() !== url) return `${target.repository}: bad pull request URL`;
+  if (listed.some((other) => other.repository === target.repository)) return `${target.repository}: more than one pull request that is not merged`;
+  return '';
+}
+
 /**
- * Fix mode's input decides which branches get pushed to, so it is checked as strictly as the
- * repositories: each pull request is in one of them, and its URL is that repository's.
+ * The ticket's pull requests decide which branches get pushed to, so they are checked as
+ * strictly as the repositories: each is in one of them, and its URL is that repository's.
  */
-function validatePullRequests(ctx: PrepareContext, write: Target[]): OpenPullRequest[] {
+function validatePullRequests(ctx: PrepareContext, write: Target[]): ListedPullRequest[] {
   const errors: string[] = [];
-  const open: OpenPullRequest[] = [];
+  const listed: ListedPullRequest[] = [];
   for (const pr of ctx.ticket.pull_requests.filter(isUnmerged)) {
-    const target = write.find((t) => typeof pr.repository === 'string' && sameRepo(t.repo, pr.repository));
-    const prefix = `https://${ctx.settings.githubHost}/${target?.repo}/pull/`.toLowerCase();
-    if (!target) errors.push(`not a repository of the ticket: ${JSON.stringify(pr.repository)}`);
-    else if (typeof pr.url !== 'string' || pr.url.toLowerCase() !== `${prefix}${pr.number}`) errors.push(`${target.repo}: bad pull request URL`);
-    else if (open.some((other) => other.repo === target.repo)) errors.push(`${target.repo}: more than one open pull request`);
-    else open.push({ repo: target.repo, number: pr.number, url: pr.url });
+    const target: Target | undefined = write.find((t) => typeof pr.repository === 'string' && sameRepository(t.repository, pr.repository));
+    const problem: string = pullRequestProblem(ctx, pr, target, listed);
+    if (problem) errors.push(problem);
+    else if (target) listed.push({ repository: target.repository, number: pr.number, url: pr.url });
   }
   if (errors.length) ctx.fail(`cannot use the ticket's pull requests: ${errors.join('; ')}`);
+  return listed;
+}
+
+// NOTE: every run pushes to a branch under the same folder, agent/ unless the deployment set another; '' when it set a branch without one
+function branchFolder(ctx: PrepareContext): string {
+  const { branch } = ctx.settings;
+  const folder: string = branch.slice(0, branch.lastIndexOf('/') + 1);
+
+  return folder;
+}
+
+// NOTE: why the run must not push to the pull request's branch, or '' when it may; a fork's branch named main would be the repository's own
+function branchProblem(ctx: PrepareContext, pr: ListedPullRequest, found: any): string {
+  const branch: unknown = found?.head?.ref;
+  const from: unknown = found?.head?.repo?.full_name;
+  if (typeof branch !== 'string' || !BRANCH.test(branch)) return `bad branch: ${JSON.stringify(branch)}`;
+  if (typeof from !== 'string' || !sameRepository(from, pr.repository)) return `its branch is in ${JSON.stringify(from)}, not in ${pr.repository}`;
+  if (branch === found?.base?.ref) return `its branch ${branch} is the branch it merges into`;
+  if (!branch.startsWith(branchFolder(ctx))) return `its branch ${branch} is not one an agent run pushed (${branchFolder(ctx)}...)`;
+  return '';
+}
+
+// NOTE: only GitHub knows whether a pull request can still take a push, and its branch. One closed there, merged or not, is not fixed: undefined
+async function openOnGitHub(ctx: PrepareContext, tokenFile: string, pr: ListedPullRequest): Promise<OpenPullRequest | undefined> {
+  const found = await ctx.github(tokenFile, `/repos/${pr.repository}/pulls/${pr.number}`);
+  if (found?.state !== 'open') {
+    ctx.log(`${pr.url} is ${found?.merged ? 'merged' : String(found?.state)} on GitHub: not a pull request to fix`);
+    return undefined;
+  }
+  const problem: string = branchProblem(ctx, pr, found);
+  if (problem) return ctx.fail(`cannot push fixes to ${pr.url}: ${problem}`);
+  const open: OpenPullRequest = { ...pr, branch: found.head.ref };
+
   return open;
 }
 
-// NOTE: only GitHub knows the branch of a pull request, and whether it can still take a push
-async function branchOfPullRequest(ctx: PrepareContext, tokenFile: string, pr: OpenPullRequest): Promise<string> {
-  const found = await ctx.github(tokenFile, `/repos/${pr.repo}/pulls/${pr.number}`);
-  const branch: unknown = found?.head?.ref;
-  if (found?.state !== 'open') ctx.fail(`${pr.url} is ${found?.merged ? 'merged' : String(found?.state)} on GitHub: there is no open pull request to push fixes to`);
-  if (typeof branch !== 'string' || !BRANCH.test(branch)) return ctx.fail(`${pr.url}: bad branch: ${JSON.stringify(branch)}`);
-  return branch;
+const isOpen = (pr: OpenPullRequest | undefined): pr is OpenPullRequest => pr !== undefined;
+
+// NOTE: the token that asks reads pull requests only and never reaches the agent: what it learns decides which repositories get the write token
+async function openPullRequests(ctx: PrepareContext, listed: ListedPullRequest[]): Promise<OpenPullRequest[]> {
+  if (!listed.length) return [];
+  const names: string[] = listed.map((pr) => nameOf(pr.repository));
+  const token: string = await ctx.mintToken(PULL_REQUEST_READ_PERMISSIONS, names);
+  const asked: (OpenPullRequest | undefined)[] = await ctx.withTempToken(token, (tokenFile) => Promise.all(listed.map((pr) => openOnGitHub(ctx, tokenFile, pr))));
+  const open: OpenPullRequest[] = asked.filter(isOpen);
+
+  return open;
 }
 
-/** Fix mode: the ticket has pull requests that are not merged. */
-const isFix = (ctx: RunContext): boolean => ctx.ticket.pull_requests.some(isUnmerged);
+const hasOpen = (open: OpenPullRequest[]): boolean => open.length > 0;
+
+// NOTE: the pull requests prepare found open on GitHub; empty for a first build
+function fixedPullRequests(ctx: RunContext): OpenPullRequest[] {
+  const open: OpenPullRequest[] = JSON.parse(ctx.readMeta(FIX_FILE) ?? '[]');
+
+  return open;
+}
+
+/** Fix mode: prepare found pull requests of the ticket still open on GitHub, and cloned their branches. */
+const isFix = (ctx: RunContext): boolean => hasOpen(fixedPullRequests(ctx));
+
+/** The repositories this run changes. */
+const writeRepos = (ctx: RunContext): RepoRecord[] => ctx.repos.filter((record) => record.access === 'write');
 
 /** The branch this run pushes to: the pull request's own in fix mode (the clone started from it), else agent/<run-id>. */
-const branchOf = (ctx: RunContext, repo: RepoRecord): string => (isFix(ctx) ? repo.base : ctx.settings.branch);
+const branchOf = (ctx: RunContext, record: RepoRecord): string => (isFix(ctx) ? record.base : ctx.settings.branch);
+
+const isPlan = (artifact: TicketArtifact): boolean => artifact.type === 'plan';
 
 // NOTE: the latest plan of the ticket: forge lists artifacts oldest first
 function latestPlan(ctx: RunContext): TicketArtifact | undefined {
-  const plan: TicketArtifact | undefined = ctx.ticket.artifacts.filter((artifact) => artifact.type === 'plan').at(-1);
+  const plan: TicketArtifact | undefined = ctx.ticket.artifacts.filter(isPlan).at(-1);
 
   return plan;
 }
 
 // NOTE: the pull request of the run's branch as GitHub has it, not as the model reported it
 async function pullRequestFor(ctx: RunContext, record: RepoRecord): Promise<PullRequestOnGitHub | null> {
-  const { repo } = record;
-  const owner = repo.split('/')[0] as string;
-  const list = await ctx.github(`/repos/${repo}/pulls?head=${encodeURIComponent(`${owner}:${branchOf(ctx, record)}`)}&state=all&per_page=1`);
+  const { repository } = record;
+  const owner = repository.split('/')[0] as string;
+  const list = await ctx.github(`/repos/${repository}/pulls?head=${encodeURIComponent(`${owner}:${branchOf(ctx, record)}`)}&state=all&per_page=1`);
   const pr = Array.isArray(list) ? list[0] : undefined;
   if (!pr) return null;
   const found: PullRequestOnGitHub = {
-    pr: { repository: repo, number: pr.number, url: pr.html_url },
+    pr: { repository, number: pr.number, url: pr.html_url },
     headSha: String(pr.head?.sha ?? ''),
     draft: Boolean(pr.draft),
     state: pr.merged_at ? 'merged' : pr.state,
@@ -158,31 +241,33 @@ const code: AgentType = {
   async prepare(ctx) {
     if (!ctx.task.trim()) ctx.fail('no task: the request gave none and the run\'s input has none');
     const { write: listed, read: reference } = validateRepositories(ctx);
-    const open = validatePullRequests(ctx, listed);
-    const fix = open.length > 0;
+    const unmerged = validatePullRequests(ctx, listed);
+    const open = await openPullRequests(ctx, unmerged);
+    const fix = hasOpen(open);
     // In fix mode only the repositories with an open pull request are changed; the rest are for reference.
-    const write = fix ? listed.filter((t) => open.some((pr) => pr.repo === t.repo)) : listed;
+    const write = fix ? listed.filter((t) => open.some((pr) => pr.repository === t.repository)) : listed;
     const read = [...listed.filter((t) => !write.includes(t)), ...reference];
+    // What the agent container reads back: fix mode is prepare's decision, not the model's.
+    ctx.writeMeta(FIX_FILE, JSON.stringify(open));
 
     // One write token for exactly the repositories to change. The agent container gets this one.
-    ctx.log(`minting a write token for: ${write.map((t) => repoName(t.repo)).join(' ')}`);
-    const tokenFile = await ctx.writeRunToken(await ctx.mintToken(WRITE_PERMISSIONS, write.map((t) => repoName(t.repo))));
+    ctx.log(`minting a write token for: ${write.map((t) => nameOf(t.repository)).join(' ')}`);
+    const tokenFile = await ctx.writeRunToken(await ctx.mintToken(WRITE_PERMISSIONS, write.map((t) => nameOf(t.repository))));
     for (const pr of open) {
       // Fix mode checks out the pull request's branch itself: its commits are where the run starts.
-      const branch = await branchOfPullRequest(ctx, tokenFile, pr);
-      ctx.log(`fix mode: ${pr.url}, pushing to ${branch}`);
-      await ctx.cloneRepo({ tokenFile, repo: pr.repo, access: 'write', base: branch, createBranch: false });
+      ctx.log(`fix mode: ${pr.url}, pushing to ${pr.branch}`);
+      await ctx.cloneRepo({ tokenFile, repository: pr.repository, access: 'write', base: pr.branch, createBranch: false });
     }
     if (!fix) {
-      for (const target of write) await ctx.cloneRepo({ tokenFile, repo: target.repo, access: 'write', base: target.base ?? undefined });
+      for (const target of write) await ctx.cloneRepo({ tokenFile, repository: target.repository, access: 'write', base: target.base ?? undefined });
     }
 
     // A read-only token for the reference repositories. It never reaches the agent container.
     if (read.length) {
-      ctx.log(`minting a read-only token for: ${read.map((t) => repoName(t.repo)).join(' ')}`);
-      const readToken = await ctx.mintToken(READ_PERMISSIONS, read.map((t) => repoName(t.repo)));
+      ctx.log(`minting a read-only token for: ${read.map((t) => nameOf(t.repository)).join(' ')}`);
+      const readToken = await ctx.mintToken(READ_PERMISSIONS, read.map((t) => nameOf(t.repository)));
       await ctx.withTempToken(readToken, async (readTokenFile) => {
-        for (const target of read) await ctx.cloneRepo({ tokenFile: readTokenFile, repo: target.repo, access: 'read', base: target.base ?? undefined });
+        for (const target of read) await ctx.cloneRepo({ tokenFile: readTokenFile, repository: target.repository, access: 'read', base: target.base ?? undefined });
       });
     }
   },
@@ -210,15 +295,15 @@ const code: AgentType = {
     const fix = isFix(ctx);
     const plan = latestPlan(ctx);
     // Fix mode has one branch per pull request; they are the same when one earlier run opened them all.
-    const branches = [...new Set(ctx.repos.filter((r) => r.access === 'write').map((r) => branchOf(ctx, r)))].join(', ');
+    const branches = [...new Set(writeRepos(ctx).map((r) => branchOf(ctx, r)))].join(', ');
     const lines = ['Run context (automated, no human is watching):', `- You are in ${workspace}. Run id: ${runId}. The repositories for this task are cloned here:`];
     for (const r of ctx.repos) {
       lines.push(
         r.access !== 'write'
-          ? `    ${r.dir}/   ${r.repo}   READ ONLY: for reference. You cannot push to it.`
+          ? `    ${r.dir}/   ${r.repository}   READ ONLY: for reference. You cannot push to it.`
           : fix
-            ? `    ${r.dir}/   ${r.repo}   CHANGE IT: you are on branch ${branchOf(ctx, r)}, the branch of its open pull request.`
-            : `    ${r.dir}/   ${r.repo}   CHANGE IT: you are on branch ${branchOf(ctx, r)} (created from ${r.base}). Open a pull request into ${r.base}.`,
+            ? `    ${r.dir}/   ${r.repository}   CHANGE IT: you are on branch ${branchOf(ctx, r)}, the branch of its open pull request.`
+            : `    ${r.dir}/   ${r.repository}   CHANGE IT: you are on branch ${branchOf(ctx, r)} (created from ${r.base}). Open a pull request into ${r.base}.`,
       );
     }
     if (plan) {
@@ -262,7 +347,7 @@ const code: AgentType = {
   async result(ctx) {
     const { workspace } = ctx.settings;
     const fix = isFix(ctx);
-    const changed = ctx.repos.filter((repo) => repo.access === 'write');
+    const changed = writeRepos(ctx);
     // NOTE: in fix mode, the branch of the pull requests: one earlier run opened them all from the same one
     const branch = changed[0] ? branchOf(ctx, changed[0]) : ctx.settings.branch;
     const pullRequests: PullRequest[] = [];
@@ -285,7 +370,7 @@ const code: AgentType = {
         problem = 'has commits that were not pushed';
       }
       // Reported, not enforced: a run may answer every thread without a change worth making.
-      if (fix && !problem && head === r.baseSha) ctx.log(`WARNING: fix mode pushed nothing to ${r.repo}`);
+      if (fix && !problem && head === r.baseSha) ctx.log(`WARNING: fix mode pushed nothing to ${r.repository}`);
       if (found && pr) {
         const draft: string = found.draft ? ', draft' : '';
 
@@ -295,8 +380,8 @@ const code: AgentType = {
         if (isOpenAndReady(found)) ctx.log(`WARNING: ${pr.url} is not a draft`);
       }
       if (problem) {
-        unpublished.push({ repository: r.repo, problem });
-        ctx.log(`WARNING: ${r.repo} ${problem}`);
+        unpublished.push({ repository: r.repository, problem });
+        ctx.log(`WARNING: ${r.repository} ${problem}`);
       }
     }
 

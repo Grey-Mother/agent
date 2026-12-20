@@ -16,6 +16,8 @@ export interface PlanResult {
 }
 
 const PLAN_NAME: string = 'Plan';
+
+const hasRepositories = (repositories: string[]): boolean => repositories.length > 0;
 // NOTE: forge's limit on an artifact's name
 const MAX_NAME: number = 300;
 
@@ -23,7 +25,7 @@ const MAX_NAME: number = 300;
 function checkRepositories(ctx: RunContext, listed: unknown): string[] {
   // The catalog prepare saved: repository names exactly as GitHub spells them.
   const catalog = JSON.parse(ctx.readMeta('repo-catalog.json') ?? '[]') as CatalogEntry[];
-  const known = new Map(catalog.map((entry) => [entry.repo.toLowerCase(), entry]));
+  const known = new Map(catalog.map((entry) => [entry.repository.toLowerCase(), entry]));
   const errors: string[] = [];
   const repositories: string[] = [];
   // No list at all is how the plan says that no repository changes.
@@ -32,10 +34,10 @@ function checkRepositories(ctx: RunContext, listed: unknown): string[] {
     const found = typeof name === 'string' ? known.get(name.toLowerCase()) : undefined;
     if (typeof name !== 'string') errors.push('an entry in "repositories" is not an owner/name');
     else if (!found) errors.push(`unknown repository: ${name}`);
-    else if (repositories.includes(found.repo)) errors.push(`${found.repo} is listed more than once`);
+    else if (repositories.includes(found.repository)) errors.push(`${found.repository} is listed more than once`);
     // GitHub refuses every push to an archived repository, so the code agent could not deliver.
-    else if (found.archived) errors.push(`${found.repo} is archived and cannot be changed`);
-    else repositories.push(found.repo);
+    else if (found.archived) errors.push(`${found.repository} is archived and cannot be changed`);
+    else repositories.push(found.repository);
   }
   if (errors.length) ctx.fail(`_output/plan.json is not valid: ${errors.join('; ')}`);
   return repositories;
@@ -93,15 +95,15 @@ const plan: AgentType = {
 
     const repositories = checkRepositories(ctx, parsed.repositories);
     const title: string = typeof parsed.title === 'string' ? parsed.title.replace(/\s+/g, ' ').trim() : '';
-    const result: PlanResult = { title, ...(repositories.length > 0 && { repositories }) };
+    const result: PlanResult = { title, ...(hasRepositories(repositories) && { repositories }) };
     // The plan is what the run made: forge keeps its content and gives it to the runs after this one.
     const artifacts: RunArtifact[] = [{ type: 'plan', name: (title || PLAN_NAME).slice(0, MAX_NAME), content: planMd }];
-    if (!repositories.length) {
+    if (!hasRepositories(repositories)) {
       // The plan itself is kept: it says why nothing changes. But the run must not count as a
       // success, or the next agent would be started with nothing to implement.
       return { result, artifacts, status: 'incomplete', message: 'the plan changes no repository, so there is nothing for the code agent to implement' };
     }
-    return { result, artifacts, message: `plan ready: ${repositories.length} repo(s) to change: ${repositories.join(', ')}` };
+    return { result, artifacts, message: `plan ready, repositories to change: ${repositories.join(', ')}` };
   },
 
   show(ctx, result) {

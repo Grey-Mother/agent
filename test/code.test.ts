@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { READ_PERMISSIONS, WRITE_PERMISSIONS } from '../src/engine/github-app.ts';
+import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, WRITE_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
 import { createRemote, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
@@ -19,8 +19,8 @@ let pullRequests: () => unknown[] = () => [];
 let pullRequest12: unknown = {};
 /** What forge answers when asked for the instructions of a code run. */
 let instructions: unknown = null;
-const BRANCH = 'agent/code-20261208-101500-a3f2';
-const RUN_PATH = '/v1/tickets/FAC-12/runs/code-20261208-101500-a3f2';
+const BRANCH = 'agent/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e';
+const RUN_PATH = '/v1/tickets/35c396a1-bff2-46c2-9354-3b5216996597/runs/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e';
 const TASK = 'Add an order status endpoint.';
 const pr12 = { number: 12, html_url: 'https://github.com/acme/orders/pull/12', title: '[agent] Order status', draft: true, state: 'open', merged_at: null };
 
@@ -65,7 +65,7 @@ function codeSandbox(plan: unknown, extra: Record<string, string> = {}): Sandbox
   return box;
 }
 
-const forgeSandbox = (): Sandbox => codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: 'FAC-12' });
+const forgeSandbox = (): Sandbox => codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' });
 
 // NOTE: what the launcher builds for `--repo acme/orders@main --context-repo acme/types`: one repository to change, one to read
 const twoRepos = { repositories: ['acme/orders'], bases: { 'acme/orders': 'main' }, reference_repositories: ['acme/types'] };
@@ -84,9 +84,9 @@ test('code: prepare mints a write token for the repositories to change only, and
   assert.match(readFileSync(join(box.dir, 'token', 'token'), 'utf8'), /_orders$/);
 
   const repos = JSON.parse(readFileSync(join(box.dir, 'meta', 'repos.json'), 'utf8'));
-  assert.deepEqual(repos.map((r: any) => [r.repo, r.dir, r.access, r.base]), [['acme/orders', 'orders', 'write', 'main'], ['acme/types', 'types', 'read', 'main']]);
+  assert.deepEqual(repos.map((r: any) => [r.repository, r.dir, r.access, r.base]), [['acme/orders', 'orders', 'write', 'main'], ['acme/types', 'types', 'read', 'main']]);
   const branchOf = (dir: string): string => execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: join(box.dir, 'workspace', dir) }).toString().trim();
-  assert.equal(branchOf('orders'), 'agent/code-20261208-101500-a3f2');
+  assert.equal(branchOf('orders'), 'agent/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e');
   assert.equal(branchOf('types'), 'main');
   // The token is not stored in the clone.
   assert.doesNotMatch(readFileSync(join(box.dir, 'workspace', 'orders', '.git', 'config'), 'utf8'), /ghs_|credential/);
@@ -144,7 +144,7 @@ test('code: with forge, the repositories are the ticket\'s, which its plan run n
   await assert.rejects(prepare(forgeSandbox().settings()), /nothing to change: the ticket lists no repositories/);
 
   instructions = null;
-  await assert.rejects(prepare(forgeSandbox().settings()), /forge has no instructions for run code-20261208-101500-a3f2 of ticket FAC-12/);
+  await assert.rejects(prepare(forgeSandbox().settings()), /forge has no instructions for run 7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e of ticket 35c396a1-bff2-46c2-9354-3b5216996597/);
 });
 
 test('code: a pushed branch with a pull request on GitHub is a success', async () => {
@@ -160,15 +160,15 @@ test('code: a pushed branch with a pull request on GitHub is a success', async (
 
   assert.equal(document.status, 'succeeded');
   assert.deepEqual(document.result, {
-    branch: 'agent/code-20261208-101500-a3f2',
+    branch: 'agent/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e',
     // Exactly the fields forge's contract has for a pull request. What GitHub says about it now is in the log.
     pull_requests: [{ repository: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' }],
     unpublished: [],
   });
-  assert.equal(github.requests[0]?.path, '/repos/acme/orders/pulls?head=acme%3Aagent%2Fcode-20261208-101500-a3f2&state=all&per_page=1');
+  assert.equal(github.requests[0]?.path, '/repos/acme/orders/pulls?head=acme%3Aagent%2F7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e&state=all&per_page=1');
   assert.match(github.requests[0]?.headers.authorization ?? '', /^Bearer ghs_test_.*_orders$/);
   const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
-  assert.match(prompt, /orders\/ {3}acme\/orders {3}CHANGE IT: you are on branch agent\/code-20261208-101500-a3f2 \(created from main\)/);
+  assert.match(prompt, /orders\/ {3}acme\/orders {3}CHANGE IT: you are on branch agent\/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e \(created from main\)/);
   assert.match(prompt, /types\/ {3}acme\/types {3}READ ONLY/);
   assert.match(prompt, /- The ticket's plan is in _input\/artifacts\/1-plan\.md\. If the task above does not already carry it, read it first\./);
   assert.match(prompt, /- The ticket has 1 attached resource /);
@@ -251,6 +251,8 @@ const FIX_BRANCH = 'agent/code-earlier-run';
 // NOTE: forge saves a pull request's repository lower-cased, whatever the ticket's repositories spell
 const ticketPr12 = { repository: 'ACME/Orders', number: 12, url: 'https://github.com/acme/orders/pull/12' };
 // NOTE: a build run of a ticket that has pull requests not merged yet: a person asked for changes at code review
+// NOTE: pull request 12 as GitHub has it while it can take a fix: open, and its branch is the earlier run's, in the same repository
+const openPullRequest12 = { state: 'open', merged: false, base: { ref: 'main' }, head: { ref: FIX_BRANCH, repo: { full_name: 'acme/orders' } } };
 const fixInstructions = (pulls: unknown[], repositories: string[] = ['acme/orders', 'acme/types']): unknown =>
   forgeInstructions(`${TASK}\n\n## Changes requested at code review\n- Split the migration (someone, 2026-12-16T09:30:00.000Z)`, { repositories, pull_requests: pulls });
 
@@ -271,19 +273,23 @@ test('code: fix mode pushes to the pull request\'s branch and may read and reply
   instructions = fixInstructions([ticketPr12]);
   const box = forgeSandbox();
   const earlier = pushEarlierBranch(box);
-  // Only GitHub knows the branch of the pull request.
-  pullRequest12 = { state: 'open', merged: false, head: { ref: FIX_BRANCH } };
+  // Only GitHub knows whether the pull request is still open, and its branch.
+  pullRequest12 = openPullRequest12;
   await prepare(box.settings());
 
-  // The repository with the open pull request is changed. The ticket's other one is only read.
+  // A token that can only read pull requests asks GitHub first, and is revoked. Then the repository
+  // with the open pull request is changed, and the ticket's other one is only read.
   assert.deepEqual(github.requests.filter((r) => r.method === 'POST').map((r) => r.body), [
+    { repositories: ['orders'], permissions: PULL_REQUEST_READ_PERMISSIONS },
     { repositories: ['orders'], permissions: WRITE_PERMISSIONS },
     { repositories: ['types'], permissions: READ_PERMISSIONS },
   ]);
-  const asked = github.requests.find((r) => r.path === '/repos/acme/orders/pulls/12');
-  assert.match(asked?.headers.authorization ?? '', /^Bearer ghs_test_.*_orders$/);
+  assert.equal(github.requests.filter((r) => r.method === 'DELETE').length, 2);
+  assert.deepEqual(readdirSync(join(box.dir, 'token')), ['token']);
+  // Fix mode is prepare's decision, kept where the model cannot change it.
+  assert.deepEqual(JSON.parse(readFileSync(join(box.dir, 'meta', 'fix-pull-requests.json'), 'utf8')), [{ repository: 'acme/orders', number: 12, url: ticketPr12.url, branch: FIX_BRANCH }]);
   const repos = JSON.parse(readFileSync(join(box.dir, 'meta', 'repos.json'), 'utf8'));
-  assert.deepEqual(repos.map((r: any) => [r.repo, r.access, r.base]), [['acme/orders', 'write', FIX_BRANCH], ['acme/types', 'read', 'main']]);
+  assert.deepEqual(repos.map((r: any) => [r.repository, r.access, r.base]), [['acme/orders', 'write', FIX_BRANCH], ['acme/types', 'read', 'main']]);
 
   // The clone starts at the earlier run's commits, on that branch: no new branch.
   const clone = join(box.dir, 'workspace', 'orders');
@@ -360,7 +366,7 @@ test('code: pull requests of the ticket that are not its repositories\' get no t
     [[{ ...ticketPr12, repository: 'acme/web', url: 'https://github.com/acme/web/pull/12' }], /not a repository of the ticket: "acme\/web"/],
     [[{ ...ticketPr12, url: 'https://github.com/acme/other/pull/12' }], /acme\/orders: bad pull request URL/],
     [[{ ...ticketPr12, number: 13 }], /acme\/orders: bad pull request URL/],
-    [[ticketPr12, { ...ticketPr12, repository: 'acme/orders' }], /acme\/orders: more than one open pull request/],
+    [[ticketPr12, { ...ticketPr12, repository: 'acme/orders' }], /acme\/orders: more than one pull request that is not merged/],
   ] as const) {
     instructions = fixInstructions([...pulls]);
     const box = forgeSandbox();
@@ -369,17 +375,36 @@ test('code: pull requests of the ticket that are not its repositories\' get no t
   }
 });
 
-test('code: fix mode needs an open pull request with a usable branch on GitHub', async () => {
+test('code: fix mode pushes only to a branch an agent run made, in the pull request\'s own repository', async () => {
+  const head = openPullRequest12.head;
   for (const [onGitHub, message] of [
-    [{ state: 'closed', merged: true, head: { ref: FIX_BRANCH } }, /https:\/\/github\.com\/acme\/orders\/pull\/12 is merged on GitHub: there is no open pull request to push fixes to/],
-    [{ state: 'closed', merged: false, head: { ref: FIX_BRANCH } }, /pull\/12 is closed on GitHub/],
-    [{ state: 'open', merged: false, head: { ref: '--upload-pack=evil' } }, /pull\/12: bad branch: "--upload-pack=evil"/],
+    [{ ...openPullRequest12, head: { ...head, ref: '--upload-pack=evil' } }, /cannot push fixes to https:\/\/github\.com\/acme\/orders\/pull\/12: bad branch: "--upload-pack=evil"/],
+    // A pull request from a fork whose branch is called main would otherwise send the run to the repository's own main.
+    [{ ...openPullRequest12, head: { ref: 'main', repo: { full_name: 'someone/orders' } } }, /its branch is in "someone\/orders", not in acme\/orders/],
+    [{ ...openPullRequest12, head: { ...head, ref: 'main' } }, /its branch main is the branch it merges into/],
+    [{ ...openPullRequest12, head: { ...head, ref: 'release/1' } }, /its branch release\/1 is not one an agent run pushed \(agent\/\.\.\.\)/],
   ] as const) {
     instructions = fixInstructions([ticketPr12]);
     pullRequest12 = onGitHub;
     const box = forgeSandbox();
     await assert.rejects(prepare(box.settings()), message);
-    assert.ok(!existsSync(join(box.dir, 'workspace', 'orders')));
+    // GitHub was asked with a token that only reads pull requests: no write token was minted.
+    assert.deepEqual(github.requests.filter((r) => r.method === 'POST').map((r) => r.body.permissions), [PULL_REQUEST_READ_PERMISSIONS]);
+    assert.ok(!existsSync(join(box.dir, 'token', 'token')));
+  }
+});
+
+test('code: a pull request closed or merged on GitHub is not fixed: the run is a first build', async () => {
+  // Forge lists a pull request as not merged until it sees the merge, and keeps one that was closed to be redone.
+  for (const onGitHub of [{ ...openPullRequest12, state: 'closed', merged: false }, { ...openPullRequest12, state: 'closed', merged: true }]) {
+    instructions = fixInstructions([ticketPr12], ['acme/orders']);
+    pullRequest12 = onGitHub;
+    const box = forgeSandbox();
+    await prepare(box.settings());
+    const repos = JSON.parse(readFileSync(join(box.dir, 'meta', 'repos.json'), 'utf8'));
+    assert.deepEqual(repos.map((r: any) => [r.repository, r.access, r.base]), [['acme/orders', 'write', 'main']]);
+    assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: join(box.dir, 'workspace', 'orders') }).toString().trim(), BRANCH);
+    assert.equal(readFileSync(join(box.dir, 'meta', 'fix-pull-requests.json'), 'utf8'), '[]');
   }
 });
 
@@ -388,6 +413,6 @@ test('code: a ticket whose pull requests are all merged gets a first build, not 
   const box = forgeSandbox();
   await prepare(box.settings());
   const repos = JSON.parse(readFileSync(join(box.dir, 'meta', 'repos.json'), 'utf8'));
-  assert.deepEqual(repos.map((r: any) => [r.repo, r.access, r.base]), [['acme/orders', 'write', 'main']]);
+  assert.deepEqual(repos.map((r: any) => [r.repository, r.access, r.base]), [['acme/orders', 'write', 'main']]);
   assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: join(box.dir, 'workspace', 'orders') }).toString().trim(), BRANCH);
 });

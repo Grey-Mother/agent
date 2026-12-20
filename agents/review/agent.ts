@@ -7,7 +7,7 @@
 // The agent only comments. Its verdict goes into the result, for whoever runs the factory to act
 // on; it never approves or blocks a pull request on GitHub.
 import { PULL_REQUEST_READ_PERMISSIONS, REVIEW_PERMISSIONS } from '../../src/index.ts';
-import type { AgentType, PrepareContext, RepoRecord, RunContext } from '../../src/index.ts';
+import type { AgentType, PrepareContext, RepoRecord, RunContext, TicketPullRequest } from '../../src/index.ts';
 
 export type Verdict = 'approve' | 'request_changes' | 'comment';
 
@@ -34,7 +34,7 @@ export interface ReviewResult {
 }
 
 interface Target {
-  repo: string;
+  repository: string;
   number: number;
   url: string;
   dir: string;
@@ -44,7 +44,7 @@ interface Target {
 
 // NOTE: a pull request of the ticket, checked
 interface Listed {
-  repo: string;
+  repository: string;
   number: number;
   url: string;
 }
@@ -67,41 +67,47 @@ interface Judged extends ReviewDetails {
   verdict: Verdict;
 }
 
-const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VERDICTS: Verdict[] = ['approve', 'request_changes', 'comment'];
 
-/** The ticket's pull requests decide which repositories get a token, so every entry is checked strictly. */
+const isUnmerged = (pr: TicketPullRequest): boolean => !pr.merged;
+
+/**
+ * The ticket's pull requests decide which repositories get a token, so every entry is checked
+ * strictly. One forge has seen merged is not reviewed again, so it is left out before the checks:
+ * a repository can then have a merged pull request and an open one.
+ */
 function validatePullRequests(ctx: PrepareContext): Listed[] {
-  const list = ctx.ticket.pull_requests;
-  if (!Array.isArray(list) || list.length === 0) return ctx.fail('nothing to review: the ticket has no pull requests (a code run opens them; by hand: --from, --input or --pr)');
+  const list = Array.isArray(ctx.ticket.pull_requests) ? ctx.ticket.pull_requests.filter(isUnmerged) : [];
+  if (list.length === 0) return ctx.fail('nothing to review: the ticket has no pull request that is not merged (a code run opens them; by hand: --from, --input or --pr)');
   const errors: string[] = [];
   const targets: Listed[] = [];
   for (const pr of list) {
-    const repo: unknown = pr?.repository;
+    const repository: unknown = pr?.repository;
     const url: unknown = pr?.url;
-    if (typeof repo !== 'string' || !REPO.test(repo)) {
-      errors.push(`bad repository name: ${JSON.stringify(repo)}`);
+    if (typeof repository !== 'string' || !REPOSITORY.test(repository)) {
+      errors.push(`bad repository name: ${JSON.stringify(repository)}`);
       continue;
     }
-    if ((repo.split('/')[0] as string).toLowerCase() !== ctx.owner.toLowerCase()) {
-      errors.push(`${repo} is not in the ${ctx.owner} organization`);
+    if ((repository.split('/')[0] as string).toLowerCase() !== ctx.owner.toLowerCase()) {
+      errors.push(`${repository} is not in the ${ctx.owner} organization`);
       continue;
     }
-    const prefix = `https://${ctx.settings.githubHost}/${repo}/pull/`.toLowerCase();
+    const prefix = `https://${ctx.settings.githubHost}/${repository}/pull/`.toLowerCase();
     const number = typeof url === 'string' && url.toLowerCase().startsWith(prefix) ? Number(url.slice(prefix.length)) : NaN;
     if (!Number.isInteger(number) || number <= 0 || number !== pr.number) {
-      errors.push(`${repo}: the pull request URL must look like https://${ctx.settings.githubHost}/${repo}/pull/<its number>`);
+      errors.push(`${repository}: the pull request URL must look like https://${ctx.settings.githubHost}/${repository}/pull/<its number>`);
       continue;
     }
-    if (targets.some((t) => t.repo.toLowerCase() === repo.toLowerCase())) errors.push(`${repo}: more than one pull request in the same repository`);
-    else targets.push({ repo, number, url: url as string });
+    if (targets.some((t) => t.repository.toLowerCase() === repository.toLowerCase())) errors.push(`${repository}: more than one pull request in the same repository`);
+    else targets.push({ repository, number, url: url as string });
   }
   if (errors.length) ctx.fail(`cannot review the ticket's pull requests: ${errors.join('; ')}`);
   return targets;
 }
 
-function repoNames(list: Listed[]): string[] {
-  const names: string[] = list.map((pr) => pr.repo.split('/')[1] ?? '');
+function repositoryNames(list: Listed[]): string[] {
+  const names: string[] = list.map((pr) => pr.repository.split('/')[1] ?? '');
 
   return names;
 }
@@ -119,7 +125,7 @@ function stateOf({ details }: Checked): string {
 }
 
 async function readPullRequest(ctx: PrepareContext, tokenFile: string, pr: Listed): Promise<Checked> {
-  const details: PullRequestOnGitHub = await ctx.github(tokenFile, `/repos/${pr.repo}/pulls/${pr.number}`);
+  const details: PullRequestOnGitHub = await ctx.github(tokenFile, `/repos/${pr.repository}/pulls/${pr.number}`);
   const checked: Checked = { pr, details };
 
   return checked;
@@ -127,7 +133,7 @@ async function readPullRequest(ctx: PrepareContext, tokenFile: string, pr: Liste
 
 // NOTE: only GitHub knows which pull requests are merged or closed; the token that asks reads pull requests only and never reaches the agent
 async function openPullRequests(ctx: PrepareContext, listed: Listed[]): Promise<Checked[]> {
-  const token: string = await ctx.mintToken(PULL_REQUEST_READ_PERMISSIONS, repoNames(listed));
+  const token: string = await ctx.mintToken(PULL_REQUEST_READ_PERMISSIONS, repositoryNames(listed));
   const all: Checked[] = await ctx.withTempToken(token, (tokenFile) => Promise.all(listed.map((pr) => readPullRequest(ctx, tokenFile, pr))));
   const open: Checked[] = all.filter(isOpen);
   const skipped: Checked[] = all.filter((one) => !isOpen(one));
@@ -145,7 +151,7 @@ async function checkOut(ctx: PrepareContext, tokenFile: string, { pr, details }:
 
   if (!base) ctx.fail(`${pr.url}: GitHub did not return the base branch`);
 
-  const record: RepoRecord = await ctx.cloneRepo({ tokenFile, repo: pr.repo, access: 'read', base });
+  const record: RepoRecord = await ctx.cloneRepo({ tokenFile, repository: pr.repository, access: 'read', base });
   const cwd: string = `${ctx.settings.workspace}/${record.dir}`;
   const target: Target = { ...pr, dir: record.dir, base, head_sha: details.head?.sha ?? '' };
 
@@ -181,7 +187,7 @@ async function latestReview(ctx: RunContext, target: Target, appLogin: string): 
   const since = Date.parse(ctx.startedAt) - 60_000;
   let found: any | null = null;
   for (let page = 1; page <= 10; page++) {
-    const reviews = await ctx.github(`/repos/${target.repo}/pulls/${target.number}/reviews?per_page=100&page=${page}`);
+    const reviews = await ctx.github(`/repos/${target.repository}/pulls/${target.number}/reviews?per_page=100&page=${page}`);
     if (!Array.isArray(reviews)) break;
     for (const review of reviews) {
       const byApp = typeof review?.user?.login === 'string' && review.user.login.toLowerCase() === appLogin;
@@ -192,11 +198,39 @@ async function latestReview(ctx: RunContext, target: Target, appLogin: string): 
   return found;
 }
 
-// NOTE: the model names the repository as its instructions say, which is `repo` in forge's reviewer prompt and in the image's own
-function writtenFor(reviews: any[], target: Target): any {
-  const written: any = reviews.find((r) => [r?.repository, r?.repo].some((name) => typeof name === 'string' && name.toLowerCase() === target.repo.toLowerCase()));
+// NOTE: an entry of _output/review.json as the model wrote it; its fields are checked before they are used
+type Written = Record<string, unknown>;
+
+function isWritten(value: unknown): value is Written {
+  const written: boolean = typeof value === 'object' && value !== null && !Array.isArray(value);
 
   return written;
+}
+
+function isVerdict(value: unknown): value is Verdict {
+  const verdict: boolean = typeof value === 'string' && VERDICTS.some((known) => known === value);
+
+  return verdict;
+}
+
+// NOTE: the model names the repository as its instructions say: `repository`, or `repo` in forge's reviewer prompt
+function isFor(written: Written, target: Target): boolean {
+  const names: unknown[] = [written.repository, written.repo];
+  const matches: boolean = names.some((name) => typeof name === 'string' && name.toLowerCase() === target.repository.toLowerCase());
+
+  return matches;
+}
+
+function writtenFor(reviews: unknown[], target: Target): Written | undefined {
+  const written: Written | undefined = reviews.filter(isWritten).find((entry) => isFor(entry, target));
+
+  return written;
+}
+
+function summaryOf(written: Written): string {
+  const summary: string = typeof written.summary === 'string' ? written.summary : '';
+
+  return summary;
 }
 
 const review: AgentType = {
@@ -204,7 +238,7 @@ const review: AgentType = {
     const listed: Listed[] = validatePullRequests(ctx);
     const login: string = await ctx.appLogin();
     const open: Checked[] = await openPullRequests(ctx, listed);
-    const names: string[] = repoNames(open.map(({ pr }) => pr));
+    const names: string[] = repositoryNames(open.map(({ pr }) => pr));
 
     // NOTE: who the agent's reviews will be posted as, kept where the agent cannot edit it
     ctx.writeMeta('app-login', login);
@@ -298,18 +332,19 @@ const review: AgentType = {
     const missing: ReviewResult['missing'] = [];
     for (const target of targets) {
       const written = writtenFor(parsed.reviews, target);
+      const verdict: unknown = written?.verdict;
       const posted = await latestReview(ctx, target, appLogin);
       let problem = '';
       if (!posted) problem = 'has no review on GitHub from this run';
       else if (!written) problem = 'has no entry in _output/review.json';
-      else if (!VERDICTS.includes(written.verdict)) problem = `has an unknown verdict in _output/review.json (use: ${VERDICTS.join(', ')})`;
-      if (problem) {
-        missing.push({ repository: target.repo, url: target.url, problem });
+      else if (!isVerdict(verdict)) problem = `has an unknown verdict in _output/review.json (use: ${VERDICTS.join(', ')})`;
+      if (problem || !written || !isVerdict(verdict)) {
+        missing.push({ repository: target.repository, url: target.url, problem });
         ctx.log(`WARNING: ${target.url} ${problem}`);
         continue;
       }
-      judged.push({ repository: target.repo, number: target.number, url: target.url, verdict: written.verdict, summary: String(written.summary ?? ''), review_url: String(posted.html_url ?? '') });
-      ctx.log(`review: ${target.url} -> ${written.verdict}`);
+      judged.push({ repository: target.repository, number: target.number, url: target.url, verdict, summary: summaryOf(written), review_url: String(posted.html_url ?? '') });
+      ctx.log(`review: ${target.url} -> ${verdict}`);
     }
 
     const result: ReviewResult = { reviews: judged.map(toReview), details: judged.map(toDetails), missing };

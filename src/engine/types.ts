@@ -35,6 +35,13 @@ export interface TicketArtifact {
   file: string;
 }
 
+// NOTE: an artifact with its content, as prepare read it from forge or from the previous run's output
+export interface ArtifactContent {
+  type: unknown;
+  name: unknown;
+  content: string;
+}
+
 /**
  * The ticket a run works on, cut down to what a run reads. With forge it is the context of the
  * run's instructions. Without forge, the previous run's output document stands in for it.
@@ -48,6 +55,17 @@ export interface RunTicket {
   // NOTE: only a run started by hand has the next two: forge's ticket names no base branch and no repository to read
   bases?: Record<string, string>;
   reference_repositories?: string[];
+}
+
+// NOTE: what a run starts from, whether forge or the run's input ConfigMap gave it
+export interface RunStart {
+  task: string;
+  // NOTE: empty when the source gives none: the run then keeps the agent type's own
+  systemPrompt: string;
+  // NOTE: empty when the source names none: the run then keeps the model of its deployment
+  model: string;
+  ticket: Omit<RunTicket, 'artifacts'>;
+  artifacts: ArtifactContent[];
 }
 
 export interface Usage {
@@ -94,7 +112,7 @@ export type Access = 'read' | 'write';
 /** A repository cloned for this run. */
 export interface RepoRecord {
   /** owner/name */
-  repo: string;
+  repository: string;
   /** Folder name inside the workspace. */
   dir: string;
   access: Access;
@@ -106,7 +124,8 @@ export interface RepoRecord {
 
 export interface CloneRequest {
   tokenFile: string;
-  repo: string;
+  /** owner/name */
+  repository: string;
   access: Access;
   /** Branch to start from. Default: the repository's default branch. */
   base?: string;
@@ -125,10 +144,10 @@ export interface PrepareContext {
   log(message: string): void;
   fail(message: string): never;
   /**
-   * Mints a 1-hour token for the named repositories (names without the owner). Leave `repos`
+   * Mints a 1-hour token for the named repositories (names without the owner). Leave `repositories`
    * out for every repository the App is installed on. An empty list fails the run.
    */
-  mintToken(permissions: Permissions, repos?: string[]): Promise<string>;
+  mintToken(permissions: Permissions, repositories?: string[]): Promise<string>;
   /** The login the App acts under on GitHub: <app slug>[bot]. */
   appLogin(): Promise<string>;
   /** Hands this token to the agent container. Call it at most once. */

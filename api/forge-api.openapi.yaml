@@ -40,8 +40,9 @@ info:
       prepare container reports the output document with status `failed`.
     - No report may arrive at all. A pod that is killed (out of memory, node lost, the Job's
       deadline) reports nothing. Whoever creates the Jobs must watch them for that case.
-    - The client retries a call up to 3 times on a network error or a 5xx answer, so the same
-      report can arrive more than once. Treat `runId` as the idempotency key: answer a repeated
+    - The client retries a call up to 3 times on a network error or a 5xx answer, and the
+      report that ends a run up to 8 times over about half a minute, so the same report can
+      arrive more than once. Treat `runId` as the idempotency key: answer a repeated
       status, and any report on a run that has already ended, with 200 and change nothing. The
       same goes for call 4, where a lost answer leaves an artifact that no report names.
     - A 4xx answer is not retried. On calls 1 to 3 it stops the run before any model is called.
@@ -77,17 +78,9 @@ paths:
         - $ref: '#/components/parameters/requestId'
       responses:
         '200':
-          description: |
-            Everything the run starts from. The client refuses an answer without a `task` or
-            without `context.ticket.repositories`, and stops the run.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RunInstructions' }
+          $ref: '#/components/responses/RunInstructions'
         '404':
-          description: |
-            The run has no instructions: forge does not know it, it has already ended, or its
-            ticket is done or cancelled. The run fails without calling a model, so a pod that
-            starts late does not repeat finished work.
+          $ref: '#/components/responses/NoInstructions'
   /v1/artifacts:
     post:
       operationId: createArtifact
@@ -107,15 +100,9 @@ paths:
             schema: { $ref: '#/components/schemas/CreateArtifact' }
       responses:
         '201':
-          description: The saved artifact. The client reads only `id`.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Artifact' }
+          $ref: '#/components/responses/CreatedArtifact'
         '400':
-          description: |
-            A field is missing or over its limit (a name of 300 characters, a content of 1 MB).
-            The run ends as `failed` with this answer as its reason; the rest of its result is
-            still reported.
+          $ref: '#/components/responses/ArtifactRefused'
   /v1/artifacts/{artifactId}:
     get:
       operationId: getArtifactById
@@ -130,12 +117,9 @@ paths:
         - $ref: '#/components/parameters/userId'
       responses:
         '200':
-          description: The artifact. The client reads only `content`, and writes it to a file for the agent.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Artifact' }
+          $ref: '#/components/responses/Artifact'
         '4XX':
-          description: The run fails before any token is minted or any model is called.
+          $ref: '#/components/responses/ArtifactNotRead'
   /v1/tickets/{ticketId}/runs/{runId}:
     patch:
       operationId: reportRun
@@ -186,11 +170,45 @@ paths:
           $ref: '#/components/responses/Busy'
 components:
   responses:
+    RunInstructions:
+      description: |
+        Everything the run starts from. The client stops the run on an answer it cannot use: one
+        without a `task` or without `context.ticket.repositories`, a `model` that is not one plain
+        word, an artifact id that is not one, or more than 20 artifacts.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RunInstructions' }
+    NoInstructions:
+      description: |
+        The run has no instructions: forge does not know it, it has already ended, or its
+        ticket is done or cancelled. The run fails without calling a model, so a pod that
+        starts late does not repeat finished work.
+    CreatedArtifact:
+      description: The saved artifact. The client reads only `id`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Artifact' }
+    ArtifactRefused:
+      description: |
+        A field is missing or over its limit (a name of 300 characters, a content of 1 MB).
+        The run ends as `failed` with this answer as its reason. The rest of its result is
+        still reported, with the artifacts forge saved before this one.
+    Artifact:
+      description: |
+        The artifact. The client reads only `content`, and writes it to a file for the agent. It
+        stops the run on a content over 1 MB.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Artifact' }
+    ArtifactNotRead:
+      description: The run fails before any token is minted or any model is called.
     Run:
       description: |
         The run as forge has it now. Recorded, or already known: a repeated status and a report
         on a run that has ended change nothing and answer the run as it is stored. The client
-        compares `status` with what it sent. Forge records a succeeded run as `failed` when it
+        compares `status` with what it sent. After a `running` report, a status other than
+        `running` means forge already ended the run (a cancelled ticket, a timeout): the work
+        does not start, and the run exits with an error. Forge records a succeeded run as `failed` when it
         cannot use its result (a code run without pull requests it may take, a review run
         without verdicts); the run then exits with an error. When a review approves a ticket of
         risk R0, forge merges before it answers, so this answer waits for GitHub.
@@ -245,14 +263,14 @@ components:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
       description: The ID forge knows the ticket by, the ticket's UUID.
-      examples: [35c396a1-bff2-46c2-9354-3b5216996597, FAC-12]
+      examples: [35c396a1-bff2-46c2-9354-3b5216996597]
     RunId:
       type: string
       pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
       description: |
         The ID forge gave the run, a UUID. Also the name of the run's Kubernetes Job and the suffix
         of its branch, `agent/<run id>`. A lowercase UUID fits the pattern.
-      examples: [5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30, code-20261205-101500-a3f2]
+      examples: [5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30]
     AgentType:
       type: string
       pattern: '^[a-z][a-z0-9-]*$'
@@ -310,8 +328,9 @@ components:
           type: array
           description: |
             The ticket's pull requests; left out until a code run opened one. A review run
-            reviews those still open on GitHub. A code run that finds one without `merged` is a
-            fix run: it pushes to that pull request's branch and opens no new one.
+            reviews those without `merged` that are still open on GitHub. A code run asks GitHub
+            about those without `merged`: when one is still open it is a fix run, which pushes to
+            that pull request's branch and opens no new one.
           items: { $ref: '#/components/schemas/TicketPullRequest' }
         artifacts:
           type: array
@@ -332,11 +351,13 @@ components:
       description: An artifact of the ticket, without its content.
       required: [id, type, name]
       properties:
-        id: { type: string, format: uuid }
+        id: { type: string, format: uuid, description: The client refuses an id that is not one plain word. }
         type:
           type: string
           enum: [plan, design, data, link]
-          description: The client files a type it does not know as `data`.
+          description: |
+            The client files a type it does not know as `data`, and so a `link` whose content
+            is not an `http://` or `https://` address.
         name: { type: string }
     CreateArtifact:
       type: object
@@ -521,7 +542,7 @@ components:
       type: object
       required: [branch, pull_requests, unpublished]
       properties:
-        branch: { type: string, examples: [agent/code-20261205-101500-a3f2] }
+        branch: { type: string, examples: [agent/5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30] }
         pull_requests:
           type: array
           description: |

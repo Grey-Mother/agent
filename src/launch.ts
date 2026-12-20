@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { DEFAULT_MODEL_KEY, TEMPLATE_CONFIGMAP, TEMPLATE_KEY, manualPlan, manualPullRequests, newRunId, renderJob } from './engine/job-template.ts';
 import { Fatal, fail } from './engine/log.ts';
 import { extractOutputDocument, parseOutputDocument } from './engine/output.ts';
-import { AGENT_TYPE, RUN_ID } from './engine/settings.ts';
+import { AGENT_TYPE, DEFAULT_LLM_MODEL, RUN_ID } from './engine/settings.ts';
 import type { OutputDocument } from './engine/types.ts';
 
 const USAGE = `Start an agent run and follow it.
@@ -18,14 +18,15 @@ const USAGE = `Start an agent run and follow it.
   agent-launch review --from <code-run-id>                 review the pull requests of that run
   agent-launch review --pr https://github.com/acme/orders/pull/12 --task "..."
   agent-launch <type> --ticket <id> --run-id <id>          with forge: a run it already knows;
-                                                           everything the run needs comes from it
+                                                           what the run needs comes from it
   agent-launch output <run-id>                             print a finished run's output document
 
 The first argument is the agent type: plan, code, review, or one you added.
 
 Options:
   --task "text"            what to do (or --task-file <path>). Optional with --from and --input:
-                           the run then continues the previous agent's task.
+                           the run then continues the previous agent's task. With --ticket it
+                           replaces forge's task for this run; leave it out to use forge's.
   --from <run-id>          give this run the output of an earlier run, read from its pod log
   --input <file>           the same, from a saved output document
   --repo org/name[@base]   code without a plan: change this repository (repeatable)
@@ -34,7 +35,8 @@ Options:
   --ticket <id>            the ticket this run belongs to
   --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created
-  --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel).
+  --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel,
+                           which is claude-opus-5-5 unless you changed it).
                            With forge, the model its instructions name wins
   -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother
   --template-file <path>   read the Job template from a file and not from the cluster
@@ -182,8 +184,7 @@ async function main(): Promise<void> {
   let task = values['task-file'] ? readFileSync(values['task-file'], 'utf8') : (values.task ?? '');
   const runId = values['run-id'] ?? newRunId(agentType);
   const { template, defaultModel } = loadTemplate(values['template-file']);
-  const model = values.model ?? defaultModel;
-  if (!model) fail('no model: pass --model, or set llm.defaultModel in the Helm chart');
+  const model = values.model || defaultModel || DEFAULT_LLM_MODEL;
   const job = renderJob(template, { runId, agentType, model, ticketId: values.ticket ?? '' });
   if (values['dry-run']) {
     process.stdout.write(job);

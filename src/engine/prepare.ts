@@ -13,27 +13,19 @@ import { git } from './exec.ts';
 import { appLogin, mintToken, revokeToken } from './github-app.ts';
 import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
-import { isRecord, isSucceeded, parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
+import { isListOf, isRecord, isSucceeded, isText, parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
 import { MODEL_FILE, SYSTEM_PROMPT_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import { checkForge, fetchArtifactContent, fetchInstructions, forgeEnabled, isTicketPullRequest, reportEnded } from './forge-api.ts';
-import type { ArtifactReference, RunInstructions } from './forge-api.ts';
+import type { ArtifactReference, InstructionsTicket, RunInstructions } from './forge-api.ts';
 import { writeTicketArtifacts } from './ticket-artifacts.ts';
-import type { ArtifactContent } from './ticket-artifacts.ts';
-import type { CloneRequest, OutputDocument, PrepareContext, RepoRecord, RunTicket, TicketPullRequest } from './types.ts';
+import type { ArtifactContent, CloneRequest, OutputDocument, PrepareContext, RepoRecord, RunStart, RunTicket, TicketPullRequest } from './types.ts';
 
-// NOTE: what a run starts from, whether forge or the run's input ConfigMap gave it
-interface RunStart {
-  task: string;
-  // NOTE: empty when the source gives none: the run then keeps the agent type's own
-  systemPrompt: string;
-  // NOTE: empty when the source names none: the run then keeps the model of its deployment
-  model: string;
-  ticket: Omit<RunTicket, 'artifacts'>;
-  artifacts: ArtifactContent[];
-}
+// NOTE: what the previous run's output document stands in for, without forge
+type StandIn = Pick<RunStart, 'ticket' | 'artifacts'>;
 
 const REPO_DIR = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const EMPTY_START: RunStart = { task: '', systemPrompt: '', model: '', ticket: { repositories: [], pull_requests: [] }, artifacts: [] };
 
 function readTrimmed(file: string): string {
   return readFileSync(file, 'utf8').trim();
@@ -50,31 +42,25 @@ async function readArtifact(settings: Settings, { id, type, name }: ArtifactRefe
 async function startFromForge(settings: Settings): Promise<RunStart> {
   const instructions: RunInstructions = await fetchInstructions(settings);
   const { task, model = '', system_prompt: systemPrompt = '' }: RunInstructions = instructions;
-  const { repositories, pull_requests: pullRequests = [], artifacts: listed = [] } = instructions.context.ticket;
-  const artifacts: ArtifactContent[] = [];
-
-  // NOTE: one at a time, in the ticket's order: at most 20, each up to 1 MB
-  for (const reference of listed) {
-    const artifact: ArtifactContent = await readArtifact(settings, reference);
-
-    artifacts.push(artifact);
-  }
-
+  const { repositories, pull_requests: pullRequests = [], artifacts: listed = [] }: InstructionsTicket = instructions.context.ticket;
+  // NOTE: all at once: fetchInstructions refused a list over forge's 20, and the answers keep the ticket's order
+  const reads: Promise<ArtifactContent>[] = listed.map((reference) => readArtifact(settings, reference));
+  const artifacts: ArtifactContent[] = await Promise.all(reads);
   const start: RunStart = { task, systemPrompt, model, ticket: { repositories, pull_requests: pullRequests }, artifacts };
 
   return start;
-}
-
-function isText(value: unknown): value is string {
-  const text: boolean = typeof value === 'string';
-
-  return text;
 }
 
 function isArtifactContent(value: unknown): value is ArtifactContent {
   const artifact: boolean = isRecord(value) && isText(value.content);
 
   return artifact;
+}
+
+function isBases(value: unknown): value is Record<string, string> {
+  const bases: boolean = isRecord(value) && isListOf(Object.values(value), isText);
+
+  return bases;
 }
 
 function listIn(result: Record<string, unknown>, name: string): unknown[] {
@@ -88,7 +74,7 @@ function listIn(result: Record<string, unknown>, name: string): unknown[] {
 function repositoriesIn(result: Record<string, unknown>, name: string): string[] {
   const list: unknown[] = listIn(result, name);
 
-  if (!list.every(isText)) return fail(`the input (input.json) is not usable: result.${name} is not a list of owner/name`);
+  if (!isListOf(list, isText)) return fail(`the input (input.json) is not usable: result.${name} is not a list of owner/name`);
 
   return list;
 }
@@ -96,7 +82,7 @@ function repositoriesIn(result: Record<string, unknown>, name: string): string[]
 function pullRequestsIn(result: Record<string, unknown>): TicketPullRequest[] {
   const list: unknown[] = listIn(result, 'pull_requests');
 
-  if (!list.every(isTicketPullRequest)) return fail('the input (input.json) is not usable: each of result.pull_requests needs a repository, a number and a url');
+  if (!isListOf(list, isTicketPullRequest)) return fail('the input (input.json) is not usable: each of result.pull_requests needs a repository, a number and a url');
 
   return list;
 }
@@ -104,11 +90,20 @@ function pullRequestsIn(result: Record<string, unknown>): TicketPullRequest[] {
 function basesIn(result: Record<string, unknown>): Record<string, string> {
   const bases: unknown = result.bases ?? {};
 
-  if (!isRecord(bases) || !Object.values(bases).every(isText)) return fail('the input (input.json) is not usable: result.bases is not a map of owner/name to a branch');
+  if (!isBases(bases)) return fail('the input (input.json) is not usable: result.bases is not a map of owner/name to a branch');
 
-  const checked: Record<string, string> = Object.fromEntries(Object.entries(bases).filter((entry): entry is [string, string] => isText(entry[1])));
+  return bases;
+}
 
-  return checked;
+// NOTE: an artifact needs its content to become a file; one without it is left out, and the log says how many
+function artifactsIn(result: Record<string, unknown>): ArtifactContent[] {
+  const list: unknown[] = listIn(result, 'artifacts');
+  const artifacts: ArtifactContent[] = list.filter(isArtifactContent);
+  const dropped: number = list.length - artifacts.length;
+
+  if (dropped) log(`WARNING: left out ${dropped} artifact(s) of the input (input.json) that have no content`);
+
+  return artifacts;
 }
 
 /**
@@ -116,7 +111,7 @@ function basesIn(result: Record<string, unknown>): Record<string, string> {
  * repositories and plan, a code run's pull requests. What a run made (result.artifacts, with
  * content) reaches the next one as the ticket's artifacts would.
  */
-function ticketOf(document: OutputDocument): Pick<RunStart, 'ticket' | 'artifacts'> {
+function ticketOf(document: OutputDocument): StandIn {
   const result: Record<string, unknown> = isRecord(document.result) ? document.result : {};
   const ticket: RunStart['ticket'] = {
     repositories: repositoriesIn(result, 'repositories'),
@@ -124,8 +119,8 @@ function ticketOf(document: OutputDocument): Pick<RunStart, 'ticket' | 'artifact
     bases: basesIn(result),
     reference_repositories: repositoriesIn(result, 'reference_repositories'),
   };
-  const artifacts: ArtifactContent[] = listIn(result, 'artifacts').filter(isArtifactContent);
-  const stood: Pick<RunStart, 'ticket' | 'artifacts'> = { ticket, artifacts };
+  const artifacts: ArtifactContent[] = artifactsIn(result);
+  const stood: StandIn = { ticket, artifacts };
 
   return stood;
 }
@@ -133,11 +128,11 @@ function ticketOf(document: OutputDocument): Pick<RunStart, 'ticket' | 'artifact
 // NOTE: a run started by hand: its input ConfigMap may hold the previous run's output as input.json
 function startFromInput(settings: Settings): RunStart {
   const file: string = join(settings.runInputDir, 'input.json');
-  const empty: RunStart = { task: '', systemPrompt: '', model: '', ticket: { repositories: [], pull_requests: [] }, artifacts: [] };
 
-  if (!existsSync(file)) return empty;
+  if (!existsSync(file)) return EMPTY_START;
 
-  const document: OutputDocument = parseOutputDocument(readFileSync(file, 'utf8'), 'the input (input.json)');
+  const text: string = readFileSync(file, 'utf8');
+  const document: OutputDocument = parseOutputDocument(text, 'the input (input.json)');
 
   if (!isSucceeded(document.status)) {
     fail(`the previous run did not succeed (run ${document.run_id}, status: ${document.status}); refusing to continue from it`);
@@ -145,9 +140,81 @@ function startFromInput(settings: Settings): RunStart {
 
   log(`input: output of a previous '${document.agent_type}' run (${document.run_id})`);
 
-  const start: RunStart = { ...empty, task: document.task, ...ticketOf(document) };
+  const stood: StandIn = ticketOf(document);
+  const start: RunStart = { ...EMPTY_START, task: document.task, ...stood };
 
   return start;
+}
+
+// NOTE: forge is asked before any token is minted: it has no instructions for a run that has ended, so a pod that starts late stops here
+async function loadStart(settings: Settings): Promise<RunStart> {
+  if (!forgeEnabled(settings)) return startFromInput(settings);
+
+  const start: RunStart = await startFromForge(settings);
+
+  return start;
+}
+
+// NOTE: a task given with the request (the run's input ConfigMap) wins over the one that came with the input, forge's included: it is how a person gives a run other words
+function taskOf(settings: Settings, start: RunStart): string {
+  const file: string = join(settings.runInputDir, 'task');
+  const given: string = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const task: string = given.trim() ? given : start.task;
+
+  return task;
+}
+
+// NOTE: forge's system prompt replaces the agent type's own and the ConfigMap's, and its model the deployment's; without one the run keeps those
+function saveInstructions(settings: Settings, { systemPrompt, model }: RunStart): void {
+  const promptFile: string = join(settings.metaDir, SYSTEM_PROMPT_FILE);
+  const modelFile: string = join(settings.metaDir, MODEL_FILE);
+
+  if (systemPrompt.trim()) {
+    writeFileSync(promptFile, systemPrompt);
+    log(`system prompt: from forge's instructions (${systemPrompt.length} characters)`);
+  }
+
+  if (model) {
+    writeFileSync(modelFile, model);
+    log(`model: ${model}, from forge's instructions`);
+  }
+}
+
+// NOTE: writes what the agent container reads back (the task, the ticket, forge's system prompt and model) and the ticket's artifacts as files
+function saveStart(settings: Settings, start: RunStart, task: string): RunTicket {
+  const taskFile: string = join(settings.metaDir, TASK_FILE);
+  const ticketFile: string = join(settings.metaDir, TICKET_FILE);
+  const artifacts: RunTicket['artifacts'] = writeTicketArtifacts(settings, start.artifacts);
+  const ticket: RunTicket = { ...start.ticket, artifacts };
+  const saved: string = JSON.stringify(ticket, null, 2);
+
+  writeFileSync(taskFile, task);
+  saveInstructions(settings, start);
+  writeFileSync(ticketFile, saved);
+  log(`ticket: ${ticket.repositories.length} repositories, ${ticket.pull_requests.length} pull request(s), ${ticket.artifacts.length} artifact(s)`);
+
+  return ticket;
+}
+
+function isDoc(file: string): boolean {
+  const doc: boolean = file.endsWith('.md');
+
+  return doc;
+}
+
+// NOTE: the organization's own docs (architecture, conventions), from the ConfigMap org-context into the workspace
+function copyContextDocs(settings: Settings): void {
+  const files: string[] = existsSync(settings.contextSrcDir) ? readdirSync(settings.contextSrcDir) : [];
+  const docs: string[] = files.filter(isDoc);
+
+  for (const file of docs) {
+    const from: string = join(settings.contextSrcDir, file);
+    const to: string = join(settings.contextDir, file);
+
+    cpSync(from, to, { dereference: true });
+  }
+
+  log(`organization context: ${docs.length} doc(s)`);
 }
 
 // NOTE: a failure here must not fail the run: the token expires within the hour anyway, and the log says so
@@ -166,14 +233,14 @@ function createContext(settings: Settings, owner: string, task: string, ticket: 
   const tokenDir = dirname(settings.githubTokenFile);
 
   const cloneRepo = async (request: CloneRequest): Promise<RepoRecord> => {
-    const dir = request.repo.split('/').pop() ?? '';
-    if (!REPO_DIR.test(dir) || dir === '.git') fail(`cannot clone ${request.repo}: unusable repository name`);
+    const dir = request.repository.split('/').pop() ?? '';
+    if (!REPO_DIR.test(dir) || dir === '.git') fail(`cannot clone ${request.repository}: unusable repository name`);
     const target = join(settings.workspace, dir);
     if (existsSync(target)) fail(`two repositories would both be cloned into ${target}`);
-    log(`cloning ${request.repo} (${request.access})${request.base ? ` from ${request.base}` : ''}`);
+    log(`cloning ${request.repository} (${request.access})${request.base ? ` from ${request.base}` : ''}`);
     const auth = { tokenFile: request.tokenFile, host: settings.githubHost };
     await git(
-      ['clone', '--quiet', '--depth', '50', ...(request.base ? ['--branch', request.base] : []), `${settings.gitBaseUrl}/${request.repo}.git`, target],
+      ['clone', '--quiet', '--depth', '50', ...(request.base ? ['--branch', request.base] : []), `${settings.gitBaseUrl}/${request.repository}.git`, target],
       auth,
     );
     const base = request.base ?? (await git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: target }));
@@ -181,7 +248,7 @@ function createContext(settings: Settings, owner: string, task: string, ticket: 
     // --depth made the clone single-branch; let fetch and push track any branch.
     await git(['remote', 'set-branches', 'origin', '*'], { cwd: target });
     if (request.createBranch ?? request.access === 'write') await git(['checkout', '--quiet', '-b', settings.branch], { cwd: target });
-    const record: RepoRecord = { repo: request.repo, dir, access: request.access, base, baseSha };
+    const record: RepoRecord = { repository: request.repository, dir, access: request.access, base, baseSha };
     writeFileSync(join(settings.metaDir, 'repos.json'), JSON.stringify([...readRepos(settings.metaDir), record], null, 2));
     return record;
   };
@@ -201,13 +268,13 @@ function createContext(settings: Settings, owner: string, task: string, ticket: 
         return fail(`could not read the GitHub App's login: ${(err as Error).message}`);
       }
     },
-    async mintToken(permissions, repos) {
+    async mintToken(permissions, repositories) {
       if (!existsSync(appFile('private-key.pem'))) fail(`GitHub App key not found in ${settings.githubAppDir} (the github-app Secret)`);
       try {
         const minted = await mintToken({
           apiUrl: settings.githubApiUrl,
           owner,
-          repos,
+          repositories,
           appId: readTrimmed(appFile('app-id')),
           privateKey: readFileSync(appFile('private-key.pem'), 'utf8'),
           permissions,
@@ -266,46 +333,20 @@ async function prepareRun(settings: Settings): Promise<void> {
   const owner = existsSync(ownerFile) ? readTrimmed(ownerFile) : '';
   writeFileSync(join(settings.metaDir, 'owner'), owner);
 
-  // 1. What the run starts from. Forge is asked before any token is minted: it has no
-  // instructions for a run that has ended, so a pod that starts late stops here.
-  const start: RunStart = forgeEnabled(settings) ? await startFromForge(settings) : startFromInput(settings);
-  const taskFile = join(settings.runInputDir, 'task');
-  const given = existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '';
-  // A task given with the request (the run's input ConfigMap) wins over the one that came with the input.
-  const task = given.trim() ? given : start.task;
-  writeFileSync(join(settings.metaDir, TASK_FILE), task);
-
-  // NOTE: forge's system prompt replaces the agent type's own and the ConfigMap's; without one the run keeps those
-  if (start.systemPrompt.trim()) {
-    writeFileSync(join(settings.metaDir, SYSTEM_PROMPT_FILE), start.systemPrompt);
-    log(`system prompt: from forge's instructions (${start.systemPrompt.length} characters)`);
-  }
-  if (start.model) {
-    writeFileSync(join(settings.metaDir, MODEL_FILE), start.model);
-    log(`model: ${start.model}, from forge's instructions`);
-  }
-
-  const ticket: RunTicket = { ...start.ticket, artifacts: writeTicketArtifacts(settings, start.artifacts) };
-  writeFileSync(join(settings.metaDir, TICKET_FILE), JSON.stringify(ticket, null, 2));
-  log(`ticket: ${ticket.repositories.length} repositories, ${ticket.pull_requests.length} pull request(s), ${ticket.artifacts.length} artifact(s)`);
+  // 1. What the run starts from: its task, forge's system prompt and model, and its ticket.
+  const start: RunStart = await loadStart(settings);
+  const task: string = taskOf(settings, start);
+  const ticket: RunTicket = saveStart(settings, start, task);
 
   // 2. Organization context docs.
-  let docs = 0;
-  if (existsSync(settings.contextSrcDir)) {
-    for (const file of readdirSync(settings.contextSrcDir)) {
-      if (!file.endsWith('.md')) continue;
-      cpSync(join(settings.contextSrcDir, file), join(settings.contextDir, file), { dereference: true });
-      docs++;
-    }
-  }
-  log(`organization context: ${docs} doc(s)`);
+  copyContextDocs(settings);
 
   // 3. What this agent type needs.
   await agent.prepare(createContext(settings, owner, task, ticket));
 
   if (existsSync(settings.githubTokenFile)) chmodSync(settings.githubTokenFile, 0o440);
   else log('note: this agent type has no GitHub token');
-  log(`prepared: ${readRepos(settings.metaDir).length} repo(s) cloned`);
+  log(`prepared: repositories cloned: ${readRepos(settings.metaDir).length}`);
 }
 
 /**

@@ -59,15 +59,18 @@ Call 1 returns everything the run needs to start, and **forge decides all of it*
 |---|---|
 | `task` | The first message the agent gets. Forge words it from the ticket and its pipeline: a build task carries the plan, and a run that follows a "changes requested" decision carries the comments. Whoever starts the Job never writes task text |
 | `system_prompt` | Who the agent is. It **replaces** the agent type's own system prompt: the one in the image, and the one in your Helm values. Forge always sends it; a run that gets none keeps the agent type's own |
-| `model` | The model the run uses, in place of the one of its deployment (`LLM_MODEL`). Left out when the ticket's pipeline names none; the run then keeps its deployment's. The LLM gateway must offer it, or the run fails before the model is called |
+| `model` | The model the run uses, in place of the default. The default is `claude-opus-5-5`, or what your deployment sets (`llm.defaultModel`, which becomes `LLM_MODEL`). Left out when the ticket's pipeline names none; the run then uses the default. The LLM gateway must offer the model, or the run fails before it is called |
 | `context.ticket.repositories` | The repositories the ticket's work is in, `owner/name`. A plan run sets them (see below). A code run gets a write token for exactly these |
-| `context.ticket.pull_requests` | The ticket's pull requests, once a code run opened them; `merged` once one is merged. A review run reviews them. A code run that finds one not merged is a **fix run**: it pushes to that pull request's branch and opens no new one |
+| `context.ticket.pull_requests` | The ticket's pull requests, once a code run opened them; `merged` once one is merged. A review run reviews the ones not merged. A code run asks GitHub about the ones not merged: when one is still open it is a **fix run**, which pushes to that pull request's branch and opens no new one |
 | `context.ticket.artifacts` | The ticket's artifacts, without their content: see [Artifacts](#artifacts) |
 
 The system prompt is one text forge assembles from the ticket's pipeline: the worker's own
 instructions in a `<worker>` block, then a `<check>` or an `<advisor>` block for each agent the
 worker is to start as a subagent, then the `<skill>` blocks they name. The engine installs it
 as it is.
+
+The engine refuses instructions it cannot use, and stops the run: a `model` that is not one
+plain word, an artifact id that is not one, or more than 20 artifacts.
 
 Forge answers 404 when the run has no instructions: it does not know the run, the run has
 already ended, or its ticket is done or cancelled. The run then fails before any token is
@@ -102,8 +105,10 @@ content. The prepare container reads each one (call 2) and writes it to a file:
 - `_input/artifacts.md` lists them (type, name, file), and the agent's prompt gets a line about it.
 - A ticket without artifacts adds nothing: no file and no line in the prompt.
 
-So the agent reads files and never calls forge itself. An artifact forge does not return stops
-the run in prepare.
+So the agent reads files and never calls forge itself. An artifact forge does not return, or
+one over forge's 1 MB, stops the run in prepare. A `link` whose content is not an `http://` or
+`https://` address is filed as `data`, because the agent is told that a link's file holds an
+address.
 
 **What a run hands over.** An agent type returns what the run made from its `result` hook
 ([agent-types.md](agent-types.md)), with its content. The engine saves each one in forge first
@@ -123,7 +128,10 @@ run.
 - A `content` is at most 1 MB and a `name` at most 300 characters. When forge does not save an
   artifact, the run ends as `failed` with forge's answer as the reason, and the rest of its
   result is still reported: without the plan on the ticket, the next run would have nothing to
-  follow.
+  follow. The artifacts forge saved before that one are still named in the report, so they are
+  attached and not left behind.
+- A run that failed for another reason (a timeout, a model error) hands over nothing: a plan
+  cut short must not become the ticket's plan.
 - An artifact that was saved but whose report never arrived stays in forge, attached to no
   ticket.
 
@@ -174,13 +182,18 @@ until forge times it out:
 
 ## What forge must expect
 
+- **An answer to `running` that is not `running`.** Forge answers 200 and changes nothing for a
+  run it has already ended, for example when the ticket was cancelled after prepare. Its answer
+  is the run as it has it, so the agent container reads the status: anything but `running`
+  stops the run before the model is called.
 - **An end without `running`.** When preparation fails, the agent container never starts. The
   prepare container then reports the output document with status `failed`. The same happens when
   the LLM gateway check fails.
 - **No report at all.** A pod that is killed (out of memory, node lost, the Job's deadline)
   reports nothing. Whoever creates the Jobs must watch them for that case.
 - **The same report twice.** The client retries up to 3 times on a network error or a 5xx
-  answer. Treat the run ID as the idempotency key: answer a repeated status, and any report on a
+  answer, and the report that ends a run up to 8 times over about half a minute: it carries the
+  work of a whole run. Treat the run ID as the idempotency key: answer a repeated status, and any report on a
   run that has already ended, with 200 and change nothing.
 - **A 4xx answer is final.** On calls 1 to 3 it stops the run before any model is called. On
   call 4 the run ends as `failed`. On call 5 the run exits with an error; the output document is

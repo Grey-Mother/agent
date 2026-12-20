@@ -22,6 +22,14 @@ switch (scenario) {
     writeFileSync('_output/plan.md', '## Goal\nAdd an order status endpoint.\n');
     writeFileSync('_output/plan.json', process.env.FAKE_PLAN_JSON);
     break;
+  case 'plan-cut-short':
+    // The plan is half written when the model fails.
+    mkdirSync('_output', { recursive: true });
+    writeFileSync('_output/plan.md', '## Goal\nAdd an ord');
+    writeFileSync('_output/plan.json', process.env.FAKE_PLAN_JSON);
+    emit({ type: 'error', error: { message: 'model overloaded' } });
+    process.exit(1);
+    break;
   case 'code':
   case 'code-unpushed':
   case 'code-fake-remote':
@@ -38,7 +46,8 @@ switch (scenario) {
     break;
   case 'review':
     mkdirSync('_output', { recursive: true });
-    writeFileSync('_output/review.json', JSON.stringify({ reviews: [{ repo: 'acme/orders', verdict: 'request_changes', summary: 'Missing a test.' }] }));
+    // The repository's field is `repo` in forge's reviewer prompt and `repository` in the image's own.
+    writeFileSync('_output/review.json', JSON.stringify({ reviews: [{ [process.env.FAKE_REVIEW_FIELD ?? 'repo']: 'acme/orders', verdict: 'request_changes', summary: 'Missing a test.' }] }));
     break;
   case 'error':
     emit({ type: 'error', error: { message: 'model overloaded' } });

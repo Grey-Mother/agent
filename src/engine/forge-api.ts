@@ -8,7 +8,8 @@
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
 // remembering to make them.
 import { fail, log } from './log.ts';
-import { isRecord, isSucceeded } from './output.ts';
+import { isListOf, isRecord, isSucceeded, isText } from './output.ts';
+import { MODEL } from './settings.ts';
 import type { OutputDocument, RunArtifact, RunStatus, TicketPullRequest } from './types.ts';
 import type { Settings } from './settings.ts';
 
@@ -41,6 +42,12 @@ export interface SavedArtifact {
   id: string;
 }
 
+// NOTE: what a run's artifacts became in forge: the ones it saved, and why it stopped when one was not
+export interface SavedArtifacts {
+  saved: SavedArtifact[];
+  error: string;
+}
+
 // NOTE: the run as forge has it after a report
 export interface ForgeRun {
   status: string;
@@ -48,6 +55,14 @@ export interface ForgeRun {
 }
 
 const ATTEMPTS = 3;
+// NOTE: the report that ends a run carries an hour of work, so it is tried for about half a minute before the run gives up
+const REPORT_ATTEMPTS: number = 8;
+const ARTIFACTS_PATH: string = '/v1/artifacts';
+// NOTE: forge's limits: a ticket holds 20 artifacts, and an artifact's content is at most 1 MB
+const MAX_TICKET_ARTIFACTS: number = 20;
+const MAX_ARTIFACT_CONTENT: number = 1048576;
+// NOTE: an id becomes part of a path, so it is one plain word; forge's ids are UUIDs
+const ARTIFACT_ID: RegExp = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 // NOTE: what forge asks an agent to send as the user who makes a request; the run routes take no user
 const AGENT_USER: Record<string, string> = { 'X-User-Id': '*' };
 // NOTE: the answers of a run report that are followed by one more report
@@ -66,10 +81,10 @@ export function checkForge(settings: Settings): void {
 }
 
 // NOTE: every call carries the run's ID as X-Request-Id: forge requires it, and its logs follow a run by it
-async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}, attempts: number = ATTEMPTS): Promise<Response> {
   const url = `${settings.forgeApiUrl}${path}`;
   let lastError = '';
-  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       const res = await fetch(url, {
         method,
@@ -88,9 +103,9 @@ async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', pat
     } catch (err) {
       lastError = (err as Error).message;
     }
-    if (attempt < ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+    if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
   }
-  return fail(`forge ${method} ${path} failed after ${ATTEMPTS} attempts: ${lastError}`);
+  return fail(`forge ${method} ${path} failed after ${attempts} attempts: ${lastError}`);
 }
 
 function runPath(settings: Settings): string {
@@ -98,7 +113,7 @@ function runPath(settings: Settings): string {
 }
 
 function artifactPath(id: string): string {
-  const path: string = `/v1/artifacts/${encodeURIComponent(id)}`;
+  const path: string = `${ARTIFACTS_PATH}/${encodeURIComponent(id)}`;
 
   return path;
 }
@@ -128,26 +143,21 @@ function parseJson(text: string): unknown {
   }
 }
 
-function isText(value: unknown): value is string {
-  const text: boolean = typeof value === 'string';
-
-  return text;
-}
-
 function isOptionalText(value: unknown): value is string | undefined {
   const optional: boolean = value === undefined || isText(value);
 
   return optional;
 }
 
-function isListOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
-  const list: boolean = Array.isArray(value) && value.every(isItem);
-
-  return list;
-}
-
 function isOptionalListOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] | undefined {
   const optional: boolean = value === undefined || isListOf(value, isItem);
+
+  return optional;
+}
+
+// NOTE: the model's name reaches OpenCode's arguments and the log, so anything but one plain word is refused
+function isOptionalModel(value: unknown): value is string | undefined {
+  const optional: boolean = value === undefined || (isText(value) && MODEL.test(value));
 
   return optional;
 }
@@ -159,7 +169,7 @@ export function isTicketPullRequest(value: unknown): value is TicketPullRequest 
 }
 
 function isArtifactReference(value: unknown): value is ArtifactReference {
-  const reference: boolean = isRecord(value) && isText(value.id) && isText(value.type) && isText(value.name);
+  const reference: boolean = isRecord(value) && isText(value.id) && ARTIFACT_ID.test(value.id) && isText(value.type) && isText(value.name);
 
   return reference;
 }
@@ -179,7 +189,7 @@ function isRunInstructions(value: unknown): value is RunInstructions {
   const instructions: boolean =
     isRecord(value) &&
     isText(value.task) &&
-    isOptionalText(value.model) &&
+    isOptionalModel(value.model) &&
     isOptionalText(value.system_prompt) &&
     isRecord(value.context) &&
     isInstructionsTicket(value.context.ticket);
@@ -213,6 +223,9 @@ export async function fetchInstructions(settings: Settings): Promise<RunInstruct
   if (!isRunInstructions(body)) fail(`forge GET ${path} did not return instructions the engine can read: it needs a task and a context with the ticket's repositories`);
 
   const instructions: RunInstructions = body;
+  const listed: number = instructions.context.ticket.artifacts?.length ?? 0;
+
+  if (listed > MAX_TICKET_ARTIFACTS) fail(`forge GET ${path} lists ${listed} artifacts for the ticket; a ticket holds at most ${MAX_TICKET_ARTIFACTS}`);
 
   return instructions;
 }
@@ -230,53 +243,71 @@ export async function fetchArtifactContent(settings: Settings, id: string): Prom
 
   if (!res.ok) fail(`forge GET ${path} returned ${shortAnswer(res, text)}`);
   if (!isText(content)) return fail(`forge GET ${path} did not return an artifact with its content`);
+  if (content.length > MAX_ARTIFACT_CONTENT) fail(`forge GET ${path} returned ${content.length} characters; an artifact's content is at most ${MAX_ARTIFACT_CONTENT}`);
 
   return content;
 }
 
 // NOTE: the same content twice is two artifacts in forge, so a POST repeated after a lost answer leaves one that no ticket has
 async function createArtifact(settings: Settings, artifact: RunArtifact): Promise<SavedArtifact> {
-  const path: string = '/v1/artifacts';
   const { type, name, content }: RunArtifact = artifact;
 
-  log(`forge: POST ${path} (${type}: ${JSON.stringify(name)}, ${content.length} characters)`);
+  log(`forge: POST ${ARTIFACTS_PATH} (${type}: ${JSON.stringify(name)}, ${content.length} characters)`);
 
-  const res: Response = await request(settings, 'POST', path, { type, name, content }, AGENT_USER);
+  const res: Response = await request(settings, 'POST', ARTIFACTS_PATH, { type, name, content }, AGENT_USER);
   const text: string = await res.text();
   const body: unknown = parseJson(text);
   const id: unknown = isRecord(body) ? body.id : undefined;
 
-  if (!res.ok) fail(`forge did not save the artifact ${JSON.stringify(name)}: POST ${path} returned ${shortAnswer(res, text)}`);
-  if (!isText(id)) return fail(`forge POST ${path} did not return the artifact's id`);
+  if (!res.ok) fail(`forge did not save the artifact ${JSON.stringify(name)}: POST ${ARTIFACTS_PATH} returned ${shortAnswer(res, text)}`);
+  if (!isText(id)) return fail(`forge POST ${ARTIFACTS_PATH} did not return the artifact's id`);
 
   const saved: SavedArtifact = { id };
 
   return saved;
 }
 
-/**
- * Saves what the run made in forge, with its content. A report never creates an artifact: it
- * names each by the id returned here, and forge then attaches it to the ticket.
- */
-export async function saveArtifacts(settings: Settings, artifacts: readonly RunArtifact[]): Promise<SavedArtifact[]> {
-  const saved: SavedArtifact[] = [];
-
-  // NOTE: one at a time, so the ids come back in the order the agent type listed them
-  for (const artifact of artifacts) {
+// NOTE: '' when forge saved the artifact, which is then added to `saved`; else why it did not
+async function saveOne(settings: Settings, artifact: RunArtifact, saved: SavedArtifact[]): Promise<string> {
+  try {
     const one: SavedArtifact = await createArtifact(settings, artifact);
 
     saved.push(one);
-  }
 
-  return saved;
+    return '';
+  } catch (err) {
+    const why: string = err instanceof Error ? err.message : String(err);
+
+    return why;
+  }
 }
 
-async function patchRun(settings: Settings, body: { status: 'running' } | OutputDocument): Promise<Response> {
+/**
+ * Saves what the run made in forge, with its content. A report never creates an artifact: it
+ * names each by the id returned here, and forge then attaches it to the ticket. It stops at the
+ * first artifact forge does not save: `saved` then holds the ones before it, so the report still
+ * names them, and `error` says why the run's work is not all delivered.
+ */
+export async function saveArtifacts(settings: Settings, artifacts: readonly RunArtifact[]): Promise<SavedArtifacts> {
+  const saved: SavedArtifact[] = [];
+  let error: string = '';
+
+  // NOTE: one at a time, so the ids come back in the order the agent type listed them
+  for (const artifact of artifacts) {
+    if (!error) error = await saveOne(settings, artifact, saved);
+  }
+
+  const result: SavedArtifacts = { saved, error };
+
+  return result;
+}
+
+async function patchRun(settings: Settings, body: { status: 'running' } | OutputDocument, attempts: number = ATTEMPTS): Promise<Response> {
   const path: string = runPath(settings);
 
   log(`forge: PATCH ${path} (status: ${body.status}, X-Request-Id: ${settings.runId})`);
 
-  const res: Response = await request(settings, 'PATCH', path, body);
+  const res: Response = await request(settings, 'PATCH', path, body, {}, attempts);
 
   return res;
 }
@@ -290,10 +321,23 @@ async function failUnlessTaken(settings: Settings, res: Response, status: string
   fail(`forge PATCH ${runPath(settings)} (status: ${status}) returned ${why}`);
 }
 
+function isRunning(run: ForgeRun): boolean {
+  const running: boolean = run.status === 'running';
+
+  return running;
+}
+
+// NOTE: forge answers 200 for a run it already ended (a cancelled ticket, a timeout), so its answer decides whether the work starts
 export async function reportRunning(settings: Settings): Promise<void> {
   const res: Response = await patchRun(settings, { status: 'running' });
 
   await failUnlessTaken(settings, res, 'running');
+
+  const text: string = await res.text();
+  const run: ForgeRun | null = forgeRunOf(parseJson(text));
+  const reason: string = run?.error ? ` (${run.error})` : '';
+
+  if (run && !isRunning(run)) fail(`forge has the run as ${run.status}${reason}, not as running: the work does not start`);
 }
 
 function resultOf(document: OutputDocument): Record<string, unknown> {
@@ -329,7 +373,7 @@ export function isMissed(run: ForgeRun | null): run is ForgeRun {
   return missed;
 }
 
-// NOTE: a ticket holds 20 artifacts and forge refuses the whole report past that. The artifacts are saved in forge but not on the ticket, where the next run looks for them, so a succeeded run becomes incomplete; a 409 about the ticket's state is refused again and fails the call
+// NOTE: forge refuses a whole report whose artifacts do not fit the ticket's 20; without them the next run finds no plan, so a succeeded run is sent as incomplete
 async function resendWithoutArtifacts(settings: Settings, document: OutputDocument, refused: Response): Promise<Response> {
   const { artifacts: unsaved, ...rest }: Record<string, unknown> = resultOf(document);
   const count: number = artifactsIn(document.result).length;
@@ -345,7 +389,7 @@ async function resendWithoutArtifacts(settings: Settings, document: OutputDocume
 
   log(`WARNING: ${error}; sending the report again without them, as ${status}`);
 
-  const res: Response = await patchRun(settings, without);
+  const res: Response = await patchRun(settings, without, REPORT_ATTEMPTS);
 
   return res;
 }
@@ -361,7 +405,7 @@ async function reportRefused(settings: Settings, document: OutputDocument, refus
 
   log(`WARNING: ${error}; reporting the run as ${status}`);
 
-  const res: Response = await patchRun(settings, ended);
+  const res: Response = await patchRun(settings, ended, REPORT_ATTEMPTS);
 
   await failUnlessTaken(settings, res, status);
 
@@ -401,7 +445,7 @@ async function recordedRun(res: Response, document: OutputDocument): Promise<For
 
 // NOTE: the run is over; the answer says how forge recorded it, or null when it does not say
 export async function reportEnded(settings: Settings, document: OutputDocument): Promise<ForgeRun | null> {
-  const first: Response = await patchRun(settings, document);
+  const first: Response = await patchRun(settings, document, REPORT_ATTEMPTS);
   const res: Response = await resendWithoutArtifacts(settings, document, first);
 
   if (isDocumentRefused(res)) await reportRefused(settings, document, res);

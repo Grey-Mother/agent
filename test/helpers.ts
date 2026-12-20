@@ -81,6 +81,14 @@ export const githubAppRoutes: Route = (request) => {
 export const llmRoutes: Route = (request) =>
   request.method === 'GET' && request.path === '/v1/models' ? { body: { data: [{ id: 'test-model' }, { id: 'forge-model' }] } } : undefined;
 
+// NOTE: forge's ids are UUIDs: the ticket of every test, and the run of each built-in agent type
+export const TICKET_ID: string = '35c396a1-bff2-46c2-9354-3b5216996597';
+export const RUN_IDS: Record<string, string> = {
+  plan: '5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30',
+  code: '7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e',
+  review: '9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d',
+};
+
 export interface Sandbox {
   dir: string;
   env: Record<string, string>;
@@ -101,7 +109,7 @@ export function sandbox(agentType: string, extra: Record<string, string> = {}): 
   writeFileSync(join(dir, 'github-app', 'private-key.pem'), APP_PRIVATE_KEY);
   const env: Record<string, string> = {
     AGENT_TYPE: agentType,
-    RUN_ID: `${agentType}-20261208-101500-a3f2`,
+    RUN_ID: RUN_IDS[agentType] ?? `${agentType}-20261208-101500-a3f2`,
     WORKSPACE: join(dir, 'workspace'),
     META_DIR: join(dir, 'meta'),
     OUT_DIR: join(dir, 'out'),
@@ -248,7 +256,7 @@ export interface InstructionsTicket {
 // NOTE: forge's answer to GET .../instructions; `extra` adds or overrides its top-level fields
 export function forgeInstructions(task: string, ticket: InstructionsTicket = {}, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    context: { ticket: { id: 'FAC-12', key: 'GM-12', type: 'feature', tags: [], repositories: [], ...ticket } },
+    context: { ticket: { id: '35c396a1-bff2-46c2-9354-3b5216996597', key: 'GM-12', type: 'feature', tags: [], repositories: [], ...ticket } },
     task,
     system_prompt: '# The station\n\n<worker>\nForge says who you are.\n</worker>',
     ...extra,

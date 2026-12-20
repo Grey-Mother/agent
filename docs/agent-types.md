@@ -81,7 +81,9 @@ export default audit;
   list that was filtered down to nothing can never turn into access to everything.
 - **Validate before you mint.** When the ticket decides which repositories get a token, check
   every entry first: the repository belongs to `ctx.owner`, the names match a strict pattern.
-  A model named them. See `validateRepositories` in [agents/code/agent.ts](../agents/code/agent.ts).
+  A model named them. The same goes for a branch a run will push to: the code type takes a
+  pull request's branch only when it is in that repository, is not the branch it merges into,
+  and is one an agent run made. See `validateRepositories` in [agents/code/agent.ts](../agents/code/agent.ts).
 - **Only one token reaches the agent.** `ctx.writeRunToken` hands a token to the agent
   container. For anything else use `ctx.withTempToken`, which removes the token's file and revokes
   the token on GitHub when it is done.
