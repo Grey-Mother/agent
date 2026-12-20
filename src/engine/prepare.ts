@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { loadAgentType } from './agent-type.ts';
+import { loadSpecificAgent } from './agent-type.ts';
 import { git } from './exec.ts';
 import { appLogin, mintToken, revokeToken } from './github-app.ts';
 import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
@@ -152,7 +152,7 @@ function createContext(settings: Settings, owner: string, task: string, input: O
 
 async function prepareRun(settings: Settings): Promise<void> {
   checkForge(settings);
-  const type = await loadAgentType(settings);
+  const agent = await loadSpecificAgent(settings);
   log(`agent type: ${settings.agentType}   run: ${settings.runId}${settings.ticketId ? `   ticket: ${settings.ticketId}` : ''}`);
 
   for (const dir of [settings.contextDir, settings.agentInputDir, settings.agentOutputDir, settings.metaDir, dirname(settings.githubTokenFile)]) {
@@ -167,9 +167,9 @@ async function prepareRun(settings: Settings): Promise<void> {
   // for one that starts from a task, forge's document just carries that task.
   const taskFile = join(settings.runInputDir, 'task');
   let task = existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '';
-  const loaded = await loadInput(settings, type);
+  const loaded = await loadInput(settings, agent);
   let input: OutputDocument | null = null;
-  if (type.input === 'previous') {
+  if (agent.input === 'previous') {
     if (!loaded) fail(`the ${settings.agentType} agent needs the previous agent's output (input.json in the run's input ConfigMap, or forge)`);
     // NOTE: a task alone (forge's answer for a ticket that skipped plan) leaves the input empty, and the agent type decides
     if (isOutputDocument(loaded)) {
@@ -204,7 +204,7 @@ async function prepareRun(settings: Settings): Promise<void> {
   log(`organization context: ${docs} doc(s)`);
 
   // 3. What this agent type needs.
-  await type.prepare(createContext(settings, owner, task, input));
+  await agent.prepare(createContext(settings, owner, task, input));
 
   if (existsSync(settings.githubTokenFile)) chmodSync(settings.githubTokenFile, 0o440);
   else log('note: this agent type has no GitHub token');

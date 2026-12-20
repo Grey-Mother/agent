@@ -17,7 +17,7 @@ export function agentTypeDir(settings: Settings): string {
   return fail(`unknown agent type '${settings.agentType}' (looked in: ${settings.agentsDirs.join(', ')})`);
 }
 
-export async function loadAgentType(settings: Settings): Promise<AgentType> {
+export async function loadSpecificAgent(settings: Settings): Promise<AgentType> {
   const dir = agentTypeDir(settings);
   const file = HOOK_FILES.map((name) => join(dir, name)).find((path) => existsSync(path)) as string;
   const module = await import(pathToFileURL(file).href);

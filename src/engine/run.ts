@@ -4,7 +4,7 @@
 // It never sees the GitHub App key.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { agentTypeDir, loadAgentType } from './agent-type.ts';
+import { agentTypeDir, loadSpecificAgent } from './agent-type.ts';
 import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
@@ -60,7 +60,7 @@ interface Outcome {
   usage?: OutputDocument['usage'];
 }
 
-async function work(settings: Settings, type: AgentType, startedAt: string): Promise<Outcome> {
+async function work(agent: AgentType, settings: Settings, startedAt: string): Promise<Outcome> {
   for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey], ['LLM_MODEL', settings.llmModel]] as const) {
     if (!value) fail(`${name} is required`);
   }
@@ -72,12 +72,12 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
 
   await configureGit(settings, env);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  writeOpenCodeConfig(settings, type.permissions?.(ctx) ?? []);
+  writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? []);
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
   const note: string = artifactsNote(settings);
-  const facts: string = type.prompt(ctx);
+  const facts: string = agent.prompt(ctx);
   const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
   const prompt: string = `${ctx.task}\n\n---\n${context}`;
 
@@ -107,7 +107,7 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   let checked: AgentResult | null = null;
   let checkError = '';
   try {
-    checked = await type.result(ctx);
+    checked = await agent.result(ctx);
   } catch (err) {
     checkError = err instanceof Fatal ? err.message : errorMessage(err);
   }
@@ -122,7 +122,7 @@ async function work(settings: Settings, type: AgentType, startedAt: string): Pro
   }
   if (!checked) return { ...base, status: 'failed', error: checkError, message: checkError };
 
-  const shown = type.show?.(ctx, checked.result);
+  const shown = agent.show?.(ctx, checked.result);
   if (shown) process.stdout.write(`${shown.trimEnd()}\n`);
   const status = checked.status ?? 'succeeded';
   return {
@@ -145,11 +145,11 @@ function reasonOf(outcome: Outcome): string {
 export async function run(settings: Settings): Promise<OutputDocument> {
   const startedAt = new Date().toISOString();
   checkForge(settings);
-  const type = await loadAgentType(settings);
+  const agent = await loadSpecificAgent(settings);
 
   let outcome: Outcome;
   try {
-    outcome = await work(settings, type, startedAt);
+    outcome = await work(agent, settings, startedAt);
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
     if (!(err instanceof Fatal)) log(`ERROR: ${errorMessage(err)}`);

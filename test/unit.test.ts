@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { credentialHelper } from '../src/engine/exec.ts';
-import { agentTypeDir, loadAgentType } from '../src/engine/agent-type.ts';
+import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
 import { EventSummary } from '../src/engine/opencode.ts';
@@ -160,16 +160,16 @@ test('agent types can come from another folder, and one with a built-in name rep
     writeFileSync(join(extra, name, 'agent.mjs'), `export default { input: 'task', marker: '${name}-from-extra', async prepare() {}, prompt() { return ''; }, async result() { return { result: null }; } };`);
   }
   const audit = loadSettings({ AGENT_TYPE: 'audit', RUN_ID: 'audit-1', AGENT_TYPES_DIR: extra });
-  assert.equal(((await loadAgentType(audit)) as any).marker, 'audit-from-extra');
+  assert.equal(((await loadSpecificAgent(audit)) as any).marker, 'audit-from-extra');
   assert.equal(agentTypeDir(audit), join(extra, 'audit'));
   const plan = loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', AGENT_TYPES_DIR: extra });
-  assert.equal(((await loadAgentType(plan)) as any).marker, 'plan-from-extra');
+  assert.equal(((await loadSpecificAgent(plan)) as any).marker, 'plan-from-extra');
   // Built-in types still load without the extra folder, and unknown ones are refused.
-  assert.equal((await loadAgentType(loadSettings({ AGENT_TYPE: 'review', RUN_ID: 'r-1' }))).input, 'previous');
-  await assert.rejects(loadAgentType(loadSettings({ AGENT_TYPE: 'nope', RUN_ID: 'n-1' })), /unknown agent type 'nope'/);
+  assert.equal((await loadSpecificAgent(loadSettings({ AGENT_TYPE: 'review', RUN_ID: 'r-1' }))).input, 'previous');
+  await assert.rejects(loadSpecificAgent(loadSettings({ AGENT_TYPE: 'nope', RUN_ID: 'n-1' })), /unknown agent type 'nope'/);
   mkdirSync(join(extra, 'broken'));
   writeFileSync(join(extra, 'broken', 'agent.mjs'), 'export default { input: "task" };');
-  await assert.rejects(loadAgentType(loadSettings({ AGENT_TYPE: 'broken', RUN_ID: 'broken-1', AGENT_TYPES_DIR: extra })), /no prepare\(\) hook/);
+  await assert.rejects(loadSpecificAgent(loadSettings({ AGENT_TYPE: 'broken', RUN_ID: 'broken-1', AGENT_TYPES_DIR: extra })), /no prepare\(\) hook/);
 });
 
 test('a run has an error only when it did not succeed, and one that ended with no message still says why', async () => {
