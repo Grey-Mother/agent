@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, WRITE_PERMISSIONS } from '../src/engine/github-app.ts';
@@ -269,7 +268,7 @@ function pushEarlierBranch(box: Sandbox): string {
   return git('rev-parse', 'HEAD');
 }
 
-test('code: fix mode pushes to the pull request\'s branch and may read and reply on review threads', async () => {
+test('code: fix mode pushes to the pull request\'s branch and answers the reviews in a comment', async () => {
   instructions = fixInstructions([ticketPr12]);
   const box = forgeSandbox();
   const earlier = pushEarlierBranch(box);
@@ -313,38 +312,16 @@ test('code: fix mode pushes to the pull request\'s branch and may read and reply
   assert.match(prompt, /CHANGE IT: you are on branch agent\/code-earlier-run, the branch of its open pull request/);
   assert.match(prompt, /FIX MODE/);
   assert.match(prompt, /If the task has a "Changes requested at code review" section/);
-  assert.match(prompt, /Don't change anything that no thread and no such section asks for\./);
-  assert.match(prompt, /node \S+\/agents\/code\/review-threads\.mjs list <pull request url>/);
-  assert.match(prompt, /node \S+\/agents\/code\/review-threads\.mjs reply <thread id> \/tmp\/reply\.md/);
+  assert.match(prompt, /Don't change anything that no review and no such section asks for\./);
+  assert.match(prompt, /gh pr view <url> --comments/);
+  assert.match(prompt, /gh pr comment <url> --body-file \/tmp\/fixes\.md/);
   assert.doesNotMatch(prompt, /open a DRAFT pull request/);
   const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
   const effect = (command: string): string | undefined =>
     config.permissions.findLast((rule: any) => rule.action === 'shell' && new RegExp(`^${rule.resource.split('*').map((s: string) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(command))?.effect;
-  // Only the script talks to GitHub's API: no text in a gh api command gets it through.
-  assert.equal(effect('node /opt/agent/agents/code/review-threads.mjs reply T /tmp/reply.md'), undefined);
-  assert.equal(effect('gh api graphql -f query=\'mutation { mergePullRequest } # reviewThreads\''), 'deny');
-  assert.equal(effect('gh api graphql -f query="$(cat /tmp/q.graphql)" -f x=reviewThreads'), 'deny');
+  assert.equal(effect('gh pr comment https://github.com/acme/orders/pull/12 --body-file /tmp/fixes.md'), undefined);
+  assert.equal(effect('gh api graphql -f query=\'mutation { mergePullRequest }\''), 'deny');
   assert.equal(effect('gh api repos/acme/orders/pulls/12/merge -X PUT'), 'deny');
-});
-
-test('code: the review threads script sends only its two fixed queries', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'review-threads-'));
-  writeFileSync(join(dir, 'gh'), '#!/bin/sh\necho "$@" >&2\ncat\n', { mode: 0o755 });
-  writeFileSync(join(dir, 'reply.md'), '@/etc/passwd "quoted" $(id)\n');
-  const script = (...args: string[]) =>
-    spawnSync(process.execPath, [join(import.meta.dirname, '../agents/code/review-threads.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-
-  const list = script('list', 'https://github.com/acme/orders/pull/12');
-  assert.equal(list.stderr.trim(), 'api graphql --input -');
-  assert.match(JSON.parse(list.stdout).query, /^query\(.*reviewThreads/s);
-  assert.deepEqual(JSON.parse(list.stdout).variables, { owner: 'acme', name: 'orders', number: 12 });
-
-  const reply = script('reply', 'T) { mergePullRequest', join(dir, 'reply.md'));
-  assert.match(JSON.parse(reply.stdout).query, /^mutation\(.*addPullRequestReviewThreadReply/s);
-  assert.doesNotMatch(JSON.parse(reply.stdout).query, /mergePullRequest/);
-  assert.deepEqual(JSON.parse(reply.stdout).variables, { thread: 'T) { mergePullRequest', body: '@/etc/passwd "quoted" $(id)\n' });
-
-  for (const args of [[], ['list', 'acme/orders'], ['reply', 'T'], ['merge', 'T', 'x']]) assert.equal(script(...args).status, 2);
 });
 
 test('code: without fix mode, gh api stays denied', async () => {
