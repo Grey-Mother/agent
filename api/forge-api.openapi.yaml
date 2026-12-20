@@ -8,98 +8,118 @@ info:
   description: |
     The part of forge's API that an agent run calls. Forge is the Grey-Mother service that
     tracks the work of the software factory: where each ticket stands, and what one agent hands
-    to the next. This project holds the contract and implements the client; forge implements
-    the server.
+    to the next. This project implements the client; forge implements the server, and this file
+    follows forge's own contract (`src/docs/swagger.yaml` in the forge repository).
 
     A run is a resource of its ticket. Forge creates it before the run's Job starts, so it
     already knows the run's ticket and agent type; the pod only reads and reports on the run it
-    was started for. A run makes at most four calls, all from the engine and never from the model:
+    was started for. A run makes these calls, all from the engine and never from the model:
 
-    1. `GET   /v1/tickets/{ticketId}/runs/{runId}/prompt`: the prepare container fetches what the
-       run starts from. Every agent type makes this call: one that starts from a task (plan) gets
-       the task, one that continues earlier work gets the previous agent's output document.
-    2. `GET   /v1/tickets/{ticketId}`: the prepare container reads the ticket for the artifacts
-       attached to it (plans, designs, data, links), by people and by earlier runs. They are not
-       part of forge's /prompt answer. The agent gets them as a list of addresses.
+    1. `GET   /v1/tickets/{ticketId}/runs/{runId}/instructions`: the prepare container fetches
+       everything the run starts from. Every agent type makes this call and gets the same
+       shape: the `task`, the `system_prompt` (who the agent is), the `model` when the ticket's
+       pipeline names one, and a `context` with the ticket: its repositories, its pull requests
+       and its artifacts without their content.
+    2. `GET   /v1/artifacts/{artifactId}`: the prepare container reads the content of each
+       artifact of the ticket (plans, designs, data, links) and writes it to a file for the
+       agent.
     3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
        container reports that the work begins, after it checked that the LLM gateway answers.
-    4. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
-       status together with all outputs of the run. It is what the next agent receives from call 1.
-       Forge checks four fields of its `result` (`artifacts`, `pull_requests`, `reviews`, `risk`)
-       and saves the run's artifacts on the ticket. It answers with the run as it recorded it.
+    4. `POST  /v1/artifacts`: the agent container saves what the run made, such as a plan, with
+       its whole content. Once for each thing, before the report that names it.
+    5. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
+       status together with all outputs of the run. Forge checks five fields of its `result`
+       (`repositories`, `artifacts`, `pull_requests`, `reviews`, `risk`), sets the ticket's
+       repositories from a succeeded plan run's, and attaches the run's artifacts to the ticket.
+       It answers with the run as it recorded it.
 
     What forge must expect:
 
-    - A run can end without `running` first. When preparation fails (for example the plan names
-      a repository outside the organization), the agent container never starts, and the prepare
-      container reports the output document with status `failed`.
+    - A run can end without `running` first. When preparation fails (for example the ticket
+      names a repository outside the organization), the agent container never starts, and the
+      prepare container reports the output document with status `failed`.
     - No report may arrive at all. A pod that is killed (out of memory, node lost, the Job's
       deadline) reports nothing. Whoever creates the Jobs must watch them for that case.
-    - The client retries a call up to 3 times on a network error or a 5xx answer, so the same
-      report can arrive more than once. Treat `runId` as the idempotency key: answer a repeated
-      status, and any report on a run that has already ended, with 200 and change nothing.
+    - The client retries a call up to 3 times on a network error or a 5xx answer, and the
+      report that ends a run up to 8 times over about half a minute, so the same report can
+      arrive more than once. Treat `runId` as the idempotency key: answer a repeated
+      status, and any report on a run that has already ended, with 200 and change nothing. The
+      same goes for call 4, where a lost answer leaves an artifact that no report names.
     - A 4xx answer is not retried. On calls 1 to 3 it stops the run before any model is called.
-      On call 4 the run exits with an error; the output document is still in the pod log. Two
-      refusals of call 4 are followed by one more report, so the run does not stay open:
-      after 409 on a document with `result.artifacts`, the same document with that list moved to
-      `result.unsaved_artifacts`; after 400 or 413, a document with forge's answer as its
-      `error` and no result, whose status is `failed` for a run that had succeeded.
+      On call 4 the run ends as `failed`, with forge's answer as its reason. On call 5 the run
+      exits with an error; the output document is still in the pod log. Two refusals of call 5
+      are followed by one more report, so the run does not stay open: after 409 on a document
+      with `result.artifacts`, the same document with that list moved to
+      `result.unsaved_artifacts`, a succeeded run as `incomplete`; after 400 or 413, a document
+      with forge's answer as its `error` and no result, whose status is `failed` for a run that
+      had succeeded.
     - The calls carry no credential. The pod and forge share a namespace, and these routes are
       not exposed outside the cluster.
     - Every call carries the header `X-Request-Id` with the run's ID, which forge requires on
-      all of these routes, so the calls of one run can be followed in forge's logs. Call 2 also
-      carries `X-User-Id: *`, which is what forge asks an agent to send as the user who makes a
-      request. The run routes take no `X-User-Id`.
+      all of these routes, so the calls of one run can be followed in forge's logs. Calls 2 and
+      4 also carry `X-User-Id: *`, which is what forge asks an agent to send as the user who
+      makes a request. The run routes take no `X-User-Id`.
 
-    Forge decides what a run starts from. In a plan, code, review chain: a plan run gets a
-    task built from the ticket, a code run gets the plan run's document, a review run gets the
-    code run's document.
+    Forge decides what a run starts from. In a plan, code, review chain: the plan run reports
+    the repositories its plan changes and saves the plan as an artifact; the code run gets those
+    repositories in its context and the plan in its task; the review run gets the pull requests
+    the code run reported.
 servers:
   - url: http://forge.grey-mother.svc:3000
     description: Set the real address with the chart value forge.url
 paths:
-  /v1/tickets/{ticketId}/runs/{runId}/prompt:
+  /v1/tickets/{ticketId}/runs/{runId}/instructions:
     get:
-      operationId: getRunPrompt
-      summary: What the run starts from
+      operationId: getRunInstructions
+      summary: Who the agent is and what to do in this run
       parameters:
         - $ref: '#/components/parameters/ticketId'
         - $ref: '#/components/parameters/runId'
         - $ref: '#/components/parameters/requestId'
       responses:
         '200':
-          description: |
-            For a run that starts from a task: a document with that task. The client reads only
-            `task`. For a run that continues earlier work: the output document of the run it
-            continues from. Its status must be `succeeded`; the client refuses any other.
-          content:
-            application/json:
-              schema:
-                oneOf:
-                  - { $ref: '#/components/schemas/TaskPrompt' }
-                  - { $ref: '#/components/schemas/OutputDocument' }
+          $ref: '#/components/responses/RunInstructions'
         '404':
-          description: |
-            The run has no prompt: forge does not know it, it has already ended, or there is
-            nothing to continue from. The run fails without calling a model, so a pod that starts
-            late does not repeat finished work.
-  /v1/tickets/{ticketId}:
-    get:
-      operationId: getTicket
-      summary: The ticket, for its artifacts
+          $ref: '#/components/responses/NoInstructions'
+  /v1/artifacts:
+    post:
+      operationId: createArtifact
+      summary: Save something the run made, with its content
+      description: |
+        The agent container saves each thing its agent type handed over, such as a plan, before
+        the report that ends the run. The report then names it by the `id` of this answer, and
+        forge attaches it to the ticket. Nothing is unique: the same content twice is two
+        artifacts.
       parameters:
-        - $ref: '#/components/parameters/ticketId'
         - $ref: '#/components/parameters/requestId'
-        - name: X-User-Id
-          in: header
+        - $ref: '#/components/parameters/userId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateArtifact' }
+      responses:
+        '201':
+          $ref: '#/components/responses/CreatedArtifact'
+        '400':
+          $ref: '#/components/responses/ArtifactRefused'
+  /v1/artifacts/{artifactId}:
+    get:
+      operationId: getArtifactById
+      summary: An artifact of the ticket, with its content
+      parameters:
+        - name: artifactId
+          in: path
           required: true
-          description: The user who makes the request. An agent sends `*`.
-          schema: { const: '*' }
+          description: An `id` of `context.ticket.artifacts` in the run's instructions.
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/requestId'
+        - $ref: '#/components/parameters/userId'
       responses:
         '200':
-          $ref: '#/components/responses/Ticket'
+          $ref: '#/components/responses/Artifact'
         '4XX':
-          $ref: '#/components/responses/TicketRefused'
+          $ref: '#/components/responses/ArtifactNotRead'
   /v1/tickets/{ticketId}/runs/{runId}:
     patch:
       operationId: reportRun
@@ -108,15 +128,21 @@ paths:
         `{"status": "running"}` when the work begins. The run's output document, whose status is
         `succeeded`, `incomplete` or `failed`, when the run is over.
 
-        Forge stores the whole document and checks four fields of its `result`, when the result
-        is an object and has them: `artifacts`, `pull_requests`, `reviews` and `risk`. Each has a
-        closed shape (see `RunArtifact`, `ReportedPullRequest`, `ReportedReview`, `ReportedRisk`):
-        an item with a missing, wrong or extra field makes forge answer 400 and leave the run open.
-        The rest of the document belongs to the agent.
+        Forge stores the whole document and checks five fields of its `result`, when the result
+        is an object and has them: `repositories`, `artifacts`, `pull_requests`, `reviews` and
+        `risk`. Each has a closed shape (see `ReportedRepositories`, `ReportedArtifact`,
+        `ReportedPullRequest`, `ReportedReview`, `ReportedRisk`): an item with a missing, wrong or
+        extra field makes forge answer 400 and leave the run open. The rest of the document
+        belongs to the agent.
 
-        Forge saves each item of `result.artifacts` as an artifact and attaches it to the ticket;
-        an address it already has is reused, not saved twice. Only a report that ends the run may
-        carry the list.
+        A succeeded plan run's `result.repositories` replaces the ticket's repositories, before
+        the ticket moves on: every later run gets them in the context of its instructions. Forge
+        reads the field from no other report.
+
+        A report never creates an artifact. Each item of `result.artifacts` is the id of one the
+        run saved with `POST /v1/artifacts`; forge attaches it to the ticket unless the ticket
+        has it, and answers 400 for an id that is no artifact. Only a report that ends the run
+        may carry the list.
       parameters:
         - $ref: '#/components/parameters/ticketId'
         - $ref: '#/components/parameters/runId'
@@ -144,28 +170,45 @@ paths:
           $ref: '#/components/responses/Busy'
 components:
   responses:
-    Ticket:
+    RunInstructions:
       description: |
-        The ticket. The client reads only `artifacts`, and treats a ticket without that field as
-        one without artifacts. An entry whose `name` is empty, or whose `url` does not start with
-        `https://`, `http://` or `s3://`, is left out, and a `type` that is not one of the four
-        is read as `link`.
+        Everything the run starts from. The client stops the run on an answer it cannot use: one
+        without a `task` or without `context.ticket.repositories`, a `model` that is not one plain
+        word, an artifact id that is not one, or more than 20 artifacts.
       content:
         application/json:
-          schema:
-            type: object
-            properties:
-              artifacts:
-                type: array
-                description: The artifacts attached to the ticket, the oldest attach first.
-                items: { $ref: '#/components/schemas/TicketArtifact' }
-    TicketRefused:
+          schema: { $ref: '#/components/schemas/RunInstructions' }
+    NoInstructions:
+      description: |
+        The run has no instructions: forge does not know it, it has already ended, or its
+        ticket is done or cancelled. The run fails without calling a model, so a pod that
+        starts late does not repeat finished work.
+    CreatedArtifact:
+      description: The saved artifact. The client reads only `id`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Artifact' }
+    ArtifactRefused:
+      description: |
+        A field is missing or over its limit (a name of 300 characters, a content of 1 MB).
+        The run ends as `failed` with this answer as its reason. The rest of its result is
+        still reported, with the artifacts forge saved before this one.
+    Artifact:
+      description: |
+        The artifact. The client reads only `content`, and writes it to a file for the agent. It
+        stops the run on a content over 1 MB.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Artifact' }
+    ArtifactNotRead:
       description: The run fails before any token is minted or any model is called.
     Run:
       description: |
         The run as forge has it now. Recorded, or already known: a repeated status and a report
         on a run that has ended change nothing and answer the run as it is stored. The client
-        compares `status` with what it sent. Forge records a succeeded run as `failed` when it
+        compares `status` with what it sent. After a `running` report, a status other than
+        `running` means forge already ended the run (a cancelled ticket, a timeout): the work
+        does not start, and the run exits with an error. Forge records a succeeded run as `failed` when it
         cannot use its result (a code run without pull requests it may take, a review run
         without verdicts); the run then exits with an error. When a review approves a ticket of
         risk R0, forge merges before it answers, so this answer waits for GitHub.
@@ -174,16 +217,18 @@ components:
           schema: { $ref: '#/components/schemas/Run' }
     ReportRefused:
       description: |
-        A field of `result` that forge checks is not in its shape, or a `running` report has
-        `result.artifacts`. The client reports the run once more, without its result: a
-        succeeded run as `failed`, any other with the status it had.
+        A field of `result` that forge checks is not in its shape, an id in `result.artifacts`
+        is no artifact, or a `running` report has `result.artifacts`. The client reports the run
+        once more, without its result: a succeeded run as `failed`, any other with the status it
+        had.
     RunNotFound:
       description: Forge does not know the ticket or the run. The run exits with an error.
     RunConflict:
       description: |
         The ticket's state cannot take the report, or the report would leave the ticket with
         more than 20 artifacts. Nothing is recorded. The client sends a report that had
-        artifacts once more without them.
+        artifacts once more without them, a succeeded run as `incomplete`: what it made is saved
+        but not on the ticket.
     ReportTooLarge:
       description: The document is over 10 MB. The client handles it like `ReportRefused`.
     Busy:
@@ -207,46 +252,135 @@ components:
       required: true
       description: The run's ID. The client sends it with every call.
       schema: { $ref: '#/components/schemas/RunId' }
+    userId:
+      name: X-User-Id
+      in: header
+      required: true
+      description: The user who makes the request. An agent sends `*`.
+      schema: { const: '*' }
   schemas:
     TicketId:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
       description: The ID forge knows the ticket by, the ticket's UUID.
-      examples: [35c396a1-bff2-46c2-9354-3b5216996597, FAC-12]
+      examples: [35c396a1-bff2-46c2-9354-3b5216996597]
     RunId:
       type: string
       pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
       description: |
         The ID forge gave the run, a UUID. Also the name of the run's Kubernetes Job and the suffix
         of its branch, `agent/<run id>`. A lowercase UUID fits the pattern.
-      examples: [5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30, code-20261205-101500-a3f2]
+      examples: [5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30]
     AgentType:
       type: string
       pattern: '^[a-z][a-z0-9-]*$'
       examples: [plan, code, review]
-    TaskPrompt:
-      type: object
-      description: What a run that starts from a task gets. The client reads only `task`.
-      required: [task]
-      properties:
-        task:
-          type: string
-          description: What to do, in plain words. For example Markdown built from the ticket.
-    TicketArtifact:
+    RunInstructions:
       type: object
       description: |
-        A resource attached to the ticket, by a person or by an earlier run. Forge keeps its
-        address, not its content. The client reads these four fields and ignores any other.
-      required: [id, type, name, url]
+        Who the agent is and what to do in this run. The client reads the fields below and
+        ignores any other.
+      required: [context, task]
       properties:
-        id: { type: string }
+        model:
+          type: string
+          description: |
+            The model of the station's worker in the ticket's pipeline, or the pipeline's
+            default. The run uses it in place of the model of its deployment, and the LLM gateway
+            must offer it. Left out when neither is set: the run keeps the model of its deployment.
+          examples: [claude-opus-5-5]
+        context:
+          type: object
+          description: What the run reads besides its task.
+          required: [ticket]
+          properties:
+            ticket: { $ref: '#/components/schemas/ContextTicket' }
+        task:
+          type: string
+          description: |
+            What to do in this run, worded by the ticket's pipeline and filled from the ticket: a
+            build task carries the plan, and a run that follows a "changes requested" decision
+            carries the comments. It is the first message the agent gets.
+        system_prompt:
+          type: string
+          description: |
+            Who the agent is, assembled from the ticket's pipeline: the worker's own instructions
+            in a `<worker>` block, then a `<check>` or an `<advisor>` block for each agent the
+            worker starts as a subagent, then the `<skill>` blocks they name. It replaces the
+            agent type's own system prompt, the image's and the one in the Helm values. Forge
+            always sends it; a run that gets none, or an empty one, keeps the agent type's own.
+    ContextTicket:
+      type: object
+      description: |
+        The ticket as it is when the instructions are asked for, cut down to what a run reads.
+        The client reads these three fields and ignores the others (`id`, `key`, `type`,
+        `priority`, `risk`, `tags`).
+      required: [repositories]
+      properties:
+        repositories:
+          type: array
+          description: |
+            The repositories the ticket's work is in, as its plan run named them or a person set
+            them. A code run gets a write token for exactly these, each checked first: it must
+            belong to the organization the GitHub App is installed on.
+          items: { type: string, description: owner/name, examples: [acme/orders-service] }
+        pull_requests:
+          type: array
+          description: |
+            The ticket's pull requests; left out until a code run opened one. A review run
+            reviews those without `merged` that are still open on GitHub. A code run asks GitHub
+            about those without `merged`: when one is still open it is a fix run, which pushes to
+            that pull request's branch and opens no new one.
+          items: { $ref: '#/components/schemas/TicketPullRequest' }
+        artifacts:
+          type: array
+          description: |
+            The ticket's artifacts without their content, the oldest attach first; left out
+            when it has none. The client reads each one's content with `GET /v1/artifacts/{id}`.
+          items: { $ref: '#/components/schemas/ArtifactReference' }
+    TicketPullRequest:
+      type: object
+      required: [repository, number, url]
+      properties:
+        repository: { type: string, description: 'owner/name, lower-cased by forge' }
+        number: { type: integer, minimum: 1 }
+        url: { type: string, format: uri }
+        merged: { type: string, format: date-time, description: When forge first saw it merged; left out until then. }
+    ArtifactReference:
+      type: object
+      description: An artifact of the ticket, without its content.
+      required: [id, type, name]
+      properties:
+        id: { type: string, format: uuid, description: The client refuses an id that is not one plain word. }
         type:
           type: string
           enum: [plan, design, data, link]
+          description: |
+            The client files a type it does not know as `data`, and so a `link` whose content
+            is not an `http://` or `https://` address.
         name: { type: string }
-        url:
+    CreateArtifact:
+      type: object
+      description: Something the run made, with its whole content.
+      required: [type, name, content]
+      additionalProperties: false
+      properties:
+        type: { type: string, enum: [plan, design, data, link] }
+        name: { type: string, minLength: 1, maxLength: 300 }
+        content:
           type: string
-          pattern: '^(https|http|s3)://'
+          minLength: 1
+          maxLength: 1048576
+          description: The whole artifact, for example a plan's Markdown; a `link`'s content is its link. At most 1 MB.
+    Artifact:
+      type: object
+      description: An artifact with its content. The client ignores the fields not listed here.
+      required: [id, type, name, content]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [plan, design, data, link] }
+        name: { type: string }
+        content: { type: string }
     RunningReport:
       type: object
       description: The work begins. The model's name and the start time arrive with the output document.
@@ -281,7 +415,7 @@ components:
           description: Why the status is not `succeeded`; left out when there is none. Forge refuses a null or empty `error` (400).
         task:
           type: string
-          description: The task in plain words. Later agents inherit it from the first one.
+          description: The task the run was given. With forge, the task of its instructions.
         summary:
           type: string
           description: The agent's final message.
@@ -289,10 +423,11 @@ components:
           description: |
             Defined by the agent type. Left out when the run failed before a result existed.
             A failed run can still carry a result, for example pull requests it already opened.
-            Whatever the agent type, four fields keep forge's shape when the result has them:
-            `artifacts` (`RunArtifact`, at most 20), `pull_requests` (`ReportedPullRequest`),
-            `reviews` (`ReportedReview`) and `risk` (`ReportedRisk`). In forge's /prompt answer,
-            each item of `artifacts` also has the `id` forge saved it under.
+            Whatever the agent type, five fields keep forge's shape when the result has them:
+            `repositories` (`ReportedRepositories`), `artifacts` (`ReportedArtifact`, at most 20),
+            `pull_requests` (`ReportedPullRequest`), `reviews` (`ReportedReview`) and `risk`
+            (`ReportedRisk`). Without forge there is nowhere to save an artifact, so each item of
+            `artifacts` is then the artifact itself (`CreateArtifact`), content included.
           oneOf:
             - { $ref: '#/components/schemas/PlanResult' }
             - { $ref: '#/components/schemas/CodeResult' }
@@ -303,36 +438,44 @@ components:
           description: Left out when the model never ran.
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time }
-    RunArtifact:
+    ReportedArtifact:
       type: object
       description: |
-        A resource the run made, by its address. Forge saves it as an artifact of the ticket.
-        None of the built-in agent types sends any.
-      required: [type, name, url]
+        An artifact the run made, by the id forge gave when the run saved it with
+        `POST /v1/artifacts`. Forge attaches it to the ticket. Of the built-in agent types only
+        plan sends one: its plan.
+      required: [id]
       additionalProperties: false
       properties:
-        type: { type: string, enum: [plan, design, data, link] }
-        name: { type: string, minLength: 1, maxLength: 300 }
-        url:
-          type: string
-          maxLength: 512
-          pattern: '^(https|http|s3)://'
+        id: { type: string, format: uuid }
+    ReportedRepositories:
+      type: array
+      description: |
+        The repositories the plan's changes are in. Read only from a succeeded plan run's
+        report, where it replaces the ticket's repositories. A plan that changes none leaves the
+        field out: forge refuses an empty list.
+      minItems: 1
+      uniqueItems: true
+      items:
+        type: string
+        description: owner/name on GitHub
+        pattern: '^[A-Za-z0-9-]+/(?!\.\.?$)[A-Za-z0-9._-]+$'
     ReportedPullRequest:
       type: object
       description: A pull request a code run opened, or pushed to in fix mode.
-      required: [repo, number, url]
+      required: [repository, number, url]
       additionalProperties: false
       properties:
-        repo: { type: string, description: owner/name }
+        repository: { type: string, description: owner/name }
         number: { type: integer, minimum: 1 }
         url: { type: string, format: uri, pattern: '^https://' }
     ReportedReview:
       type: object
       description: A review run's verdict on one pull request.
-      required: [repo, number, verdict]
+      required: [repository, number, verdict]
       additionalProperties: false
       properties:
-        repo: { type: string, description: owner/name }
+        repository: { type: string, description: owner/name }
         number: { type: integer, minimum: 1 }
         verdict:
           type: string
@@ -365,7 +508,7 @@ components:
           description: Why the run did not succeed, as forge stored it; left out when it has none. For example `invalid code output`.
         result:
           type: object
-          description: The stored `result`, left out when there is none. Each item of its `artifacts` is the artifact as saved, with its `id`.
+          description: The stored `result`, left out when there is none. Each item of its `artifacts` is the artifact as attached (`id`, `type`, `name`), never its content.
     Usage:
       type: object
       required: [model, steps, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost, errors]
@@ -381,28 +524,25 @@ components:
         errors: { type: integer }
     PlanResult:
       type: object
-      required: [title, repos, plan_md]
+      description: The plan itself is not here. It is the artifact of type `plan` that `artifacts` names.
+      required: [title]
       properties:
         title: { type: string }
-        repos:
-          type: array
+        repositories:
+          $ref: '#/components/schemas/ReportedRepositories'
           description: |
-            The repositories the code agent gets access to, and nothing else. No repository
-            appears twice. A succeeded plan has at least one with access `write`.
-          items:
-            type: object
-            required: [repo, access, changes]
-            properties:
-              repo: { type: string, description: owner/name, examples: [acme/orders-service] }
-              access: { type: string, enum: [write, read], description: 'write: change it and open a pull request. read: reference only.' }
-              base: { type: string, minLength: 1, description: Branch to start from. Left out for the default branch. }
-              changes: { type: string }
-        plan_md: { type: string, description: The design, in Markdown. }
+            The repositories the plan changes, spelled as GitHub spells them: the ones the code
+            agent gets access to, and nothing else. A succeeded plan has at least one. Left out
+            when the plan changes none; the run is then `incomplete`.
+        artifacts:
+          type: array
+          description: One item, the plan.
+          items: { $ref: '#/components/schemas/ReportedArtifact' }
     CodeResult:
       type: object
       required: [branch, pull_requests, unpublished]
       properties:
-        branch: { type: string, examples: [agent/code-20261205-101500-a3f2] }
+        branch: { type: string, examples: [agent/5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30] }
         pull_requests:
           type: array
           description: |
@@ -415,9 +555,9 @@ components:
           description: Repositories with work that did not reach a pull request. Not empty means status `incomplete`.
           items:
             type: object
-            required: [repo, problem]
+            required: [repository, problem]
             properties:
-              repo: { type: string }
+              repository: { type: string }
               problem: { type: string }
     ReviewResult:
       type: object
@@ -429,12 +569,12 @@ components:
           items: { $ref: '#/components/schemas/ReportedReview' }
         details:
           type: array
-          description: What forge's contract has no field for, per reviewed pull request. Match an entry to its review by `repo` and `number`.
+          description: What forge's contract has no field for, per reviewed pull request. Match an entry to its review by `repository` and `number`.
           items:
             type: object
-            required: [repo, number, url, summary, review_url]
+            required: [repository, number, url, summary, review_url]
             properties:
-              repo: { type: string }
+              repository: { type: string }
               number: { type: integer }
               url: { type: string, format: uri }
               summary: { type: string }
@@ -444,8 +584,8 @@ components:
           description: Pull requests without a review. Not empty means status `incomplete`.
           items:
             type: object
-            required: [repo, url, problem]
+            required: [repository, url, problem]
             properties:
-              repo: { type: string }
+              repository: { type: string }
               url: { type: string, format: uri }
               problem: { type: string }

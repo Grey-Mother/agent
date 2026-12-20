@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { credentialHelper } from '../src/engine/exec.ts';
-import { agentTypeDir, loadAgentType } from '../src/engine/agent-type.ts';
+import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
 import { EventSummary } from '../src/engine/opencode.ts';
@@ -30,7 +30,7 @@ test('mintToken finds an installation on a user account when the owner is not an
     return undefined;
   });
   try {
-    const minted = await mintToken({ apiUrl: github.url, owner: 'someone', repos: ['site'], appId: '1', privateKey: APP_PRIVATE_KEY, permissions: READ_PERMISSIONS });
+    const minted = await mintToken({ apiUrl: github.url, owner: 'someone', repositories: ['site'], appId: '1', privateKey: APP_PRIVATE_KEY, permissions: READ_PERMISSIONS });
     assert.equal(minted.token, 'ghs_x');
     assert.deepEqual(minted.repositories, ['someone/site']);
     assert.deepEqual(github.requests.at(-1)?.body, { repositories: ['site'], permissions: READ_PERMISSIONS });
@@ -47,7 +47,7 @@ test('mintToken refuses an empty repository list: it must never become a token f
   });
   try {
     const request = { apiUrl: github.url, owner: 'acme', appId: '1', privateKey: APP_PRIVATE_KEY, permissions: READ_PERMISSIONS };
-    await assert.rejects(mintToken({ ...request, repos: [] }), /the list of repositories is empty/);
+    await assert.rejects(mintToken({ ...request, repositories: [] }), /the list of repositories is empty/);
     assert.equal(github.requests.length, 0, 'nothing is sent to GitHub');
     // Only a request without a list asks for all of them.
     assert.equal((await mintToken(request)).token, 'ghs_all');
@@ -86,8 +86,8 @@ test('the credential helper gives the token to the GitHub host only', () => {
 
 test('renderJob fills the four placeholders', () => {
   const template = 'name: __RUN_ID__\ntype: __AGENT_TYPE__\nmodel: "__MODEL__"\nticket: "__TICKET_ID__"\nagain: __RUN_ID__\n';
-  const job = renderJob(template, { runId: 'code-1', agentType: 'code', model: 'claude-opus-5-5', ticketId: 'FAC-12' });
-  assert.equal(job, 'name: code-1\ntype: code\nmodel: "claude-opus-5-5"\nticket: "FAC-12"\nagain: code-1\n');
+  const job = renderJob(template, { runId: 'code-1', agentType: 'code', model: 'claude-opus-5-5', ticketId: '35c396a1-bff2-46c2-9354-3b5216996597' });
+  assert.equal(job, 'name: code-1\ntype: code\nmodel: "claude-opus-5-5"\nticket: "35c396a1-bff2-46c2-9354-3b5216996597"\nagain: code-1\n');
   assert.match(renderJob(template, { runId: 'plan-1', agentType: 'plan', model: 'm', ticketId: '' }), /ticket: ""/);
 });
 
@@ -106,14 +106,12 @@ test('newRunId is a valid Job name', () => {
 
 test('manual inputs for runs without a previous agent', () => {
   const plan = manualPlan('do it', ['acme/orders@release/1', 'acme/web'], ['acme/types']);
-  assert.deepEqual((plan.result as any).repos, [
-    { repo: 'acme/orders', access: 'write', base: 'release/1', changes: '' },
-    { repo: 'acme/web', access: 'write', base: null, changes: '' },
-    { repo: 'acme/types', access: 'read', base: null, changes: '' },
-  ]);
+  // The same names a plan run reports, plus what only a run started by hand can say: a base branch and a repository to read.
+  assert.deepEqual(plan.result, { title: '', repositories: ['acme/orders', 'acme/web'], bases: { 'acme/orders': 'release/1' }, reference_repositories: ['acme/types'] });
   assert.throws(() => manualPlan('t', ['not a repo'], []), /--repo must look like/);
+  assert.throws(() => manualPlan('t', ['acme/orders'], ['not a repo']), /--context-repo must look like/);
   const prs = manualPullRequests('t', ['https://github.com/acme/orders/pull/12']);
-  assert.deepEqual((prs.result as any).pull_requests[0], { repo: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' });
+  assert.deepEqual((prs.result as any).pull_requests[0], { repository: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' });
   assert.throws(() => manualPullRequests('t', ['https://github.com/acme/orders/issues/12']), /--pr must look like/);
 });
 
@@ -147,6 +145,9 @@ test('settings: defaults for github.com and for GitHub Enterprise, and input che
   assert.equal(settings.githubApiUrl, 'https://api.github.com');
   assert.equal(settings.branch, 'agent/plan-1');
   assert.equal(settings.timeoutSeconds, 2700);
+  // A run that is given no model uses the default; forge's instructions can still name another.
+  assert.equal(settings.llmModel, 'claude-opus-5-5');
+  assert.equal(loadSettings({ ...base, LLM_MODEL: 'claude-sonnet-5-5' }).llmModel, 'claude-sonnet-5-5');
   assert.equal(loadSettings({ ...base, GITHUB_HOST: 'git.corp.example' }).githubApiUrl, 'https://git.corp.example/api/v3');
   assert.throws(() => loadSettings({ ...base, AGENT_TYPE: 'Plan!' }), /invalid AGENT_TYPE/);
   assert.throws(() => loadSettings({ AGENT_TYPE: 'plan' }), /RUN_ID is required/);
@@ -157,19 +158,19 @@ test('agent types can come from another folder, and one with a built-in name rep
   const extra = mkdtempSync(join(tmpdir(), 'agent-test-'));
   for (const name of ['audit', 'plan']) {
     mkdirSync(join(extra, name));
-    writeFileSync(join(extra, name, 'agent.mjs'), `export default { input: 'task', marker: '${name}-from-extra', async prepare() {}, prompt() { return ''; }, async result() { return { result: null }; } };`);
+    writeFileSync(join(extra, name, 'agent.mjs'), `export default { marker: '${name}-from-extra', async prepare() {}, prompt() { return ''; }, async result() { return { result: null }; } };`);
   }
   const audit = loadSettings({ AGENT_TYPE: 'audit', RUN_ID: 'audit-1', AGENT_TYPES_DIR: extra });
-  assert.equal(((await loadAgentType(audit)) as any).marker, 'audit-from-extra');
+  assert.equal(((await loadSpecificAgent(audit)) as any).marker, 'audit-from-extra');
   assert.equal(agentTypeDir(audit), join(extra, 'audit'));
   const plan = loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', AGENT_TYPES_DIR: extra });
-  assert.equal(((await loadAgentType(plan)) as any).marker, 'plan-from-extra');
+  assert.equal(((await loadSpecificAgent(plan)) as any).marker, 'plan-from-extra');
   // Built-in types still load without the extra folder, and unknown ones are refused.
-  assert.equal((await loadAgentType(loadSettings({ AGENT_TYPE: 'review', RUN_ID: 'r-1' }))).input, 'previous');
-  await assert.rejects(loadAgentType(loadSettings({ AGENT_TYPE: 'nope', RUN_ID: 'n-1' })), /unknown agent type 'nope'/);
+  assert.equal(typeof (await loadSpecificAgent(loadSettings({ AGENT_TYPE: 'review', RUN_ID: 'r-1' }))).result, 'function');
+  await assert.rejects(loadSpecificAgent(loadSettings({ AGENT_TYPE: 'nope', RUN_ID: 'n-1' })), /unknown agent type 'nope'/);
   mkdirSync(join(extra, 'broken'));
-  writeFileSync(join(extra, 'broken', 'agent.mjs'), 'export default { input: "task" };');
-  await assert.rejects(loadAgentType(loadSettings({ AGENT_TYPE: 'broken', RUN_ID: 'broken-1', AGENT_TYPES_DIR: extra })), /no prepare\(\) hook/);
+  writeFileSync(join(extra, 'broken', 'agent.mjs'), 'export default { marker: "no hooks" };');
+  await assert.rejects(loadSpecificAgent(loadSettings({ AGENT_TYPE: 'broken', RUN_ID: 'broken-1', AGENT_TYPES_DIR: extra })), /no prepare\(\) hook/);
 });
 
 test('a run has an error only when it did not succeed, and one that ended with no message still says why', async () => {
@@ -177,7 +178,7 @@ test('a run has an error only when it did not succeed, and one that ended with n
   const results: Record<string, string> = { done: 'return { result: null };', unsaid: "return { status: 'incomplete', message: '', result: null };", silent: "throw '';" };
   for (const [name, body] of Object.entries(results)) {
     mkdirSync(join(extra, name));
-    writeFileSync(join(extra, name, 'agent.mjs'), `export default { input: 'task', async prepare() {}, prompt() { return ''; }, async result() { ${body} } };`);
+    writeFileSync(join(extra, name, 'agent.mjs'), `export default { async prepare() {}, prompt() { return ''; }, async result() { ${body} } };`);
   }
   const outputOf = (dir: string): Record<string, unknown> => JSON.parse(readFileSync(join(dir, 'out', 'output.json'), 'utf8'));
   const [github, llm] = await Promise.all([mockServer(githubAppRoutes), mockServer(llmRoutes)]);
@@ -193,6 +194,13 @@ test('a run has an error only when it did not succeed, and one that ended with n
     writeFileSync(join(unsaid.dir, 'meta', 'task'), 'Do it.');
     await assert.rejects(run(unsaid.settings()), /incomplete/);
     assert.equal(outputOf(unsaid.dir).error, 'the work is incomplete');
+
+    // A ticket file that is not what prepare saves stops the run with a message that names it.
+    const broken = sandbox('done', env);
+    writeFileSync(join(broken.dir, 'meta', 'task'), 'Do it.');
+    writeFileSync(join(broken.dir, 'meta', 'ticket.json'), '{ "repositories": ["acme/orders"] ');
+    await assert.rejects(run(broken.settings()), /meta\/ticket\.json is not usable: it needs the ticket's repositories, pull requests and artifacts/);
+    assert.equal(outputOf(broken.dir).status, 'failed');
 
     const silent = sandbox('silent', env);
     writeFileSync(join(silent.dir, 'meta', 'task'), 'Do it.');

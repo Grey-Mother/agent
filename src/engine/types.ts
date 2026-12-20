@@ -6,13 +6,66 @@ import type { Settings } from './settings.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
 
-// NOTE: a resource a run made, by its address only; reported in result.artifacts, where forge saves it on the ticket
+export type ArtifactType = 'plan' | 'design' | 'data' | 'link';
+
+// NOTE: something a run made, with its whole content; the engine saves it in forge and reports its id in result.artifacts
 export interface RunArtifact {
-  type: 'plan' | 'design' | 'data' | 'link';
+  type: ArtifactType;
   // NOTE: 1 to 300 characters
   name: string;
-  // NOTE: https://, http:// or s3://, at most 512 characters, without a login
+  // NOTE: the whole artifact, at most 1 MB; a link's content is its link
+  content: string;
+}
+
+// NOTE: a pull request of the run's ticket, as forge lists it
+export interface TicketPullRequest {
+  /** owner/name, in any case: forge saves it lower-cased. */
+  repository: string;
+  number: number;
   url: string;
+  // NOTE: when it was merged; left out until then
+  merged?: string;
+}
+
+// NOTE: an artifact of the run's ticket as the agent gets it: prepare wrote its content to a file
+export interface TicketArtifact {
+  type: ArtifactType;
+  name: string;
+  /** Relative to the workspace, for example _input/artifacts/1-plan.md. */
+  file: string;
+}
+
+// NOTE: an artifact with its content, as prepare read it from forge or from the previous run's output
+export interface ArtifactContent {
+  type: unknown;
+  name: unknown;
+  content: string;
+}
+
+/**
+ * The ticket a run works on, cut down to what a run reads. With forge it is the context of the
+ * run's instructions. Without forge, the previous run's output document stands in for it.
+ */
+export interface RunTicket {
+  /** owner/name of the repositories a run may change. */
+  repositories: string[];
+  /** The ticket's pull requests; empty before a code run opened any. */
+  pull_requests: TicketPullRequest[];
+  artifacts: TicketArtifact[];
+  // NOTE: only a run started by hand has the next two: forge's ticket names no base branch and no repository to read
+  bases?: Record<string, string>;
+  reference_repositories?: string[];
+}
+
+// NOTE: what a run starts from, whether forge or the run's input ConfigMap gave it
+export interface RunStart {
+  task: string;
+  // NOTE: empty when the source gives none: the run then keeps the agent type's own
+  systemPrompt: string;
+  // NOTE: empty when the source names none: the run then keeps the model of its deployment
+  model: string;
+  ticket: Omit<RunTicket, 'artifacts'>;
+  artifacts: ArtifactContent[];
 }
 
 export interface Usage {
@@ -27,7 +80,7 @@ export interface Usage {
   errors: number;
 }
 
-/** What every run produces, whatever its agent type. It is also the next agent's input. */
+/** What every run produces, whatever its agent type. Without forge it is also the next agent's input. */
 export interface OutputDocument {
   version: 1;
   run_id: string;
@@ -39,7 +92,7 @@ export interface OutputDocument {
   task: string;
   /** The agent's final message. */
   summary: string;
-  // NOTE: the agent type's own, except artifacts, pull_requests, reviews and risk, whose shape forge fixes; left out when the run failed before a result existed
+  // NOTE: the agent type's own, except artifacts, pull_requests, reviews, repositories and risk, whose shape forge fixes; left out when the run failed before a result existed
   result?: unknown;
   /** Left out when the model never ran. */
   usage?: Usage;
@@ -59,7 +112,7 @@ export type Access = 'read' | 'write';
 /** A repository cloned for this run. */
 export interface RepoRecord {
   /** owner/name */
-  repo: string;
+  repository: string;
   /** Folder name inside the workspace. */
   dir: string;
   access: Access;
@@ -71,7 +124,8 @@ export interface RepoRecord {
 
 export interface CloneRequest {
   tokenFile: string;
-  repo: string;
+  /** owner/name */
+  repository: string;
   access: Access;
   /** Branch to start from. Default: the repository's default branch. */
   base?: string;
@@ -85,15 +139,15 @@ export interface PrepareContext {
   /** The organization (or user account) the GitHub App is installed on. */
   owner: string;
   task: string;
-  /** The previous agent's output. Null when this agent type starts from a task. */
-  input: OutputDocument | null;
+  /** The run's ticket: its repositories, pull requests and artifacts. */
+  ticket: RunTicket;
   log(message: string): void;
   fail(message: string): never;
   /**
-   * Mints a 1-hour token for the named repositories (names without the owner). Leave `repos`
+   * Mints a 1-hour token for the named repositories (names without the owner). Leave `repositories`
    * out for every repository the App is installed on. An empty list fails the run.
    */
-  mintToken(permissions: Permissions, repos?: string[]): Promise<string>;
+  mintToken(permissions: Permissions, repositories?: string[]): Promise<string>;
   /** The login the App acts under on GitHub: <app slug>[bot]. */
   appLogin(): Promise<string>;
   /** Hands this token to the agent container. Call it at most once. */
@@ -121,7 +175,8 @@ export interface RunContext {
   settings: Settings;
   owner: string;
   task: string;
-  input: OutputDocument | null;
+  /** The run's ticket, as prepare saved it. */
+  ticket: RunTicket;
   /** The repositories prepare cloned. */
   repos: RepoRecord[];
   /** When the agent container started, ISO 8601. */
@@ -144,7 +199,7 @@ export interface AgentResult {
   status?: 'succeeded' | 'incomplete';
   /** One line for the pod's termination message and the log. */
   message?: string;
-  // NOTE: resources the run made; the engine reports them as result.artifacts
+  // NOTE: what the run made, with its content; the engine saves each in forge and reports their ids as result.artifacts
   artifacts?: RunArtifact[];
 }
 
@@ -153,8 +208,6 @@ export interface AgentResult {
  * Everything else about a run (the pod, credentials, OpenCode, limits, reports) is shared.
  */
 export interface AgentType {
-  /** 'task': starts from a task in the request. 'previous': starts from the previous agent's output. */
-  input: 'task' | 'previous';
   /** prepare container: decide which tokens to mint and what to clone. */
   prepare(ctx: PrepareContext): Promise<void>;
   /** agent container: extra OpenCode permission rules for this type. */

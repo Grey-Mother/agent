@@ -51,7 +51,7 @@ Post it with `gh api` as your review-threads skill shows, event `COMMENT`.
 ```json
 {
   "reviews": [
-    { "repo": "<org>/<name>", "verdict": "request_changes",
+    { "repository": "<org>/<name>", "verdict": "request_changes",
       "summary": "Two or three sentences: the verdict and the main reason." }
   ]
 }

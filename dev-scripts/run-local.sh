@@ -15,12 +15,21 @@
 #
 # ANTHROPIC_API_KEY must be set in the environment: LiteLLM calls Anthropic with it. It is not
 # an argument, so it is not in the process list. A command this script runs does not get it.
-# Only the agent container runs: prepare does not, so there is no GitHub token and no cloned
-# repository. Written to work in bash and, when sourced, in zsh.
+# The command is the agent container (src/run.ts) or the prepare container (src/prepare.ts). The
+# folders a pod mounts (/secrets, /config, /context, /input) are folders under GM_DIR here.
+# Without prepare there is no GitHub token and no cloned repository. Prepare gets what the run
+# starts from, and then needs the GitHub App to mint a token: put its app-id, private-key.pem
+# and org files in a folder and set GM_GITHUB_APP_DIR to it. Without them prepare fails at that
+# step and, with forge, reports the run as failed.
+# With forge: export FORGE_API_URL, TICKET_ID and RUN_ID first (dev-scripts/deploy-forge-api.sh
+# and dev-scripts/create-ticket.sh print them). The run then gets its task, system prompt and
+# model from forge, and AGENT_TYPE must be the type of that run: plan for a ticket's first run.
+# Written to work in bash and, when sourced, in zsh.
 
 # Change the run here, or set the variable before you call the script.
 GM_DIR="${GM_DIR:-/tmp/gm}"
 GM_TASK="${GM_TASK:-Add Update user endpoint}"
+GM_GITHUB_APP_DIR="${GM_GITHUB_APP_DIR:-$GM_DIR/github-app}"
 GM_OPENCODE_VERSION=2.4.6
 GM_LITELLM_PORT="${LITELLM_PORT:-4000}"
 
@@ -57,7 +66,7 @@ _gm_setup() {
   fi
 
   # 3. Fresh folders for this run, and the task where the agent container reads it.
-  rm -rf "$GM_DIR/meta" "$GM_DIR/workspace" "$GM_DIR/home"
+  rm -rf "$GM_DIR/meta" "$GM_DIR/workspace" "$GM_DIR/home" "$GM_DIR/token"
   mkdir -p "$GM_DIR/meta" "$GM_DIR/workspace" "$GM_DIR/home" || return 1
   printf '%s\n' "$GM_TASK" > "$GM_DIR/meta/task"
 
@@ -70,6 +79,14 @@ _gm_setup() {
   export WORKSPACE="$GM_DIR/workspace"
   export HOME="$GM_DIR/home"
   export OC_SYSTEM_DIR="$GM_DIR/etc-opencode"
+  # What a pod mounts. Only the token's folder is made, by prepare; the others are optional,
+  # and a file you put in one is used: a skill.<id>.md in config, an .md doc in context.
+  export GITHUB_APP_DIR="$GM_GITHUB_APP_DIR"
+  export GITHUB_TOKEN_FILE="$GM_DIR/token/token"
+  export CONFIG_DIR="$GM_DIR/config"
+  export CONTEXT_SRC_DIR="$GM_DIR/context"
+  export INPUT_DIR="$GM_DIR/input"
+  export TERMINATION_LOG="$GM_DIR/termination-log"
   # On macOS OpenCode does not read OC_SYSTEM_DIR's folder by itself; this points it at the file.
   export OPENCODE_CONFIG="$GM_DIR/etc-opencode/opencode.json"
   export LLM_BASE_URL="http://localhost:$GM_LITELLM_PORT/v1"
@@ -91,7 +108,8 @@ _gm_teardown() {
 
   export HOME="$real_home"
   unset GM_REAL_HOME AGENT_TYPE RUN_ID TICKET_ID META_DIR OUT_DIR WORKSPACE \
-    OC_SYSTEM_DIR OPENCODE_CONFIG LLM_BASE_URL LLM_API_KEY LLM_MODEL LLM_MODEL_OPTIONS
+    OC_SYSTEM_DIR OPENCODE_CONFIG LLM_BASE_URL LLM_API_KEY LLM_MODEL LLM_MODEL_OPTIONS \
+    GITHUB_APP_DIR GITHUB_TOKEN_FILE CONFIG_DIR CONTEXT_SRC_DIR INPUT_DIR TERMINATION_LOG
   echo "HOME is $HOME again, and the run's variables are removed from this terminal."
 }
 
@@ -114,7 +132,7 @@ if [ "${1:-}" = teardown ]; then
   fi
   _gm_status=$?
   unset -f _gm_setup _gm_teardown _gm_fail
-  unset _gm_dir GM_DIR GM_TASK GM_OPENCODE_VERSION GM_LITELLM_PORT
+  unset _gm_dir GM_DIR GM_TASK GM_GITHUB_APP_DIR GM_OPENCODE_VERSION GM_LITELLM_PORT
   if [ "$_gm_sourced" = 1 ]; then
     unset _gm_sourced
     return "$_gm_status"

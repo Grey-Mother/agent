@@ -19,19 +19,19 @@ export interface Settings {
   workspace: string;
   /** Organization docs and the repository catalog, for the agent to read. */
   contextDir: string;
-  /** The previous agent's output, as files. */
+  /** What the run starts from, as files: the ticket's artifacts and what the agent type adds. */
   agentInputDir: string;
   /** Files the agent must produce. */
   agentOutputDir: string;
-  /** Written by prepare, read-only in the agent container. */
+  /** Written by prepare, read-only in the agent container: the task, the ticket, forge's system prompt and model. */
   metaDir: string;
   /** The agent container's own files: events, logs, output.json. */
   outDir: string;
-  /** ConfigMap agent-<type>: overrides for the system prompt and extra skills. Optional. */
+  /** ConfigMap agent-<type>: a system prompt for runs without forge's, and extra skills. Optional. */
   configDir: string;
   /** ConfigMap org-context: organization docs. Optional. */
   contextSrcDir: string;
-  /** Per-run ConfigMap: task and, without forge, input.json. Optional. */
+  /** Per-run ConfigMap: task and, without forge, input.json (the previous run's output). Optional. */
   runInputDir: string;
   /** Secret github-app: app-id, private-key.pem, org. Mounted in prepare only. */
   githubAppDir: string;
@@ -48,6 +48,7 @@ export interface Settings {
 
   llmBaseUrl: string;
   llmApiKey: string;
+  /** LLM_MODEL, or the default. The model forge's instructions name for the run wins over both. */
   llmModel: string;
   /** Extra OpenCode options for the model entry, for example {"compatibility":{"cacheFormat":"anthropic"}}. */
   llmModelOptions: Record<string, unknown>;
@@ -61,10 +62,21 @@ export interface Settings {
   gitAuthorEmail: string;
 }
 
+// NOTE: the files prepare writes to the meta folder for the agent container, which can read them but not change them
+export const TASK_FILE: string = 'task';
+export const TICKET_FILE: string = 'ticket.json';
+export const SYSTEM_PROMPT_FILE: string = 'system-prompt.md';
+export const MODEL_FILE: string = 'model';
+
+// NOTE: the model of a run that is given none: no LLM_MODEL in its deployment, and none in forge's instructions
+export const DEFAULT_LLM_MODEL: string = 'claude-opus-5-5';
+
 const HOST = /^[A-Za-z0-9.-]+(:[0-9]+)?$/;
 export const AGENT_TYPE = /^[a-z][a-z0-9-]*$/;
 export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const TICKET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+// NOTE: a model name goes into the Job's YAML, OpenCode's arguments and the log, so it is one plain word
+export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
 
 const builtInAgents = resolve(dirname(fileURLToPath(import.meta.url)), '../../agents');
 
@@ -126,7 +138,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     forgeApiUrl: get('FORGE_API_URL').replace(/\/+$/, ''),
     llmBaseUrl: get('LLM_BASE_URL').replace(/\/+$/, ''),
     llmApiKey: get('LLM_API_KEY'),
-    llmModel: get('LLM_MODEL'),
+    llmModel: get('LLM_MODEL', DEFAULT_LLM_MODEL),
     llmModelOptions,
     timeoutSeconds,
     opencodeBin: get('OPENCODE_BIN', 'opencode'),

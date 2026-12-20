@@ -5,6 +5,7 @@ import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, 
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fail, log } from './log.ts';
+import { SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import type { PermissionRule, Usage } from './types.ts';
 
@@ -34,17 +35,20 @@ export function baseRules(settings: Settings): PermissionRule[] {
 
 /**
  * Installs the standing instructions and the skills of this agent type where OpenCode looks
- * for them. The image ships defaults in the agent type's folder; the ConfigMap agent-<type>
- * (mounted at configDir) can replace the system prompt and add or replace skills.
- * Returns the ids of the installed skills.
+ * for them. The system prompt is the one forge sent with the run's instructions (prepare saved
+ * it in the meta folder). Only a run without one falls back to the ConfigMap agent-<type>
+ * (mounted at configDir), and then to the default the image ships in the agent type's folder.
+ * The ConfigMap can also add or replace skills. Returns the ids of the installed skills.
  */
 export function installPromptAndSkills(settings: Settings, typeDir: string): string[] {
   const userDir = userConfigDir(settings);
   mkdirSync(join(userDir, 'skills'), { recursive: true });
 
-  const prompt = [join(settings.configDir, 'system-prompt.md'), join(typeDir, 'system-prompt.md')].find((file) => existsSync(file));
+  const fromForge = join(settings.metaDir, SYSTEM_PROMPT_FILE);
+  const prompt = [fromForge, join(settings.configDir, 'system-prompt.md'), join(typeDir, 'system-prompt.md')].find((file) => existsSync(file));
   if (prompt) cpSync(prompt, join(userDir, 'AGENTS.md'));
   else log('note: this agent type has no system prompt');
+  if (prompt) log(`system prompt: ${prompt === fromForge ? 'from forge\'s instructions' : `${prompt} (forge sent none)`}`);
 
   const skills = new Set<string>();
   const defaults = join(typeDir, 'skills');

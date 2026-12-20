@@ -32,14 +32,18 @@ llm:
   keySecret:
     name: litellm-agent-key
     key: LLM_API_KEY
-  # The model the launcher uses when --model is not given. A model name your gateway offers.
-  defaultModel: ""
+  # The model a run uses when nothing else names one. A model name your gateway offers.
+  # Two things win over it: --model of the launcher, and with forge the model the run's
+  # instructions name (the ticket's pipeline). The gateway must offer that one too.
+  defaultModel: claude-opus-5-5
   # Extra OpenCode options for the model, for example:
   #   modelOptions: { compatibility: { cacheFormat: anthropic } }
   modelOptions: {}
 
-# Forge: the Grey-Mother API, which runs get their input from and report to
+# Forge: the Grey-Mother API, which runs get their instructions from and report to
 # (api/forge-api.openapi.yaml). For example http://forge.grey-mother.svc:3000
+# With forge, a run's task, system prompt and model come from the ticket's pipeline in forge:
+# its system prompt replaces agents.<type>.systemPrompt below, and its model llm.defaultModel.
 # Leave url empty to run without forge: the input then comes from the run's ConfigMap and the
 # output document is printed in the pod log.
 forge:
@@ -70,6 +74,8 @@ run:
   affinity: {}
 
 # Per agent type: replace the system prompt the image ships, and add skills.
+# The system prompt is used only by a run that gets none from forge (see forge above); the
+# skills are added in every run.
 # A change here needs no image build; the next run uses it. With a values file:
 #   agents:
 #     code:

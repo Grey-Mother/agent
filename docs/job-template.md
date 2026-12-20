@@ -30,7 +30,7 @@ scripts/create-job.sh plan --task "..." --dry-run      # print the Job; create n
 |---|---|---|
 | `__RUN_ID__` | A unique ID for the run. It becomes the Job's name and the suffix of the branch `agent/<run-id>`. With forge it is the ID forge gave the run | `^[a-z0-9][a-z0-9-]{0,62}$`; a lowercase UUID fits. The launcher uses `<type>-<UTC date>-<UTC time>-<4 hex>`, for example `code-20261205-101500-a3f2` |
 | `__AGENT_TYPE__` | `plan`, `code`, `review`, or a type you added | `^[a-z][a-z0-9-]*$` |
-| `__MODEL__` | A model name the LLM gateway offers. The ConfigMap's key `default-model` holds the chart's `llm.defaultModel` | `^[A-Za-z0-9][A-Za-z0-9._:/@-]*$` |
+| `__MODEL__` | A model name the LLM gateway offers. The ConfigMap's key `default-model` holds the chart's `llm.defaultModel`, which is `claude-opus-5-5` unless you changed it | `^[A-Za-z0-9][A-Za-z0-9._:/@-]*$` |
 | `__TICKET_ID__` | The ticket the run belongs to, as forge knows it: the ticket's UUID. Empty for a run without one | `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`, or empty |
 
 The values are pasted into YAML as text. **Check them against these patterns before you
@@ -43,10 +43,11 @@ variable reaches the cluster with a chart upgrade. Whoever starts runs is not re
 
 ## The run's input
 
-**With forge, the run needs nothing else.** Every agent type gets its prompt from forge, by
-ticket and run ID: the task for an agent type that starts from one (plan), the
-previous agent's output for the others. A controller only creates the Job; it never writes task
-text. See [forge-api.md](forge-api.md).
+**With forge, the run needs nothing else.** Every agent type gets its instructions from forge,
+by ticket and run ID: the task, the system prompt, the model, and the ticket's repositories,
+pull requests and artifacts. A controller only creates the Job; it never writes task text. The
+model it fills in (`__MODEL__`) is the one a run uses when forge's instructions name none. See
+[forge-api.md](forge-api.md).
 
 **Without forge**, which is how runs are started by hand, the input travels in a ConfigMap
 named `<run-id>-input`. An agent type that starts from a task (plan) reads the key `task`:
@@ -61,8 +62,9 @@ data:
     Add the ability to create new user types. Audit everything they do.
 ```
 
-For an agent type that continues earlier work, put the previous run's output document in the
-same ConfigMap under the key `input.json`.
+For a run that continues earlier work, put the previous run's output document in the same
+ConfigMap under the key `input.json`. It stands in for the ticket: a plan run's repositories and
+plan for a code run, a code run's pull requests for a review run.
 
 Create the ConfigMap before the Job: its volume is optional, so a pod that starts first would
 run without it. Then make the Job the ConfigMap's owner, so both are deleted together. The

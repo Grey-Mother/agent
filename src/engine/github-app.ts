@@ -49,7 +49,7 @@ export interface MintRequest {
    * installation. An empty list is refused: a list that was filtered down to nothing must never
    * turn into access to everything.
    */
-  repos?: string[];
+  repositories?: string[];
   appId: string;
   privateKey: string;
   permissions: Permissions;
@@ -133,17 +133,17 @@ export async function appLogin(apiUrl: string, appId: string, privateKey: string
   return `${app.slug}[bot]`;
 }
 
-/** Create a 1-hour token limited to `repos` in `owner`, with `permissions`. */
+/** Create a 1-hour token limited to `repositories` in `owner`, with `permissions`. */
 export async function mintToken(req: MintRequest): Promise<MintedToken> {
-  const scoped = req.repos !== undefined;
+  const scoped = req.repositories !== undefined;
   // Checked before anything is sent: [] must not be read as "no list", which GitHub takes as all.
-  if (scoped && req.repos?.length === 0) {
+  if (scoped && req.repositories?.length === 0) {
     throw new Error('the list of repositories is empty. An empty list is never "every repository": leave the list out to ask for all of them');
   }
   const jwt = createAppJwt(req.appId, req.privateKey);
   const installationId = await findInstallation(req.apiUrl, req.owner, jwt);
   const result = await call(req.apiUrl, 'POST', `/app/installations/${installationId}/access_tokens`, jwt, {
-    ...(scoped ? { repositories: req.repos } : {}),
+    ...(scoped ? { repositories: req.repositories } : {}),
     permissions: req.permissions,
   });
   return {
