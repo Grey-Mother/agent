@@ -298,6 +298,8 @@ this repository starts it; everything after that is automatic.
      `oci://ghcr.io/grey-mother/charts/agent`, version `X.Y.Z`, whose Job template names that
      image
    - creates the tag `vX.Y.Z` on that commit, and the GitHub release with generated notes
+   - starts the workflow in [grey-mother](https://github.com/Grey-Mother/grey-mother) that opens
+     a pull request to take the release into its chart
 
 **The version comes from the commit messages.** If any commit since the previous release
 starts with `feat:` or `feat(scope):`, the release is the next minor version (`0.1.3` becomes

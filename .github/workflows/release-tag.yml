@@ -5,6 +5,7 @@
 #      commit to main (scripts/set-version.mjs)
 #   3. tests that commit, then publishes the image and the chart with that version (release.yml)
 #   4. creates the tag vX.Y.Z on that commit, and the GitHub release with its notes
+#   5. starts the workflow in grey-mother that opens a pull request to take the release
 # The tag is created last, so a tag vX.Y.Z always means a published release. If a job fails,
 # fix the cause and use "Re-run failed jobs": the run keeps the version and the commit.
 #
@@ -109,3 +110,22 @@ jobs:
           SHA: ${{ needs.version.outputs.sha }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --generate-notes
+      # Last, when the release is already out: if it fails, the release stays good and the run only
+      # warns. The token belongs to a GitHub App that can do one thing, start workflows in grey-mother.
+      - name: Token to start the bump in grey-mother
+        id: bump-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.BUMP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BUMP_APP_PRIVATE_KEY }}
+          owner: Grey-Mother
+          repositories: grey-mother
+          permission-actions: write
+      # Its bump:components workflow opens the pull request that takes this release into the chart.
+      - name: Start the bump in grey-mother
+        env:
+          GH_TOKEN: ${{ steps.bump-token.outputs.token }}
+        run: |
+          gh api repos/Grey-Mother/grey-mother/actions/workflows/bump-components.yml/dispatches -f ref=main ||
+            echo "::warning::Could not start the bump in grey-mother. Start it by hand: gh workflow run bump-components.yml -R Grey-Mother/grey-mother"
