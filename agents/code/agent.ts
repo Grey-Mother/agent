@@ -6,11 +6,11 @@
 //                  The plan is in the task, and among the ticket's artifacts.
 //                  Fix mode: the ticket has pull requests that are still open on GitHub, so an earlier
 //                  code run opened them and this run was asked for changes. It pushes to their
-//                  branches and fixes their unresolved review threads instead of opening new ones.
+//                  branches and fixes what their reviews ask for instead of opening new ones.
 //   Output:        result = { branch, pull_requests: [{ repository, number, url }], unpublished: [...] }
 //                  NOTE: forge refuses a report whose pull request has any other field.
 import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, WRITE_PERMISSIONS } from '../../src/index.ts';
-import type { AgentType, PermissionRule, PrepareContext, RepoRecord, RunContext, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
+import type { AgentType, PrepareContext, RepoRecord, RunContext, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
 
 // NOTE: a pull request as the run reports it; forge's contract fixes these three fields
 export interface PullRequest {
@@ -65,8 +65,6 @@ interface OpenPullRequest extends ListedPullRequest {
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
-/** Fix mode's GitHub calls. In the image root owns it, so the model cannot change it. */
-const REVIEW_THREADS = `${import.meta.dirname}/review-threads.mjs`;
 // NOTE: prepare's decision on fix mode, where the agent container reads it and the model cannot change it
 const FIX_FILE: string = 'fix-pull-requests.json';
 
@@ -272,10 +270,10 @@ const code: AgentType = {
     }
   },
 
-  permissions(ctx) {
+  permissions() {
     // The agent pushes and opens pull requests itself. These rules are a seat belt, not the real
     // control: that is the token (only this run's repositories, 1 hour) plus branch protection.
-    const rules: PermissionRule[] = [
+    return [
       { action: 'shell', resource: '*git push*--force*', effect: 'deny' },
       { action: 'shell', resource: '*git push* -f*', effect: 'deny' },
       { action: 'shell', resource: '*git push*--delete*', effect: 'deny' },
@@ -284,10 +282,6 @@ const code: AgentType = {
       { action: 'shell', resource: '*gh repo *', effect: 'deny' },
       { action: 'shell', resource: '*gh api *', effect: 'deny' },
     ];
-    if (!isFix(ctx)) return rules;
-    // Fix mode lists review threads and replies on them through a script with fixed queries, so
-    // gh api stays denied. Resolving is the next review's call, and merging is a person's.
-    return [...rules, { action: 'external_directory', resource: `${import.meta.dirname}/*`, effect: 'allow' }];
   },
 
   prompt(ctx) {
@@ -316,18 +310,16 @@ const code: AgentType = {
     if (fix) {
       lines.push(
         '- FIX MODE. An earlier run implemented the plan and opened the pull requests; reviewers (an agent and',
-        '  people) left review threads on them. Your job is the unresolved threads, not the plan again.',
+        '  people) asked for changes on them. Your job is those changes, not the plan again.',
         '  If the task has a "Changes requested at code review" section, a person asked for those changes at',
         '  forge\'s code review gate: make them as well, and say in your final message what you changed.',
-        '  1. List each pull request\'s review threads:',
-        `       node ${REVIEW_THREADS} list <pull request url>`,
-        '  2. Fix every unresolved thread tagged [blocker] or [should-fix], and every unresolved thread a person',
-        '     opened. A [nit] is up to you. Don\'t change anything that no thread and no such section asks for.',
+        '  1. Read each pull request\'s reviews and comments:  gh pr view <url> --comments',
+        '  2. Fix every [blocker] and [should-fix] in the latest review agent review, and everything a person',
+        '     asked for since. A [nit] is up to you. Don\'t change anything that no review and no such section asks for.',
         `  3. Commit and push the branch you are on (${branches}). Don't open another pull request.`,
-        '  4. Reply on every thread you handled: what you changed and the commit, or why you did not change it.',
-        '     Write the reply to a file under /tmp and post it:',
-        `       node ${REVIEW_THREADS} reply <thread id> /tmp/reply.md`,
-        '  Never resolve a thread: the next review checks your fix and resolves it.',
+        '  4. Post one comment on each pull request: for each finding, what you changed and the commit, or why',
+        '     you did not change it. The next review checks it.',
+        '       gh pr comment <url> --body-file /tmp/fixes.md',
         `- Push only to ${branches}.`,
       );
     } else {
@@ -369,7 +361,7 @@ const code: AgentType = {
         // would go through .git/config, which the model can edit.
         problem = 'has commits that were not pushed';
       }
-      // Reported, not enforced: a run may answer every thread without a change worth making.
+      // Reported, not enforced: a run may answer every finding without a change worth making.
       if (fix && !problem && head === r.baseSha) ctx.log(`WARNING: fix mode pushed nothing to ${r.repository}`);
       if (found && pr) {
         const draft: string = found.draft ? ', draft' : '';

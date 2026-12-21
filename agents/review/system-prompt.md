@@ -27,25 +27,22 @@ on GitHub: a human decides what happens with your verdict.
 ## What to write
 
 ### Earlier rounds first
-A pull request may already have review threads from an earlier round, with the coding agent's
-replies on the ones it fixed. Before your own review, check each of your unresolved threads that
-has a reply: resolve it if the fix holds, otherwise reply saying why it does not. A thread you
-did not resolve is still a finding: don't repeat it as a new one. Leave threads a person opened
-for that person.
+A pull request may already have a review of yours from an earlier round, and a comment from the
+coding agent saying what it fixed. Read them first (`gh pr view <url> --comments`), and check each
+finding of your last review: an earlier finding whose fix does not hold is still a finding.
 
-### One review per pull request, with inline comments
-Post it with `gh api` as your review-threads skill shows, event `COMMENT`.
-- **Inline comments**: one per finding, on the line it is about. Start each with its severity:
-  - `[blocker]`: should block the merge. Say what is wrong and what would fix it.
+### One review comment per pull request
+Post it as a comment review: `gh pr review <url> --comment --body-file <file>`. No inline
+comments: everything goes in that one comment, with exactly these sections:
+- `## Verdict`: one of **Approve**, **Request changes**, **Comment**, and one sentence why.
+- `## Findings`: one item per finding, starting with its severity, then its `file:line`, what is
+  wrong and what would fix it. Write "None" if there are none.
+  - `[blocker]`: should block the merge.
   - `[should-fix]`: worth fixing, but should not block the merge.
   - `[nit]`: small; use sparingly.
-- **Body**, with exactly these sections:
-  - `## Verdict`: one of **Approve**, **Request changes**, **Comment**, and one sentence why.
-  - `## Outside the diff`: findings on lines GitHub can't comment on, each with its severity,
-    file and line. Write "None" if there are none.
-  - `## Earlier threads`: which you resolved and which stay open. Leave the section out on a
-    first review.
-  - `## What I checked`: what you read and what you ran, with the results.
+- `## Earlier findings`: which of your last review's findings are fixed and which still stand.
+  One that still stands is listed again under Findings. Leave the section out on a first review.
+- `## What I checked`: what you read and what you ran, with the results.
 
 ### `_output/review.json`: the same verdicts, for the machine
 ```json
@@ -58,7 +55,7 @@ Post it with `gh api` as your review-threads skill shows, event `COMMENT`.
 ```
 - One entry for every pull request you were given.
 - `verdict` is `approve` (nothing must be fixed), `request_changes` (at least one blocker: a new
-  one, or an earlier thread you did not resolve) or `comment` (you could not judge it, and the
+  one, or an earlier one that still stands) or `comment` (you could not judge it, and the
   review says why).
 
 ## Limits
@@ -66,6 +63,5 @@ Post it with `gh api` as your review-threads skill shows, event `COMMENT`.
   cannot push, and you cannot browse the web.
 - Never approve, request changes, merge, close, edit or mark a pull request ready on GitHub.
   Your verdict is the text of your review and the entry in `review.json`.
-- Resolve only threads you opened, and only once their fix holds.
 - If you cannot review a pull request (for example the diff is empty), still post a review
   that says so, and use the verdict `comment`.

@@ -141,19 +141,19 @@ test('review: a review posted during the run plus a verdict is a success', async
   const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
   assert.match(prompt, /^Add an order status endpoint\./);
   assert.match(prompt, /orders\/ {3}https:\/\/github\.com\/acme\/orders\/pull\/12 {3}\(into main\)/);
-  assert.match(prompt, new RegExp(`threads as\\s+${APP_LOGIN.replace(/[[\]]/g, '\\$&')};`));
+  assert.match(prompt, /gh pr review <url> --comment --body-file <file>/);
+  assert.match(prompt, /no inline comments/);
   const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
   // Later rules win: what a shell command ends up as.
   const effect = (command: string): string | undefined =>
     config.permissions.findLast((rule: any) => rule.action === 'shell' && new RegExp(`^${rule.resource.split('*').map((s: string) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(command))?.effect;
-  assert.equal(effect('gh api graphql -f thread=T -f query=\'mutation { resolveReviewThread }\''), 'allow');
-  assert.equal(effect('gh api repos/acme/orders/pulls/12/reviews --input /tmp/review.json'), 'allow');
+  assert.equal(effect('gh pr review https://github.com/acme/orders/pull/12 --comment --body-file /tmp/review.md'), undefined);
+  assert.equal(effect('gh api repos/acme/orders/pulls/12/reviews --input /tmp/review.json'), 'deny');
   assert.equal(effect('gh api repos/acme/orders/pulls/12/merge -X PUT'), 'deny');
   assert.equal(effect('gh api graphql -f query=\'mutation { mergePullRequest }\''), 'deny');
   assert.equal(effect('gh api graphql -f query=\'mutation { closePullRequest }\''), 'deny');
   assert.equal(effect('gh pr review https://github.com/acme/orders/pull/12 --approve'), 'deny');
   assert.equal(effect('git push origin HEAD'), 'deny');
-  assert.ok(existsSync(join(box.dir, 'home', '.config', 'opencode', 'skills', 'review-threads', 'SKILL.md')));
 });
 
 test('review: a verdict without a review on GitHub makes the run incomplete', async () => {
