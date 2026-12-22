@@ -76,6 +76,12 @@ Its private key is the only long-lived GitHub credential in the system.
 Protect your main branches with branch protection. A code agent's token can push to the
 repositories of its run, and branch protection is what stops it from pushing to `main` or merging.
 
+With forge, the App has to be on the bypass list of a rule that requires a review, or forge
+cannot merge an approved ticket. That bypass covers the agents' tokens too, so GitHub then stops
+an agent from pushing to `main` but no longer from merging its own pull request. The steps and
+what they change are in
+[grey-mother's README](https://github.com/Grey-Mother/grey-mother#letting-the-github-app-merge).
+
 ### 2. Create the namespace and its two Secrets
 
 ```bash
