@@ -163,6 +163,26 @@ export function createPullRequestRef(box: Sandbox, name: string, number: number)
   return sha;
 }
 
+/** Runs `work` and returns the text written to stdout meanwhile, which is where the engine logs. */
+export async function captureLog(work: () => Promise<unknown>): Promise<string> {
+  const write: typeof process.stdout.write = process.stdout.write;
+  let logged: string = '';
+  // NOTE: everything still goes to stdout. The test runner reports there too, in binary chunks, which are not text of the engine
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: never[]): boolean => {
+    if (typeof chunk === 'string') logged += chunk;
+
+    return write.call(process.stdout, chunk, ...rest);
+  }) as typeof process.stdout.write;
+
+  try {
+    await work();
+  } finally {
+    process.stdout.write = write;
+  }
+
+  return logged;
+}
+
 type Check = (value: unknown) => boolean;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

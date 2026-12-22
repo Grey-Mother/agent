@@ -3,6 +3,7 @@
 // scenario named in FAKE_OPENCODE_SCENARIO, and prints OpenCode's NDJSON events.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const scenario = process.env.FAKE_OPENCODE_SCENARIO ?? 'ok';
 const prompt = process.argv.at(-1) ?? '';
@@ -15,6 +16,13 @@ if (process.env.FAKE_OPENCODE_RECORD) {
 
 emit({ type: 'step_start', part: {} });
 emit({ type: 'tool_use', part: { tool: 'shell', state: { input: { command: 'ls' } } } });
+// For a run with MCP servers: one call of an MCP tool, and what OpenCode's own log says about a server.
+if (process.env.FAKE_MCP_TOOL) emit({ type: 'tool_use', part: { tool: process.env.FAKE_MCP_TOOL, state: { status: 'completed', input: {} } } });
+if (process.env.FAKE_OPENCODE_LOG) {
+  const logDir = join(process.env.HOME, '.local', 'share', 'opencode', 'log');
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(join(logDir, 'opencode.log'), process.env.FAKE_OPENCODE_LOG);
+}
 
 switch (scenario) {
   case 'plan':

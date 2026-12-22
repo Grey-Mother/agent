@@ -2,7 +2,8 @@
 The Job template: one agent run = one Job with two containers.
   prepare (init) -> holds the GitHub App key. Mints the short-lived GitHub tokens this run
                     needs, clones repositories, writes the organization context.
-  agent  (main)  -> OpenCode. Holds only the short-lived token and the LLM gateway key.
+  agent  (main)  -> OpenCode. Holds only the short-lived token, the LLM gateway key and the
+                    tokens of the MCP servers you added (run.agent.extraEnv).
 
 Whoever starts a run fills in four placeholders and creates the Job:
   __RUN_ID__      the Job's name. Lowercase letters, digits, dashes; at most 63 characters.
@@ -77,7 +78,7 @@ spec:
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: github-app              # the GitHub App key: prepare only
           secret: { secretName: {{ .Values.github.appSecret }}, defaultMode: 0440 }
-        - name: config                  # overrides for this agent type's system prompt and skills
+        - name: config                  # this agent type's system prompt, skills and MCP servers
           configMap: { name: agent-__AGENT_TYPE__, optional: true }
         - name: context                 # organization docs
           configMap: { name: org-context, optional: true }

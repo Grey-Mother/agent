@@ -8,7 +8,7 @@ import { agentTypeDir, loadSpecificAgent } from './agent-type.ts';
 import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
-import { cacheWarning, childEnv, installPromptAndSkills, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
+import { cacheWarning, childEnv, installPromptAndSkills, logMcp, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
@@ -136,7 +136,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
 
   await configureGit(settings, env);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? []);
+  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], env);
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
@@ -149,12 +149,13 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
-  const run = await runOpenCode(settings, prompt, env);
+  const run = await runOpenCode(settings, prompt, env, mcpServers);
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);
   const uncached: string = cacheWarning(run.usage);
   if (uncached) log(uncached);
+  if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt);
 
   let runError = '';
   if (run.timedOut) {

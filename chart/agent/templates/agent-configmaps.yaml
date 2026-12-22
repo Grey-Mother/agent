@@ -1,10 +1,14 @@
 {{- /* One ConfigMap per agent type that has overrides. ConfigMaps are flat, so a skill travels
-       as the key skill.<id>.md; the engine turns it back into skills/<id>/SKILL.md. */ -}}
+       as the key skill.<id>.md; the engine turns it back into skills/<id>/SKILL.md. The MCP servers travel as
+       the key mcp.json. */ -}}
 {{- range $type, $agent := .Values.agents }}
 {{- if not (regexMatch "^[a-z][a-z0-9-]*$" $type) }}
 {{- fail (printf "agents.%s: an agent type is lowercase letters, digits and dashes" $type) }}
 {{- end }}
-{{- if or $agent.systemPrompt $agent.skills }}
+{{- if and $agent.mcpServers (not (kindIs "map" $agent.mcpServers)) }}
+{{- fail (printf "agents.%s.mcpServers: a map of MCP servers by name" $type) }}
+{{- end }}
+{{- if or $agent.systemPrompt $agent.skills $agent.mcpServers }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -15,6 +19,9 @@ metadata:
 data:
   {{- with $agent.systemPrompt }}
   system-prompt.md: {{ . | quote }}
+  {{- end }}
+  {{- with $agent.mcpServers }}
+  mcp.json: {{ toJson . | quote }}
   {{- end }}
   {{- range $id, $skill := $agent.skills }}
   {{- if not (regexMatch "^[a-z0-9][a-z0-9._-]*$" $id) }}

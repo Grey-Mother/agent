@@ -9,7 +9,7 @@ import { credentialHelper } from '../src/engine/exec.ts';
 import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
-import { cacheWarning, EventSummary, modelOptions } from '../src/engine/opencode.ts';
+import { cacheWarning, EventSummary, mcpWarnings, modelOptions } from '../src/engine/opencode.ts';
 import { extractOutputDocument } from '../src/engine/output.ts';
 import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
@@ -149,6 +149,49 @@ test('a Claude run of more than two steps that paid full price for more than it 
   assert.equal(cacheWarning({ ...usage, steps: 2 }), '');
   assert.equal(cacheWarning({ ...usage, input_tokens: 40, cache_read_tokens: 12_000, cache_write_tokens: 7_960 }), '');
   assert.equal(cacheWarning({ ...usage, model: 'gpt-5.6' }), '');
+});
+
+test('EventSummary marks failed tool calls and counts the calls of each MCP server', () => {
+  const events = new EventSummary('m', ['docs', 'docs.api', 'idle']);
+  const use = (tool: string, state: object): string | null => events.add(JSON.stringify({ type: 'tool_use', part: { tool, state } }));
+  assert.equal(use('docs_search', { status: 'completed', input: {} }), '[tool]  docs_search {}');
+  assert.equal(use('docs_search', { status: 'error', input: {}, error: 'no\naccess' }), '[tool]  docs_search {} FAILED: no access');
+  assert.equal(use('docs_api_get', { status: 'completed', input: {} }), '[tool]  docs_api_get {}');
+  assert.equal(use('shell', { status: 'error', input: {}, error: 'denied' }), '[tool]  shell {} FAILED: denied');
+  // NOTE: Code Mode: the MCP calls are inside a script, and a script that threw is "completed"
+  const script = (error: boolean, ...toolCalls: object[]): object => ({ status: 'completed', input: { code: 'x' }, output: 'Error: boom', metadata: { metadata: { toolCalls, error } } });
+  // NOTE: inside a script too, the server's name comes as OpenCode rewrote it: docs.api is docs_api
+  assert.equal(use('execute', script(false, { tool: 'docs.search', status: 'completed' }, { tool: 'docs.search', status: 'error' }, { tool: 'docs_api.get', status: 'completed' })), '[tool]  execute {"code":"x"}');
+  assert.equal(use('execute', script(true, { tool: 'docs.search', status: 'error' })), '[tool]  execute {"code":"x"} FAILED: Error: boom');
+  assert.equal(events.mcpSummary(), 'docs 5 (3 failed), docs.api 2, idle 0');
+  use('subagent', { status: 'completed', input: {} });
+  assert.equal(events.mcpSummary(), 'docs 5 (3 failed), docs.api 2, idle 0; calls made by subagents are not counted');
+  assert.equal(new EventSummary('m').mcpSummary(), '');
+});
+
+test('mcpWarnings: what OpenCode logged about its MCP servers, once each and from this run only', () => {
+  const box = sandbox('plan');
+  const settings = box.settings();
+  const logFile: string = join(box.dir, 'home', '.local', 'share', 'opencode', 'log', 'opencode.log');
+  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z'), [`OpenCode's log is not at ${logFile}, so what went wrong with an MCP server is not shown`]);
+
+  // NOTE: lines as OpenCode 2.4.6 writes them: a server that is down, an entry it skipped (logged twice), a call that timed out
+  const lines: string[] = [
+    'timestamp=2026-12-22T09:00:00.000Z level=WARN run=old message="mcp connect failed" server=docs status.status=failed status.error="an earlier run" role=server',
+    'timestamp=2026-12-22T10:17:12.353Z level=WARN run=ff510695 message="mcp connect failed" server=docs status.status=failed status.error="Version negotiation probe failed: ECONNREFUSED: Unable to connect. Is the computer able to access the url?" http.span=515 role=server server=docs directory=/workspace connectionID=6b477b1',
+    'timestamp=2026-12-22T10:17:12.370Z level=WARN run=7da5b7b3 message="configuration normalization diagnostic" source=/etc/opencode/opencode.json path=$.mcp.servers.wiki kind=invalid action="skipped malformed recognized value" http.span=37 role=server',
+    'timestamp=2026-12-22T10:17:12.554Z level=WARN run=7da5b7b3 message="configuration normalization diagnostic" source=/etc/opencode/opencode.json path=$.mcp.servers.wiki kind=invalid action="skipped malformed recognized value" http.span=221 role=server',
+    'timestamp=2026-12-22T10:17:12.655Z level=INFO run=68f779c5 message="mcp connected" server=docs tools=1 http.span=367 role=server',
+    'timestamp=2026-12-22T10:17:15.842Z level=WARN run=68f779c5 message="failed to call MCP tool" server=docs error="Request timed out" role=server',
+    'timestamp=2026-12-22T10:17:16.000Z level=WARN run=68f779c5 message="slow request" path=/session',
+  ];
+  mkdirSync(join(logFile, '..'), { recursive: true });
+  writeFileSync(logFile, lines.join('\n'));
+  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z'), [
+    'mcp connect failed: server=docs status.status=failed status.error="Version negotiation probe failed: ECONNREFUSED: Unable to connect. Is the computer able to access the url?"',
+    'configuration normalization diagnostic: path=$.mcp.servers.wiki action="skipped malformed recognized value"',
+    'failed to call MCP tool: server=docs error="Request timed out"',
+  ]);
 });
 
 test('the output document is cut out of a pod log', () => {

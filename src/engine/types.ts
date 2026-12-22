@@ -107,6 +107,33 @@ export interface PermissionRule {
   effect: 'allow' | 'ask' | 'deny';
 }
 
+/** One MCP call inside a Code Mode script, as OpenCode's tool_use event lists it. */
+export interface ScriptCall {
+  tool?: string;
+  status?: string;
+}
+
+/** The state of a tool call in OpenCode's tool_use event: only what the engine reads. */
+export interface ToolState {
+  status?: string;
+  input?: unknown;
+  error?: unknown;
+  output?: unknown;
+  metadata?: { metadata?: { error?: boolean; toolCalls?: ScriptCall[] } };
+}
+
+/** The part of OpenCode's tool_use event. */
+export interface ToolPart {
+  tool?: string;
+  state?: ToolState;
+}
+
+/** How often one MCP server was called in a run. */
+export interface McpCount {
+  calls: number;
+  failed: number;
+}
+
 export type Access = 'read' | 'write';
 
 /** A repository cloned for this run. */

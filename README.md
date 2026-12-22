@@ -158,6 +158,7 @@ nothing to install. Finished runs are kept for 24 hours:
 |---|---|---|
 | Change what an agent is told | With forge: change the agent's `system_prompt` in forge's pipeline file, which every run gets with its instructions. Without forge: set `agents.<type>.systemPrompt` in your Helm values | No |
 | Add a skill (a recipe the agent opens when a task calls for it) | Set `agents.<type>.skills.<id>` | No |
+| Connect an MCP server (extra tools for the agent) | Set `agents.<type>.mcpServers.<name>`, and pass its token from a Secret with `run.agent.extraEnv`. See the comments in [values.yaml](chart/agent/values.yaml). After the run, the `MCP calls:` line in the pod log says how often the agent used each server, and an `MCP warning:` line what went wrong with one | No |
 | Give agents your architecture notes and conventions | Set `context.<name>.md` | No |
 | Use another model | The default is `claude-opus-5-5`. With forge: set the `model` in forge's pipeline file, which wins. Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
 | Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent/tags:<version>` and set `image.repository` and `image.tag` | Yes |
