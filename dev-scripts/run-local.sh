@@ -92,7 +92,6 @@ _gm_setup() {
   export LLM_BASE_URL="http://localhost:$GM_LITELLM_PORT/v1"
   export LLM_API_KEY="${LITELLM_MASTER_KEY:-sk-local-dev}"
   export LLM_MODEL="${LLM_MODEL:-claude-opus-5-5}"
-  export LLM_MODEL_OPTIONS='{"compatibility":{"cacheFormat":"anthropic"}}'
 
   echo "Ready: $AGENT_TYPE run $RUN_ID in $GM_DIR, model $LLM_MODEL. Task: $GM_TASK"
 }

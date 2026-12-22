@@ -9,7 +9,7 @@ import { credentialHelper } from '../src/engine/exec.ts';
 import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
-import { EventSummary, mcpWarnings } from '../src/engine/opencode.ts';
+import { cacheWarning, EventSummary, mcpWarnings, modelOptions } from '../src/engine/opencode.ts';
 import { extractOutputDocument } from '../src/engine/output.ts';
 import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
@@ -127,6 +127,28 @@ test('EventSummary keeps the final message and adds up usage', () => {
   assert.equal(events.summary, 'last');
   assert.equal(events.lastError, 'boom');
   assert.deepEqual(events.totals(), { model: 'm', steps: 2, input_tokens: 15, output_tokens: 3, reasoning_tokens: 1, cache_read_tokens: 4, cache_write_tokens: 3, cost: 0.75, errors: 1 });
+});
+
+test('Claude models get prompt caching without being asked, other models do not, and LLM_MODEL_OPTIONS wins', () => {
+  const optionsOf = (model: string, options?: unknown): Record<string, unknown> =>
+    modelOptions(loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', LLM_MODEL: model, ...(options !== undefined && { LLM_MODEL_OPTIONS: JSON.stringify(options) }) }));
+  const cached = { compatibility: { cacheFormat: 'anthropic' } };
+  for (const model of ['claude-opus-5-5', 'anthropic/claude-sonnet-5-5', 'bedrock/us.anthropic.claude-opus-5-5']) assert.deepEqual(optionsOf(model), cached);
+  assert.deepEqual(optionsOf('gpt-5.6'), {});
+  // Other options are kept, and an explicit cacheFormat takes precedence.
+  assert.deepEqual(optionsOf('claude-opus-5-5', { limit: { context: 1 }, compatibility: { other: true } }), { limit: { context: 1 }, compatibility: { cacheFormat: 'anthropic', other: true } });
+  assert.deepEqual(optionsOf('claude-opus-5-5', { compatibility: { cacheFormat: 'alibaba' } }), { compatibility: { cacheFormat: 'alibaba' } });
+  assert.deepEqual(optionsOf('our-model', cached), cached);
+});
+
+test('a Claude run of more than two steps that paid full price for more than it read from the cache gets a warning', () => {
+  const usage = { ...new EventSummary('claude-opus-5-5').totals(), steps: 3, input_tokens: 30_000 };
+  assert.match(cacheWarning(usage), /in 3 steps, 30000 input tokens were paid at full price and 0 were read from the cache/);
+  // Only the tools and system prompt are cached, not the conversation.
+  assert.match(cacheWarning({ ...usage, steps: 40, input_tokens: 2_400_000, cache_read_tokens: 195_000 }), /2400000 input tokens were paid at full price and 195000 were read/);
+  assert.equal(cacheWarning({ ...usage, steps: 2 }), '');
+  assert.equal(cacheWarning({ ...usage, input_tokens: 40, cache_read_tokens: 12_000, cache_write_tokens: 7_960 }), '');
+  assert.equal(cacheWarning({ ...usage, model: 'gpt-5.6' }), '');
 });
 
 test('EventSummary marks failed tool calls and counts the calls of each MCP server', () => {

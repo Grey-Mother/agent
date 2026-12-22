@@ -8,7 +8,7 @@ import { agentTypeDir, loadSpecificAgent } from './agent-type.ts';
 import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
-import { childEnv, installPromptAndSkills, logMcp, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
+import { cacheWarning, childEnv, installPromptAndSkills, logMcp, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
@@ -153,6 +153,8 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);
+  const uncached: string = cacheWarning(run.usage);
+  if (uncached) log(uncached);
   if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt);
 
   let runError = '';

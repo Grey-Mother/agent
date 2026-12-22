@@ -94,6 +94,32 @@ export function installPromptAndSkills(settings: Settings, typeDir: string): str
   return [...skills].sort();
 }
 
+/** Matches anywhere in the name: gateways add prefixes, for example bedrock/us.anthropic.claude-opus-5-5. */
+const isClaude = (model: string): boolean => /claude/i.test(model);
+
+/**
+ * Returns the options of the run's model entry, with prompt caching on for Claude models. Claude
+ * caches only what a request marks with cache_control, and OpenCode cannot detect Claude behind an
+ * OpenAI-compatible gateway. Values from LLM_MODEL_OPTIONS take precedence.
+ */
+export function modelOptions(settings: Settings): Record<string, unknown> {
+  const options = settings.llmModelOptions;
+  if (!isClaude(settings.llmModel)) return options;
+  const compatibility = (options.compatibility ?? {}) as Record<string, unknown>;
+  return { ...options, compatibility: { cacheFormat: 'anthropic', ...compatibility } };
+}
+
+/**
+ * Returns a warning when a Claude run had more uncached input than cache reads, or ''. Checking for
+ * zero reads is not enough: the tools and system prompt can be cached while the conversation is not.
+ * input_tokens excludes cached tokens.
+ */
+export function cacheWarning(usage: Usage): string {
+  if (!isClaude(usage.model) || usage.steps <= 2) return '';
+  if (usage.cache_read_tokens > 0 && usage.input_tokens <= usage.cache_read_tokens) return '';
+  return `WARNING: prompt caching is not working well: in ${usage.steps} steps, ${usage.input_tokens} input tokens were paid at full price and ${usage.cache_read_tokens} were read from the cache. Check that the LLM gateway passes every cache_control on to the model and reports cached tokens`;
+}
+
 function parseMcpServers(file: string, text: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -155,7 +181,7 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
         name: 'LLM gateway',
         package: '@opencode/ai/providers/openai-compatible',
         settings: { baseURL: '{env:LLM_BASE_URL}', apiKey: '{env:LLM_API_KEY}' },
-        models: { [settings.llmModel]: settings.llmModelOptions },
+        models: { [settings.llmModel]: modelOptions(settings) },
       },
     },
     permissions: [...baseRules(settings), ...typeRules],

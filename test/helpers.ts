@@ -77,9 +77,9 @@ export const githubAppRoutes: Route = (request) => {
   return undefined;
 };
 
-// NOTE: forge-model is the one forge's instructions name in the tests; test-model is the deployment's
+// NOTE: claude-forge-model is the one forge's instructions name in the tests; test-model is the deployment's
 export const llmRoutes: Route = (request) =>
-  request.method === 'GET' && request.path === '/v1/models' ? { body: { data: [{ id: 'test-model' }, { id: 'forge-model' }] } } : undefined;
+  request.method === 'GET' && request.path === '/v1/models' ? { body: { data: [{ id: 'test-model' }, { id: 'claude-forge-model' }] } } : undefined;
 
 // NOTE: forge's ids are UUIDs: the ticket of every test, and the run of each built-in agent type
 export const TICKET_ID: string = '35c396a1-bff2-46c2-9354-3b5216996597';

@@ -50,7 +50,7 @@ export interface Settings {
   llmApiKey: string;
   /** LLM_MODEL, or the default. The model forge's instructions name for the run wins over both. */
   llmModel: string;
-  /** Extra OpenCode options for the model entry, for example {"compatibility":{"cacheFormat":"anthropic"}}. */
+  /** Extra OpenCode options for the model entry. They take precedence over the engine's own. */
   llmModelOptions: Record<string, unknown>;
   /** Seconds OpenCode may run before it is stopped. */
   timeoutSeconds: number;
