@@ -5,6 +5,9 @@
 {{- if not (regexMatch "^[a-z][a-z0-9-]*$" $type) }}
 {{- fail (printf "agents.%s: an agent type is lowercase letters, digits and dashes" $type) }}
 {{- end }}
+{{- if and $agent.mcpServers (not (kindIs "map" $agent.mcpServers)) }}
+{{- fail (printf "agents.%s.mcpServers: a map of MCP servers by name" $type) }}
+{{- end }}
 {{- if or $agent.systemPrompt $agent.skills $agent.mcpServers }}
 ---
 apiVersion: v1

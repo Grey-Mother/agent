@@ -32,6 +32,19 @@ jobs:
         with:
           node-version: 26
       - run: helm lint chart/agent
+      - name: An agent type's MCP servers reach its ConfigMap as mcp.json
+        run: |
+          helm template ci chart/agent --set agents.code.mcpServers.docs.type=remote --set agents.code.mcpServers.docs.url=https://mcp.example.com/mcp --show-only templates/agent-configmaps.yaml > configmaps.yaml
+          python3 - <<'PY'
+          import json, yaml
+          config_map = yaml.safe_load(open('configmaps.yaml'))
+          assert config_map['metadata']['name'] == 'agent-code', config_map
+          assert json.loads(config_map['data']['mcp.json']) == {'docs': {'type': 'remote', 'url': 'https://mcp.example.com/mcp'}}, config_map
+          PY
+          if helm template ci chart/agent --set agents.code.mcpServers=docs > /dev/null 2>&1; then
+            echo "::error::mcpServers that is not a map must fail the install"
+            exit 1
+          fi
       - name: The published Job template works with the launcher
         run: |
           helm template ci chart/agent --set llm.defaultModel=test-model --show-only templates/job-template.yaml > rendered.yaml
