@@ -114,6 +114,11 @@ helm install agent ./chart/agent --namespace grey-mother \
   --set llm.defaultModel=claude-opus-5-5
 ```
 
+Prompt caching is on for Claude models: the engine has OpenCode mark the tools, the system prompt
+and the latest message with `cache_control`. It goes by the model's name, so if your gateway offers
+Claude under a name without "claude" in it, set `llm.modelOptions` (see the values file). A run's
+`cache_read_tokens` shows whether it works.
+
 If your gateway is not LiteLLM in the namespace `litellm`, set `networkPolicy.llm` so agent pods
 may reach it.
 

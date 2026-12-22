@@ -103,7 +103,7 @@ test('plan: with forge, one call gives the run its task, its system prompt and i
 test('plan: forge\'s system prompt replaces the agent type\'s own and the ConfigMap\'s, and its model the deployment\'s', async () => {
   const box = planSandbox();
   writeFileSync(join(box.dir, 'config', 'system-prompt.md'), '# Our own planning rules\n');
-  instructions = forgeInstructions(TASK, {}, { model: 'forge-model', system_prompt: '# The plan station\n\n<worker>\nYou plan.\n</worker>' });
+  instructions = forgeInstructions(TASK, {}, { model: 'claude-forge-model', system_prompt: '# The plan station\n\n<worker>\nYou plan.\n</worker>' });
   await prepare(box.settings());
   process.env.FAKE_OPENCODE_SCENARIO = 'plan';
   process.env.FAKE_PLAN_JSON = JSON.stringify({ title: 'Order status', repositories: ['acme/orders'] });
@@ -112,11 +112,14 @@ test('plan: forge\'s system prompt replaces the agent type\'s own and the Config
   const document = await run(box.settings());
 
   assert.equal(readFileSync(join(box.dir, 'home', '.config', 'opencode', 'AGENTS.md'), 'utf8'), '# The plan station\n\n<worker>\nYou plan.\n</worker>');
-  // The deployment says test-model (LLM_MODEL); the ticket's pipeline says forge-model.
+  // The deployment says test-model (LLM_MODEL); the ticket's pipeline says claude-forge-model.
   const call = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
-  assert.equal(call.argv[7], 'gateway/forge-model');
-  assert.equal(JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8')).model, 'gateway/forge-model');
-  assert.equal(document.usage?.model, 'forge-model');
+  assert.equal(call.argv[7], 'gateway/claude-forge-model');
+  const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
+  assert.equal(config.model, 'gateway/claude-forge-model');
+  // Caching follows the model the run uses, not the deployment's.
+  assert.deepEqual(config.providers.gateway.models, { 'claude-forge-model': { compatibility: { cacheFormat: 'anthropic' } } });
+  assert.equal(document.usage?.model, 'claude-forge-model');
 });
 
 test('plan: instructions without a system prompt keep the agent type\'s own, and unreadable ones stop the run', async () => {
@@ -368,7 +371,7 @@ test('plan: a model the gateway does not offer fails before OpenCode starts', as
   const box = planSandbox({ LLM_MODEL: 'missing-model' });
   await prepare(box.settings());
   forge.requests.length = 0;
-  await assert.rejects(run(box.settings()), /model 'missing-model' is not offered by the LLM gateway .* \(offered: test-model, forge-model\)/);
+  await assert.rejects(run(box.settings()), /model 'missing-model' is not offered by the LLM gateway .* \(offered: test-model, claude-forge-model\)/);
   // Never running, but the failure is still reported.
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.body.status}`), ['PATCH failed']);
 });

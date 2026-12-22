@@ -50,7 +50,7 @@ export interface Settings {
   llmApiKey: string;
   /** LLM_MODEL, or the default. The model forge's instructions name for the run wins over both. */
   llmModel: string;
-  /** Extra OpenCode options for the model entry, for example {"compatibility":{"cacheFormat":"anthropic"}}. */
+  /** Extra OpenCode options for the model entry, as JSON. Claude's prompt caching needs none (modelOptions in opencode.ts). */
   llmModelOptions: Record<string, unknown>;
   /** Seconds OpenCode may run before it is stopped. */
   timeoutSeconds: number;

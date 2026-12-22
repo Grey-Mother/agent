@@ -73,6 +73,28 @@ export function installPromptAndSkills(settings: Settings, typeDir: string): str
   return [...skills].sort();
 }
 
+// NOTE: matches the name anywhere in it, because a gateway may offer the model as anthropic/claude-... or bedrock/us.anthropic.claude-...
+const isClaude = (model: string): boolean => /claude/i.test(model);
+
+/**
+ * The options of the run's model entry. Claude caches a prompt only where the request marks it, and
+ * OpenCode cannot tell that a model behind an OpenAI-compatible gateway is Claude, so it is told here.
+ * It then marks the tools, the system prompt and the latest message. Other models get no markers.
+ * What LLM_MODEL_OPTIONS says wins.
+ */
+export function modelOptions(settings: Settings): Record<string, unknown> {
+  const options = settings.llmModelOptions;
+  if (!isClaude(settings.llmModel)) return options;
+  const compatibility = (options.compatibility ?? {}) as Record<string, unknown>;
+  return { ...options, compatibility: { cacheFormat: 'anthropic', ...compatibility } };
+}
+
+/** What to log when a Claude run read nothing from the prompt cache, or ''. The first steps only write to it. */
+export function cacheWarning(usage: Usage): string {
+  if (!isClaude(usage.model) || usage.steps <= 2 || usage.cache_read_tokens > 0) return '';
+  return `WARNING: no prompt cache hits in ${usage.steps} steps, so every step paid full price for the whole conversation. Check that the LLM gateway passes cache_control on to the model and reports cached tokens`;
+}
+
 /** Writes OpenCode's config: updates off (user level), provider and permissions (system level). */
 export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[]): void {
   mkdirSync(userConfigDir(settings), { recursive: true });
@@ -87,7 +109,7 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
         name: 'LLM gateway',
         package: '@opencode/ai/providers/openai-compatible',
         settings: { baseURL: '{env:LLM_BASE_URL}', apiKey: '{env:LLM_API_KEY}' },
-        models: { [settings.llmModel]: settings.llmModelOptions },
+        models: { [settings.llmModel]: modelOptions(settings) },
       },
     },
     permissions: [...baseRules(settings), ...typeRules],
