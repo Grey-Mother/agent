@@ -89,10 +89,15 @@ export function modelOptions(settings: Settings): Record<string, unknown> {
   return { ...options, compatibility: { cacheFormat: 'anthropic', ...compatibility } };
 }
 
-/** What to log when a Claude run read nothing from the prompt cache, or ''. The first steps only write to it. */
+/**
+ * What to log when a Claude run paid full price for more of its input than it read from the prompt
+ * cache, or ''. Reads above 0 are not enough: the tools and the system prompt can be cached while the
+ * conversation, which grows with every step, is not. input_tokens leaves out what was read or written.
+ */
 export function cacheWarning(usage: Usage): string {
-  if (!isClaude(usage.model) || usage.steps <= 2 || usage.cache_read_tokens > 0) return '';
-  return `WARNING: no prompt cache hits in ${usage.steps} steps, so every step paid full price for the whole conversation. Check that the LLM gateway passes cache_control on to the model and reports cached tokens`;
+  if (!isClaude(usage.model) || usage.steps <= 2) return '';
+  if (usage.cache_read_tokens > 0 && usage.input_tokens <= usage.cache_read_tokens) return '';
+  return `WARNING: prompt caching is not working well: in ${usage.steps} steps, ${usage.input_tokens} input tokens were paid at full price and ${usage.cache_read_tokens} were read from the cache. Check that the LLM gateway passes every cache_control on to the model and reports cached tokens`;
 }
 
 /** Writes OpenCode's config: updates off (user level), provider and permissions (system level). */

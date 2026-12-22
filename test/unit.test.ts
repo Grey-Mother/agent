@@ -141,11 +141,13 @@ test('Claude models get prompt caching without being asked, other models do not,
   assert.deepEqual(optionsOf('our-model', cached), cached);
 });
 
-test('a Claude run of more than two steps that read nothing from the cache gets a warning', () => {
-  const usage = { ...new EventSummary('claude-opus-5-5').totals(), steps: 3 };
-  assert.match(cacheWarning(usage), /no prompt cache hits in 3 steps/);
+test('a Claude run of more than two steps that paid full price for more than it read from the cache gets a warning', () => {
+  const usage = { ...new EventSummary('claude-opus-5-5').totals(), steps: 3, input_tokens: 30_000 };
+  assert.match(cacheWarning(usage), /in 3 steps, 30000 input tokens were paid at full price and 0 were read from the cache/);
+  // Only the tools and the system prompt are cached: there are reads, but the conversation is paid for in every step.
+  assert.match(cacheWarning({ ...usage, steps: 40, input_tokens: 2_400_000, cache_read_tokens: 195_000 }), /2400000 input tokens were paid at full price and 195000 were read/);
   assert.equal(cacheWarning({ ...usage, steps: 2 }), '');
-  assert.equal(cacheWarning({ ...usage, cache_read_tokens: 1 }), '');
+  assert.equal(cacheWarning({ ...usage, input_tokens: 40, cache_read_tokens: 12_000, cache_write_tokens: 7_960 }), '');
   assert.equal(cacheWarning({ ...usage, model: 'gpt-5.6' }), '');
 });
 
