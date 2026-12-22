@@ -420,6 +420,33 @@ test('plan: without forge, a ConfigMap can replace the system prompt and add ski
   assert.ok(existsSync(join(userDir, 'skills', 'service-map', 'SKILL.md')));
 });
 
+test('plan: MCP servers come from the ConfigMap, and there are none without it', async () => {
+  const plan = async (mcp?: string): Promise<any> => {
+    const box = planSandbox({ FORGE_API_URL: '', TICKET_ID: '' });
+    if (mcp !== undefined) writeFileSync(join(box.dir, 'config', 'mcp.json'), mcp);
+    await prepare(box.settings());
+    process.env.FAKE_OPENCODE_SCENARIO = 'plan';
+    process.env.FAKE_PLAN_JSON = JSON.stringify({ repositories: ['acme/orders'] });
+    await run(box.settings());
+    return JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
+  };
+  const servers = { docs: { type: 'remote', url: 'https://mcp.example.com/mcp', oauth: false, headers: { Authorization: 'Bearer {env:TEST_MCP_TOKEN}' } } };
+  process.env.TEST_MCP_TOKEN = 'mcp-secret';
+  try {
+    const config = await plan(JSON.stringify(servers));
+    // NOTE: the placeholder is written as it is, so the token never reaches the file
+    assert.deepEqual(config.mcp, { servers });
+  } finally {
+    delete process.env.TEST_MCP_TOKEN;
+  }
+  // NOTE: a variable that is not set is only a warning: the run goes on
+  assert.deepEqual((await plan(JSON.stringify(servers))).mcp, { servers });
+  assert.ok(!('mcp' in (await plan())));
+  assert.ok(!('mcp' in (await plan('{}'))));
+  await assert.rejects(plan('[]'), /mcp\.json must be a JSON object of MCP servers by name: not an object/);
+  await assert.rejects(plan('{ nope'), /mcp\.json must be a JSON object of MCP servers by name/);
+});
+
 test('prepare: a failure is reported to forge as a failed run, because the agent container never starts', async () => {
   const box = planSandbox();
   writeFileSync(join(box.dir, 'input', 'task'), '   ');

@@ -136,7 +136,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
 
   await configureGit(settings, env);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? []);
+  const mcpServers = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], env);
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
@@ -149,10 +149,11 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
-  const run = await runOpenCode(settings, prompt, env);
+  const run = await runOpenCode(settings, prompt, env, mcpServers);
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);
+  if (run.mcpSummary) log(`MCP calls: ${run.mcpSummary}`);
 
   let runError = '';
   if (run.timedOut) {

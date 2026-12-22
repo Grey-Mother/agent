@@ -12,6 +12,8 @@ import type { PermissionRule, Usage } from './types.ts';
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
 const PROVIDER = 'gateway';
 const SKILL_ID = /^[a-z0-9][a-z0-9._-]*$/;
+/** The key of the ConfigMap agent-<type> that holds the MCP servers of this agent type. */
+const MCP_FILE = 'mcp.json';
 
 const userConfigDir = (settings: Settings): string => join(settings.home, '.config', 'opencode');
 
@@ -73,15 +75,48 @@ export function installPromptAndSkills(settings: Settings, typeDir: string): str
   return [...skills].sort();
 }
 
-/** Writes OpenCode's config: updates off (user level), provider and permissions (system level). */
-export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[]): void {
+/**
+ * The MCP servers of this agent type, by name, from the ConfigMap agent-<type>. Undefined when
+ * there are none. What a server's entry may hold is OpenCode's business and is not checked here.
+ * OpenCode turns an {env:NAME} that is not set into an empty string, so the log names those.
+ */
+function readMcpServers(settings: Settings, env: NodeJS.ProcessEnv): Record<string, unknown> | undefined {
+  const file = join(settings.configDir, MCP_FILE);
+  if (!existsSync(file)) return undefined;
+  const text = readFileSync(file, 'utf8');
+  let servers: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object');
+    servers = parsed as Record<string, unknown>;
+  } catch (err) {
+    return fail(`${file} must be a JSON object of MCP servers by name: ${(err as Error).message}`);
+  }
+  const names = Object.keys(servers);
+  if (names.length === 0) return undefined;
+  log(`MCP servers: ${names.join(', ')}`);
+  const variables = new Set([...text.matchAll(/\{env:([^}]+)\}/g)].map((match) => match[1] as string));
+  for (const name of variables) {
+    if (!env[name]) log(`warning: the MCP servers use the environment variable ${name}, which is not set`);
+  }
+  return servers;
+}
+
+/**
+ * Writes OpenCode's config: updates off (user level), provider, MCP servers and permissions
+ * (system level). `env` is the environment OpenCode will run with. Returns the names of the
+ * MCP servers.
+ */
+export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv): string[] {
   mkdirSync(userConfigDir(settings), { recursive: true });
   mkdirSync(settings.opencodeSystemDir, { recursive: true });
   writeFileSync(join(userConfigDir(settings), 'opencode.json'), JSON.stringify({ $schema: 'https://opencode.ai/config.json', update: 'disable' }, null, 2));
+  const mcpServers = readMcpServers(settings, env);
   const config = {
     $schema: 'https://opencode.ai/config.json',
     model: `${PROVIDER}/${settings.llmModel}`,
     snapshots: false,
+    ...(mcpServers && { mcp: { servers: mcpServers } }),
     providers: {
       [PROVIDER]: {
         name: 'LLM gateway',
@@ -93,6 +128,7 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
     permissions: [...baseRules(settings), ...typeRules],
   };
   writeFileSync(join(settings.opencodeSystemDir, 'opencode.json'), JSON.stringify(config, null, 2));
+  return Object.keys(mcpServers ?? {});
 }
 
 /**
@@ -125,13 +161,24 @@ export async function preflight(settings: Settings): Promise<void> {
   }
 }
 
+/** Why a tool call failed, or an empty string when it did not. */
+function toolError(state: any): string {
+  if (state?.status === 'error') return String(state.error ?? 'no reason given');
+  // NOTE: a Code Mode script (the tool "execute") that threw is "completed", with the error as its output
+  if (state?.metadata?.metadata?.error === true) return String(state.output ?? 'no reason given');
+  return '';
+}
+
 /** Reads OpenCode's NDJSON events: prints a readable trace, and keeps totals for the result. */
 export class EventSummary {
   summary = '';
   lastError = '';
   private readonly usage: Usage;
+  private readonly mcpCalls: Map<string, { calls: number; failed: number }>;
+  private subagents = 0;
 
-  constructor(model: string) {
+  constructor(model: string, mcpServers: string[] = []) {
+    this.mcpCalls = new Map(mcpServers.map((name) => [name, { calls: 0, failed: 0 }]));
     this.usage = { model, steps: 0, input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost: 0, errors: 0 };
   }
 
@@ -150,8 +197,13 @@ export class EventSummary {
         if (text) this.summary = text;
         return `[model] ${text.replace(/\n/g, '\n        ')}`;
       }
-      case 'tool_use':
-        return `[tool]  ${part.tool ?? '?'} ${JSON.stringify(part.state?.input ?? {}).slice(0, 200)}`;
+      case 'tool_use': {
+        const tool = String(part.tool ?? '?');
+        const error = toolError(part.state);
+        this.countCall(tool, part.state, error !== '');
+        const trace = `[tool]  ${tool} ${JSON.stringify(part.state?.input ?? {}).slice(0, 200)}`;
+        return error ? `${trace} FAILED: ${error.replace(/\s+/g, ' ').slice(0, 300)}` : trace;
+      }
       case 'step_finish': {
         const tokens = part.tokens ?? {};
         this.usage.steps += 1;
@@ -174,6 +226,39 @@ export class EventSummary {
     }
   }
 
+  /** Counts a call of an MCP tool: a tool of its own, or one or more inside a Code Mode script. */
+  private countCall(tool: string, state: any, failed: boolean): void {
+    if (tool === 'subagent') this.subagents += 1;
+    const inScript = state?.metadata?.metadata?.toolCalls;
+    if (tool === 'execute' && Array.isArray(inScript)) {
+      for (const call of inScript) this.countMcp(String(call?.tool ?? ''), '.', call?.status === 'error');
+    } else {
+      this.countMcp(tool, '_', failed);
+    }
+  }
+
+  private countMcp(tool: string, separator: string, failed: boolean): void {
+    // OpenCode names a tool <server>_<tool>, with every other character of the names replaced by _.
+    // The longest name wins, so docs_api_search belongs to docs_api and not to docs.
+    const server = [...this.mcpCalls.keys()]
+      .filter((name) => tool.startsWith(`${name.replace(/[^A-Za-z0-9_-]/g, '_')}${separator}`) || tool.startsWith(`${name}${separator}`))
+      .sort((a, b) => b.length - a.length)[0];
+    const count = server === undefined ? undefined : this.mcpCalls.get(server);
+    if (!count) return;
+    count.calls += 1;
+    if (failed) count.failed += 1;
+  }
+
+  /**
+   * How often each MCP server was called, for the log. Empty when the run has no MCP servers.
+   * OpenCode's events leave out what subagents do, so the line says when there were any.
+   */
+  mcpSummary(): string {
+    if (this.mcpCalls.size === 0) return '';
+    const counts = [...this.mcpCalls].map(([name, { calls, failed }]) => `${name} ${calls}${failed ? ` (${failed} failed)` : ''}`);
+    return `${counts.join(', ')}${this.subagents ? '; calls made by subagents are not counted' : ''}`;
+  }
+
   totals(): Usage {
     // Adding up floats leaves noise such as 0.30000000000000004.
     return { ...this.usage, cost: Math.round(this.usage.cost * 1e6) / 1e6 };
@@ -186,6 +271,8 @@ export interface OpenCodeRun {
   summary: string;
   lastError: string;
   usage: Usage;
+  /** How often each MCP server was called, in words. Empty when the run has none. */
+  mcpSummary: string;
 }
 
 /** The environment OpenCode and the commands it runs get. */
@@ -209,9 +296,9 @@ export function childEnv(settings: Settings, githubToken: string): NodeJS.Proces
 }
 
 /** Runs OpenCode headless on the prompt, inside the workspace, until it exits or the timeout hits. */
-export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv): Promise<OpenCodeRun> {
+export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[] = []): Promise<OpenCodeRun> {
   mkdirSync(settings.outDir, { recursive: true });
-  const events = new EventSummary(settings.llmModel);
+  const events = new EventSummary(settings.llmModel, mcpServers);
   const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
   const stderrFd = openSync(join(settings.outDir, 'opencode.log'), 'w');
   const args = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', `${PROVIDER}/${settings.llmModel}`, '--title', settings.runId, prompt];
@@ -254,7 +341,7 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
     child.on('close', (code, killedBy) => {
       cleanup();
       eventsFile.end(() => {
-        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut, summary: events.summary, lastError: events.lastError, usage: events.totals() });
+        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut, summary: events.summary, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
       });
     });
   });

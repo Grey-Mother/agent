@@ -62,6 +62,11 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   repository's install scripts inside the agent container, with the agent's token within reach.
 - **The agent container can read the LLM gateway key.** That is why the gateway key should be
   a budget-limited virtual key.
+- **The agent container can read the tokens of its MCP servers.** They are environment
+  variables, and every agent type gets them, including the types that do not use the server. A
+  steered agent could read or send out everything such a token gives access to. Use a read-only
+  token limited to the data agents need. What a server returns is also text that can steer the
+  agent.
 - **The agent container can call forge.** It has to, to report on its run, and forge asks for
   no credential on those calls. A steered agent could report on another run, or call anything
   else forge serves on that port. Do not expose forge outside the cluster, and keep other pods

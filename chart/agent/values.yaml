@@ -73,9 +73,9 @@ run:
   tolerations: []
   affinity: {}
 
-# Per agent type: replace the system prompt the image ships, and add skills.
+# Per agent type: replace the system prompt the image ships, and add skills and MCP servers.
 # The system prompt is used only by a run that gets none from forge (see forge above); the
-# skills are added in every run.
+# skills and the MCP servers are added in every run.
 # A change here needs no image build; the next run uses it. With a values file:
 #   agents:
 #     code:
@@ -87,7 +87,19 @@ run:
 #           description: Use when the task adds or changes an HTTP endpoint.
 #           ---
 #           ...
-# or from files:  --set-file agents.code.systemPrompt=prompts/code.md
+#       mcpServers:
+#         my-docs:
+#           type: remote
+#           url: https://mcp.example.com/mcp
+#           oauth: false
+#           codemode: false   # the log then names each call: [tool]  my-docs_<tool>
+#           headers: { Authorization: "Bearer {env:MY_DOCS_TOKEN}" }
+# A prompt or a skill can also come from a file:  --set-file agents.code.systemPrompt=prompts/code.md
+# mcpServers goes into OpenCode's config as mcp.servers: https://opencode.ai/docs/mcp-servers/
+# It is stored in a ConfigMap, so never put a token in it. Write {env:NAME}, and set NAME from a
+# Secret in run.agent.extraEnv above. Every agent type gets the variables in extraEnv.
+# A server must be reachable under networkPolicy below: public HTTPS is, a private address needs
+# a rule in extraEgress.
 agents: {}
 
 # Organization docs every agent can read in _context/ (architecture notes, conventions).

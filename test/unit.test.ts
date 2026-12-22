@@ -129,6 +129,23 @@ test('EventSummary keeps the final message and adds up usage', () => {
   assert.deepEqual(events.totals(), { model: 'm', steps: 2, input_tokens: 15, output_tokens: 3, reasoning_tokens: 1, cache_read_tokens: 4, cache_write_tokens: 3, cost: 0.75, errors: 1 });
 });
 
+test('EventSummary marks failed tool calls and counts the calls of each MCP server', () => {
+  const events = new EventSummary('m', ['docs', 'docs.api', 'idle']);
+  const use = (tool: string, state: object): string | null => events.add(JSON.stringify({ type: 'tool_use', part: { tool, state } }));
+  assert.equal(use('docs_search', { status: 'completed', input: {} }), '[tool]  docs_search {}');
+  assert.equal(use('docs_search', { status: 'error', input: {}, error: 'no\naccess' }), '[tool]  docs_search {} FAILED: no access');
+  assert.equal(use('docs_api_get', { status: 'completed', input: {} }), '[tool]  docs_api_get {}');
+  assert.equal(use('shell', { status: 'error', input: {}, error: 'denied' }), '[tool]  shell {} FAILED: denied');
+  // NOTE: Code Mode: the MCP calls are inside a script, and a script that threw is "completed"
+  const script = (error: boolean, ...toolCalls: object[]): object => ({ status: 'completed', input: { code: 'x' }, output: 'Error: boom', metadata: { metadata: { toolCalls, error } } });
+  assert.equal(use('execute', script(false, { tool: 'docs.search', status: 'completed' }, { tool: 'docs.search', status: 'error' })), '[tool]  execute {"code":"x"}');
+  assert.equal(use('execute', script(true, { tool: 'docs.search', status: 'error' })), '[tool]  execute {"code":"x"} FAILED: Error: boom');
+  assert.equal(events.mcpSummary(), 'docs 5 (3 failed), docs.api 1, idle 0');
+  use('subagent', { status: 'completed', input: {} });
+  assert.equal(events.mcpSummary(), 'docs 5 (3 failed), docs.api 1, idle 0; calls made by subagents are not counted');
+  assert.equal(new EventSummary('m').mcpSummary(), '');
+});
+
 test('the output document is cut out of a pod log', () => {
   const log = '[agent] hello\n===== AGENT OUTPUT BEGIN run=x =====\n{\n  "a": 1\n}\n===== AGENT OUTPUT END =====\n[agent] done\n';
   assert.equal(extractOutputDocument(log), '{\n  "a": 1\n}');

@@ -69,7 +69,7 @@ and the reason the pod's deadline must stay under an hour.
 | `/secrets/github` | emptyDir, in memory | write | read-only | The short-lived token. Never written to disk |
 | `/secrets/github-app` | Secret | read-only | not mounted | The App ID, the owner name, the private key |
 | `/out` | emptyDir | not mounted | write | OpenCode's events and log, `output.json` |
-| `/config` | ConfigMap `agent-<type>`, optional | not mounted | read-only | Extra skills, and a system prompt for runs that get none from forge |
+| `/config` | ConfigMap `agent-<type>`, optional | not mounted | read-only | Extra skills, MCP servers, and a system prompt for runs that get none from forge |
 | `/context` | ConfigMap `org-context`, optional | read-only | not mounted | Organization docs |
 | `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | For runs started by hand: the task and, without forge, the previous run's output |
 
