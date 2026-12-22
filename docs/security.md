@@ -62,6 +62,19 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   repository's install scripts inside the agent container, with the agent's token within reach.
 - **The agent container can read the LLM gateway key.** That is why the gateway key should be
   a budget-limited virtual key.
+- **The agent container can read the tokens of its MCP servers.** They are environment
+  variables, and every agent type gets them, including the types that do not use the server. A
+  steered agent could read or send out everything such a token gives access to. Use a read-only
+  token limited to the data agents need. What a server returns is also text that can steer the
+  agent.
+- **A local MCP server gets every credential in the agent container.** A server with
+  `type: local` is a command OpenCode starts next to itself, and it inherits OpenCode's
+  environment: the GitHub token, the LLM gateway key and the tokens of all other MCP servers.
+  Prefer remote servers. Run a local one only from a package you trust, pinned to a version.
+- **Why a tool call failed is printed in the pod log.** The first 300 characters of the error
+  text, for every tool and not only MCP ones, and with them what OpenCode logged about an MCP
+  server that did not connect. Nothing is redacted: an error that quotes a secret puts it in
+  the log, so give the pod logs of the agents' namespace the same care as its Secrets.
 - **The agent container can call forge.** It has to, to report on its run, and forge asks for
   no credential on those calls. A steered agent could report on another run, or call anything
   else forge serves on that port. Do not expose forge outside the cluster, and keep other pods

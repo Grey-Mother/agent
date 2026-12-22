@@ -5,7 +5,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import { READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
+import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
 import type { MockServer, Recorded, Sandbox } from './helpers.ts';
 
 let github: MockServer;
@@ -418,6 +418,67 @@ test('plan: without forge, a ConfigMap can replace the system prompt and add ski
   const userDir = join(box.dir, 'home', '.config', 'opencode');
   assert.equal(readFileSync(join(userDir, 'AGENTS.md'), 'utf8'), '# Our own planning rules\n');
   assert.ok(existsSync(join(userDir, 'skills', 'service-map', 'SKILL.md')));
+});
+
+const MCP_SERVERS: Record<string, unknown> = { docs: { type: 'remote', url: 'https://mcp.example.com/mcp', oauth: false, headers: { Authorization: 'Bearer {env:TEST_MCP_TOKEN}' } } };
+
+/** A plan run without forge, with this text as mcp.json in the agent type's ConfigMap. Returns the config OpenCode got, as text. */
+async function planWithMcp(mcp?: string): Promise<string> {
+  const box: Sandbox = planSandbox({ FORGE_API_URL: '', TICKET_ID: '' });
+  if (mcp !== undefined) writeFileSync(join(box.dir, 'config', 'mcp.json'), mcp);
+  await prepare(box.settings());
+  process.env.FAKE_OPENCODE_SCENARIO = 'plan';
+  process.env.FAKE_PLAN_JSON = JSON.stringify({ repositories: ['acme/orders'] });
+  await run(box.settings());
+  const config: string = readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8');
+
+  return config;
+}
+
+test('plan: MCP servers come from the ConfigMap, and there are none without it', async () => {
+  process.env.TEST_MCP_TOKEN = 'mcp-secret';
+  try {
+    const text: string = await planWithMcp(JSON.stringify(MCP_SERVERS));
+    const config: Record<string, unknown> = JSON.parse(text);
+    // NOTE: a call gets 5 minutes unless the server's own entry says otherwise, and the token never reaches the file
+    assert.deepEqual(config.mcp, { timeout: { execution: 300_000 }, servers: MCP_SERVERS });
+    assert.ok(!text.includes('mcp-secret'));
+  } finally {
+    delete process.env.TEST_MCP_TOKEN;
+  }
+
+  const without: Record<string, unknown> = JSON.parse(await planWithMcp());
+  const empty: Record<string, unknown> = JSON.parse(await planWithMcp('{}'));
+  assert.ok(!('mcp' in without));
+  assert.ok(!('mcp' in empty));
+  await assert.rejects(planWithMcp('[]'), /mcp\.json must be a JSON object of MCP servers by name: not an object/);
+  await assert.rejects(planWithMcp('{ nope'), /mcp\.json must be a JSON object of MCP servers by name/);
+});
+
+test('plan: the log names the MCP servers, counts their calls and says what went wrong with one', async () => {
+  // NOTE: lines as OpenCode 2.4.6 writes them. The first is older than the run, the third is not a warning
+  const openCodeLog: string = [
+    'timestamp=2020-01-01T00:00:00.000Z level=WARN run=old message="mcp connect failed" server=docs status.status=failed status.error="from an earlier run" role=server',
+    'timestamp=2999-01-01T00:00:00.000Z level=WARN run=new message="mcp connect failed" server=docs status.status=needs_auth status.error="Version negotiation failed: the server requires authorization (HTTP 401)" http.span=250 role=server server=docs',
+    'timestamp=2999-01-01T00:00:00.000Z level=INFO run=new message="mcp connected" server=docs tools=1',
+  ].join('\n');
+
+  process.env.FAKE_MCP_TOOL = 'docs_search';
+  process.env.FAKE_OPENCODE_LOG = openCodeLog;
+  try {
+    const logged: string = await captureLog(() => planWithMcp(JSON.stringify(MCP_SERVERS)));
+    const lines: string[] = logged.split('\n').filter((line) => /^\[(agent|tool)\] +(MCP|warning: the MCP|docs_search)/.test(line));
+    assert.deepEqual(lines, [
+      '[agent] MCP servers: docs',
+      '[agent] warning: the MCP servers use the environment variable TEST_MCP_TOKEN, which is not set',
+      '[tool]  docs_search {}',
+      '[agent] MCP calls: docs 1',
+      '[agent] MCP warning: mcp connect failed: server=docs status.status=needs_auth status.error="Version negotiation failed: the server requires authorization (HTTP 401)"',
+    ]);
+  } finally {
+    delete process.env.FAKE_MCP_TOOL;
+    delete process.env.FAKE_OPENCODE_LOG;
+  }
 });
 
 test('prepare: a failure is reported to forge as a failed run, because the agent container never starts', async () => {
