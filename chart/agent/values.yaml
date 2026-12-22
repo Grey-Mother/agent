@@ -36,8 +36,8 @@ llm:
   # Two things win over it: --model of the launcher, and with forge the model the run's
   # instructions name (the ticket's pipeline). The gateway must offer that one too.
   defaultModel: claude-opus-5-5
-  # Extra OpenCode options for the model. Prompt caching needs none: the engine turns it on for
-  # every model with "claude" in its name. If your gateway offers Claude under another name, set:
+  # Extra OpenCode options for the model. Prompt caching is on by default for models with "claude"
+  # in their name. To turn it on for a Claude model your gateway offers under another name:
   #   modelOptions: { compatibility: { cacheFormat: anthropic } }
   modelOptions: {}
 

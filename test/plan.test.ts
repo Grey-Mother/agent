@@ -117,7 +117,7 @@ test('plan: forge\'s system prompt replaces the agent type\'s own and the Config
   assert.equal(call.argv[7], 'gateway/claude-forge-model');
   const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
   assert.equal(config.model, 'gateway/claude-forge-model');
-  // Caching follows the model the run uses, not the deployment's.
+  // Caching follows the run's model, not the deployment's.
   assert.deepEqual(config.providers.gateway.models, { 'claude-forge-model': { compatibility: { cacheFormat: 'anthropic' } } });
   assert.equal(document.usage?.model, 'claude-forge-model');
 });

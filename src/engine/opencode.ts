@@ -73,14 +73,13 @@ export function installPromptAndSkills(settings: Settings, typeDir: string): str
   return [...skills].sort();
 }
 
-// NOTE: matches the name anywhere in it, because a gateway may offer the model as anthropic/claude-... or bedrock/us.anthropic.claude-...
+/** Matches anywhere in the name: gateways add prefixes, for example bedrock/us.anthropic.claude-opus-5-5. */
 const isClaude = (model: string): boolean => /claude/i.test(model);
 
 /**
- * The options of the run's model entry. Claude caches a prompt only where the request marks it, and
- * OpenCode cannot tell that a model behind an OpenAI-compatible gateway is Claude, so it is told here.
- * It then marks the tools, the system prompt and the latest message. Other models get no markers.
- * What LLM_MODEL_OPTIONS says wins.
+ * Returns the options of the run's model entry, with prompt caching on for Claude models. Claude
+ * caches only what a request marks with cache_control, and OpenCode cannot detect Claude behind an
+ * OpenAI-compatible gateway. Values from LLM_MODEL_OPTIONS take precedence.
  */
 export function modelOptions(settings: Settings): Record<string, unknown> {
   const options = settings.llmModelOptions;
@@ -90,9 +89,9 @@ export function modelOptions(settings: Settings): Record<string, unknown> {
 }
 
 /**
- * What to log when a Claude run paid full price for more of its input than it read from the prompt
- * cache, or ''. Reads above 0 are not enough: the tools and the system prompt can be cached while the
- * conversation, which grows with every step, is not. input_tokens leaves out what was read or written.
+ * Returns a warning when a Claude run had more uncached input than cache reads, or ''. Checking for
+ * zero reads is not enough: the tools and system prompt can be cached while the conversation is not.
+ * input_tokens excludes cached tokens.
  */
 export function cacheWarning(usage: Usage): string {
   if (!isClaude(usage.model) || usage.steps <= 2) return '';
