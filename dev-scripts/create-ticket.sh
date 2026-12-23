@@ -64,9 +64,10 @@ answer="${response%$'\n'*}"
 # One line: the ticket's id and key, then the id and station of the run forge requested.
 ids="$(printf '%s' "$answer" | node -e '
   const ticket = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  const run = (ticket.stations ?? []).find((station) => station.status === "requested");
+  // A forge up to 1.5.0 sends the runs as `stations`, each naming its station `name`.
+  const run = (ticket.runs ?? ticket.stations ?? []).find(({ status }) => status === "requested");
   if (!ticket.id || !run) process.exit(1);
-  console.log([ticket.id, ticket.key, run.id, run.name].join(" "));
+  console.log([ticket.id, ticket.key, run.id, run.station ?? run.name].join(" "));
 ')" || die "forge's answer has no requested run: $answer"
 read -r ticket_id ticket_key run_id station <<<"$ids"
 
