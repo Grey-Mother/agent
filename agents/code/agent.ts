@@ -309,10 +309,13 @@ const code: AgentType = {
     lines.push('- Each repository may have its own AGENTS.md, CONTRIBUTING.md or README. Follow them.');
     if (fix) {
       lines.push(
-        '- FIX MODE. An earlier run implemented the plan and opened the pull requests; reviewers (an agent and',
-        '  people) asked for changes on them. Your job is those changes, not the plan again.',
+        '- FIX MODE. An earlier run implemented the plan and opened the pull requests; since then their checks (CI)',
+        '  failed, or reviewers (an agent and people) asked for changes. Your job is to fix that, not the plan again.',
         '  If the task has a "Changes requested at code review" section, a person asked for those changes at',
         '  forge\'s code review gate: make them as well, and say in your final message what you changed.',
+        '  If the task has a "Failed checks" section, fix the cause of each check it lists. Read its log with',
+        '  gh run view <run-id> --log-failed (the run id is in the check\'s link). A check of the pull request itself, such',
+        '  as its title, may need no commit: change that with gh pr edit.',
         '  1. Read each pull request\'s reviews and comments:  gh pr view <url> --comments',
         '  2. Fix every [blocker] and [should-fix] in the latest review agent review, and everything a person',
         '     asked for since. A [nit] is up to you. Don\'t change anything that no review and no such section asks for.',

@@ -11,11 +11,13 @@ import { createSign } from 'node:crypto';
 
 export type Permissions = Record<string, 'read' | 'write'>;
 
-/** Clone, push, open and update pull requests, comment. */
+/** Clone, push, open and update pull requests, comment, and read the checks (CI) with their logs. */
 export const WRITE_PERMISSIONS: Permissions = {
   contents: 'write',
   pull_requests: 'write',
   issues: 'write',
+  checks: 'read',
+  actions: 'read',
   metadata: 'read',
 };
 

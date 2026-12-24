@@ -68,6 +68,7 @@ Its private key is the only long-lived GitHub credential in the system.
 1. Organization settings → Developer settings → GitHub Apps → New GitHub App.
    Uncheck Webhook → Active.
 2. Repository permissions: **Contents**, **Pull requests** and **Issues**: Read and write.
+   **Checks**, **Commit statuses** and **Actions**: Read-only.
    Add **Workflows**: Read and write only if agents may change `.github/workflows/`.
 3. Note the App ID and generate a private key (`.pem`).
 4. Install the App on the organization. Agents can read every repository it is installed on,
