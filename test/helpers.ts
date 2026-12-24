@@ -268,6 +268,7 @@ export function forgeReportAnswer(request: Recorded, stored: { status?: string; 
 
 // NOTE: the ticket in the context of a run's instructions, as forge cuts it down
 export interface InstructionsTicket {
+  organization?: string;
   repositories?: string[];
   pull_requests?: unknown[];
   artifacts?: unknown[];

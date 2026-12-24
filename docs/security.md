@@ -67,6 +67,13 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   steered agent could read or send out everything such a token gives access to. Use a read-only
   token limited to the data agents need. What a server returns is also text that can steer the
   agent.
+- **With several organizations, `run.agent.extraEnv` reaches every organization's runs.** A
+  token there for one organization's MCP server would let a run on another organization's code
+  read what that server serves. Put such a token in the organization's own Secret,
+  `agent-env-<organization>`, and its server under `organizations.<organization>.agents`: only
+  that organization's runs then get either. The agent pods of every organization still share
+  one NetworkPolicy, so a run of another organization can reach the server's address; without
+  the token it gets nothing from it.
 - **A local MCP server gets every credential in the agent container.** A server with
   `type: local` is a command OpenCode starts next to itself, and it inherits OpenCode's
   environment: the GitHub token, the LLM gateway key and the tokens of all other MCP servers.

@@ -42,13 +42,54 @@ async function readArtifact(settings: Settings, { id, type, name }: ArtifactRefe
 async function startFromForge(settings: Settings): Promise<RunStart> {
   const instructions: RunInstructions = await fetchInstructions(settings);
   const { task, model = '', system_prompt: systemPrompt = '' }: RunInstructions = instructions;
-  const { repositories, pull_requests: pullRequests = [], artifacts: listed = [] }: InstructionsTicket = instructions.context.ticket;
+  const { organization, repositories, pull_requests: pullRequests = [], artifacts: listed = [] }: InstructionsTicket = instructions.context.ticket;
   // NOTE: all at once: fetchInstructions refused a list over forge's 20, and the answers keep the ticket's order
   const reads: Promise<ArtifactContent>[] = listed.map((reference) => readArtifact(settings, reference));
   const artifacts: ArtifactContent[] = await Promise.all(reads);
-  const start: RunStart = { task, systemPrompt, model, ticket: { repositories, pull_requests: pullRequests }, artifacts };
+  const ticket: RunStart['ticket'] = { ...(organization && { organization }), repositories, pull_requests: pullRequests };
+  const start: RunStart = { task, systemPrompt, model, ticket, artifacts };
 
   return start;
+}
+
+function isSameLogin(first: string, second: string): boolean {
+  const same: boolean = first.toLowerCase() === second.toLowerCase();
+
+  return same;
+}
+
+/**
+ * The organization (or user account) the run's GitHub App is installed on: the `org` key of the
+ * mounted Secret. Where the chart has several organizations, the Job also names the one the run
+ * was started for (GITHUB_ORG), which is what picked the Secret: a Secret without `org` is that
+ * organization's, and one that names another organization stops the run.
+ */
+function ownerOf(settings: Settings): string {
+  const file: string = join(settings.githubAppDir, 'org');
+  const named: string = existsSync(file) ? readTrimmed(file) : '';
+  const started: string = settings.githubOrg;
+
+  if (named && started && !isSameLogin(named, started)) {
+    fail(`this run was started for the organization '${started}', but the GitHub App Secret mounted at ${settings.githubAppDir} is the one of '${named}': its key org must name the organization the Secret is named after`);
+  }
+
+  const owner: string = named || started;
+
+  return owner;
+}
+
+// NOTE: before any token is minted: a run must never work on one organization's ticket with the GitHub App of another
+function checkOrganization(settings: Settings, owner: string, { ticket }: RunStart): void {
+  const organization: string | undefined = ticket.organization;
+
+  // NOTE: with several organizations forge must say whose ticket it is; without forge no ticket can, and the Job's organization stands
+  if (!organization && forgeEnabled(settings) && settings.githubOrg) {
+    fail(`forge did not say which organization the ticket belongs to, so it cannot be checked against '${settings.githubOrg}', which this run was started for: with github.organizations set in the chart, forge must send the ticket's organization`);
+  }
+
+  if (!organization || !owner || isSameLogin(organization, owner)) return;
+
+  fail(`the ticket belongs to the organization '${organization}', but this run has the GitHub App of '${owner}': it was started for the wrong organization`);
 }
 
 function isArtifactContent(value: unknown): value is ArtifactContent {
@@ -329,12 +370,12 @@ async function prepareRun(settings: Settings): Promise<void> {
     mkdirSync(dir, { recursive: true });
   }
   writeFileSync(join(settings.metaDir, 'repos.json'), '[]');
-  const ownerFile = join(settings.githubAppDir, 'org');
-  const owner = existsSync(ownerFile) ? readTrimmed(ownerFile) : '';
+  const owner: string = ownerOf(settings);
   writeFileSync(join(settings.metaDir, 'owner'), owner);
 
   // 1. What the run starts from: its task, forge's system prompt and model, and its ticket.
   const start: RunStart = await loadStart(settings);
+  checkOrganization(settings, owner, start);
   const task: string = taskOf(settings, start);
   const ticket: RunTicket = saveStart(settings, start, task);
 
