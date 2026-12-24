@@ -24,7 +24,8 @@ info:
        artifact of the ticket (plans, designs, data, links) and writes it to a file for the
        agent.
     3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
-       container reports that the work begins, after it checked that the LLM gateway answers.
+       container reports that the work begins, after it checked that the LLM gateway answers
+       or got the token of an AI plan.
     4. `POST  /v1/artifacts`: the agent container saves what the run made, such as a plan, with
        its whole content. Once for each thing, before the report that names it.
     5. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
@@ -32,6 +33,10 @@ info:
        (`repositories`, `artifacts`, `pull_requests`, `reviews`, `risk`), sets the ticket's
        repositories from a succeeded plan run's, and attaches the run's artifacts to the ticket.
        It answers with the run as it recorded it.
+
+    A run that forge requested on a person's AI plan has a run code, and the agent container makes
+    one more call before call 3, `GET /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/claude`: the
+    token of the plan, in exchange for the run code. Any answer but a 200 with a token fails the run.
 
     What forge must expect:
 
@@ -53,8 +58,8 @@ info:
       `result.unsaved_artifacts`, a succeeded run as `incomplete`; after 400 or 413, a document
       with forge's answer as its `error` and no result, whose status is `failed` for a run that
       had succeeded.
-    - The calls carry no credential. The pod and forge share a namespace, and these routes are
-      not exposed outside the cluster.
+    - Only the call for a plan's token carries a credential, the run code. The pod and forge share a
+      namespace, and these routes are not exposed outside the cluster.
     - Every call carries the header `X-Request-Id` with the run's ID, which forge requires on
       all of these routes, so the calls of one run can be followed in forge's logs. Calls 2 and
       4 also carry `X-User-Id: *`, which is what forge asks an agent to send as the user who
@@ -168,8 +173,37 @@ paths:
           $ref: '#/components/responses/ReportTooLarge'
         '503':
           $ref: '#/components/responses/Busy'
+  /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/{provider}:
+    get:
+      operationId: getRunAiCredential
+      summary: The token of the AI plan a run uses
+      description: |
+        Asked before the run reports `running`, because the run code stops working then. Not asked
+        for a run without a run code.
+      parameters:
+        - $ref: '#/components/parameters/ticketId'
+        - $ref: '#/components/parameters/runId'
+        - $ref: '#/components/parameters/provider'
+        - $ref: '#/components/parameters/requestId'
+        - $ref: '#/components/parameters/runCode'
+      responses:
+        '200':
+          $ref: '#/components/responses/RunAiCredential'
+        '4XX':
+          $ref: '#/components/responses/NoAiCredential'
+        '5XX':
+          $ref: '#/components/responses/NoAiCredential'
 components:
   responses:
+    RunAiCredential:
+      description: The token of the ticket creator's AI plan. The client reads only `token`, and never logs this answer.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RunAiCredential' }
+    NoAiCredential:
+      description: |
+        No token: the code is not this run's or the run is no longer `requested` (403), or the person
+        has no token that can be used (404). The run fails, after 3 tries when it is a 5xx answer.
     RunInstructions:
       description: |
         Everything the run starts from. The client stops the run on an answer it cannot use: one
@@ -252,6 +286,18 @@ components:
       required: true
       description: The run's ID. The client sends it with every call.
       schema: { $ref: '#/components/schemas/RunId' }
+    provider:
+      name: provider
+      in: path
+      required: true
+      description: The company whose AI plan it is.
+      schema: { const: claude }
+    runCode:
+      name: X-Run-Code
+      in: header
+      required: true
+      description: The run code of the run's Job, which is the `run_code` of forge's request for the run.
+      schema: { type: string, pattern: '^[0-9a-f]{64}$' }
     userId:
       name: X-User-Id
       in: header
@@ -275,6 +321,12 @@ components:
       type: string
       pattern: '^[a-z][a-z0-9-]*$'
       examples: [plan, code, review]
+    RunAiCredential:
+      type: object
+      required: [provider, token]
+      properties:
+        provider: { const: claude }
+        token: { type: string, examples: [sk-ant-oat01-...] }
     RunInstructions:
       type: object
       description: |
@@ -444,6 +496,12 @@ components:
         usage:
           $ref: '#/components/schemas/Usage'
           description: Left out when the model never ran.
+        fallback_reason:
+          type: string
+          enum: [no_token, refused, limit]
+          description: |
+            Why the AI plan could not pay for a run with a run code: forge had no token to give,
+            Claude refused it, or the plan reached its limit. Left out when that is not why the run failed.
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time }
     ReportedArtifact:

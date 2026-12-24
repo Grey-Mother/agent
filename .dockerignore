@@ -1,4 +1,4 @@
-# The image is built from package files, tsconfig, scripts/, src/ and agents/ only.
+# The image is built from package files, tsconfig, scripts/, src/, agents/ and shell/ only.
 .git
 .github
 node_modules

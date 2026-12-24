@@ -4,14 +4,21 @@ import { spawn } from 'node:child_process';
 import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { hideToken } from './ai-plan.ts';
 import { fail, log } from './log.ts';
 import { isRecord } from './output.ts';
-import { SYSTEM_PROMPT_FILE } from './settings.ts';
+import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import type { McpCount, PermissionRule, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
 const PROVIDER = 'gateway';
+/** OpenCode's built-in provider that starts Claude Code, for a run on an AI plan. */
+const PLAN_PROVIDER = 'claude-agent';
+// NOTE: an ANTHROPIC_ variable would make Claude Code pay another way or send the token elsewhere
+const PLAN_DROPPED_VARIABLES: readonly string[] = ['RUN_CODE', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'];
+// NOTE: `execute` and automations run the model's code inside OpenCode, which holds the plan's token; no run needs the others
+const PLAN_DENIED: readonly string[] = ['execute', 'automation_*', 'generate_*', 'classify', 'opencode_models', 'opencode_session_*', 'opencode_worktree_*'];
 const SKILL_ID = /^[a-z0-9][a-z0-9._-]*$/;
 /** The key of the ConfigMap agent-<type> that holds the MCP servers of this agent type. */
 const MCP_FILE = 'mcp.json';
@@ -160,17 +167,49 @@ function readMcpServers(settings: Settings, env: NodeJS.ProcessEnv): Record<stri
   return servers;
 }
 
+interface OpenCodeConfig {
+  model: string;
+  mcp?: { servers: Record<string, unknown>; timeout: object };
+  providers: Record<string, unknown>;
+  permissions: PermissionRule[];
+  [setting: string]: unknown;
+}
+
+// NOTE: Code Mode calls the servers from `execute`, which a run on a plan does not have
+function withoutCodeMode(servers: Record<string, unknown>): Record<string, unknown> {
+  const entries: [string, unknown][] = Object.entries(servers).map(([name, server]) => [name, isRecord(server) ? { ...server, codemode: false } : server]);
+  const direct: Record<string, unknown> = Object.fromEntries(entries);
+
+  return direct;
+}
+
+/** What a run on an AI plan changes in OpenCode's config. */
+function onPlan(settings: Settings, config: OpenCodeConfig): OpenCodeConfig {
+  const { mcp, permissions }: OpenCodeConfig = config;
+  const denied: PermissionRule[] = PLAN_DENIED.map((action) => ({ action, resource: '*', effect: 'deny' }));
+  const planned: OpenCodeConfig = {
+    ...config,
+    model: `${PLAN_PROVIDER}/${settings.llmModel}`,
+    shell: SHELL_FILE,
+    ...(mcp && { mcp: { ...mcp, servers: withoutCodeMode(mcp.servers) } }),
+    providers: { [PLAN_PROVIDER]: { models: { [settings.llmModel]: {} } } },
+    permissions: [...permissions, ...denied],
+  };
+
+  return planned;
+}
+
 /**
  * Writes OpenCode's config: updates off (user level), provider, MCP servers and permissions
  * (system level). `env` is the environment OpenCode will run with. Returns the names of the
  * MCP servers.
  */
-export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv): string[] {
+export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string): string[] {
   mkdirSync(userConfigDir(settings), { recursive: true });
   mkdirSync(settings.opencodeSystemDir, { recursive: true });
   writeFileSync(join(userConfigDir(settings), 'opencode.json'), JSON.stringify({ $schema: 'https://opencode.ai/config.json', update: 'disable' }, null, 2));
   const mcpServers: Record<string, unknown> | undefined = readMcpServers(settings, env);
-  const config = {
+  const config: OpenCodeConfig = {
     $schema: 'https://opencode.ai/config.json',
     model: `${PROVIDER}/${settings.llmModel}`,
     snapshots: false,
@@ -186,7 +225,10 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
     },
     permissions: [...baseRules(settings), ...typeRules],
   };
-  writeFileSync(join(settings.opencodeSystemDir, 'opencode.json'), JSON.stringify(config, null, 2));
+  const written: OpenCodeConfig = planToken ? onPlan(settings, config) : config;
+
+  writeFileSync(join(settings.opencodeSystemDir, 'opencode.json'), JSON.stringify(written, null, 2));
+
   const names: string[] = Object.keys(mcpServers ?? {});
 
   return names;
@@ -290,21 +332,23 @@ function describeLogLine(line: string): string {
  * that did not connect, a token it refused, an entry OpenCode skipped, a call that failed.
  * Without these a run with a broken server looks like a run that never called it.
  */
-export function mcpWarnings(settings: Settings, since: string): string[] {
+export function mcpWarnings(settings: Settings, since: string, planToken: string): string[] {
   const file: string = join(settings.home, ...OPENCODE_LOG);
   if (!existsSync(file)) return [`OpenCode's log is not at ${file}, so what went wrong with an MCP server is not shown`];
   // NOTE: a run on a developer's machine keeps its home folder, and with it the log of earlier runs
   const fromThisRun = (line: string): boolean => (/^timestamp=(\S+)/.exec(line)?.[1] ?? '') >= since;
-  const lines: string[] = readFileSync(file, 'utf8').split('\n').filter(isMcpWarning).filter(fromThisRun).map(describeLogLine);
+  // NOTE: hidden in the whole log, as a line is cut short and could keep half of the token
+  const text: string = hideToken(planToken, readFileSync(file, 'utf8'));
+  const lines: string[] = text.split('\n').filter(isMcpWarning).filter(fromThisRun).map(describeLogLine);
   const warnings: string[] = [...new Set(lines)].slice(0, MCP_WARNINGS_MAX);
 
   return warnings;
 }
 
 /** Says in the pod log how often each MCP server was called, and what went wrong with one. */
-export function logMcp(settings: Settings, summary: string, since: string): void {
+export function logMcp(settings: Settings, summary: string, since: string, planToken: string): void {
   log(`MCP calls: ${summary}`);
-  const warnings: string[] = mcpWarnings(settings, since);
+  const warnings: string[] = mcpWarnings(settings, since, planToken);
   for (const warning of warnings) log(`MCP warning: ${warning}`);
 }
 
@@ -426,8 +470,8 @@ export interface OpenCodeRun {
   mcpSummary: string;
 }
 
-/** The environment OpenCode and the commands it runs get. */
-export function childEnv(settings: Settings, githubToken: string): NodeJS.ProcessEnv {
+/** The environment OpenCode and the commands it runs get; shell/bash keeps the token of an AI plan from the commands. */
+export function childEnv(settings: Settings, githubToken: string, planToken: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: settings.home,
@@ -443,16 +487,22 @@ export function childEnv(settings: Settings, githubToken: string): NodeJS.Proces
     env.GH_HOST = settings.githubHost;
     if (settings.githubHost !== 'github.com') env.GH_ENTERPRISE_TOKEN = githubToken;
   }
+  if (planToken) {
+    for (const name of PLAN_DROPPED_VARIABLES) delete env[name];
+    env.CLAUDE_CODE_OAUTH_TOKEN = planToken;
+  }
+
   return env;
 }
 
 /** Runs OpenCode headless on the prompt, inside the workspace, until it exits or the timeout hits. */
-export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[] = []): Promise<OpenCodeRun> {
+export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string): Promise<OpenCodeRun> {
   mkdirSync(settings.outDir, { recursive: true });
   const events = new EventSummary(settings.llmModel, mcpServers);
   const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
-  const stderrFd = openSync(join(settings.outDir, 'opencode.log'), 'w');
-  const args = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', `${PROVIDER}/${settings.llmModel}`, '--title', settings.runId, prompt];
+  const stderrFile: string = join(settings.outDir, 'opencode.log');
+  const stderrFd = openSync(stderrFile, 'w');
+  const args = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', `${planToken ? PLAN_PROVIDER : PROVIDER}/${settings.llmModel}`, '--title', settings.runId, prompt];
 
   return new Promise((resolve, reject) => {
     // Its own process group, so the timeout stops OpenCode together with everything it started.
@@ -474,7 +524,8 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
     }, settings.timeoutSeconds * 1000);
 
     const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream });
-    lines.on('line', (line) => {
+    lines.on('line', (printed) => {
+      const line: string = hideToken(planToken, printed);
       eventsFile.write(`${line}\n`);
       const trace = events.add(line);
       if (trace) process.stdout.write(`${trace}\n`);
@@ -484,6 +535,8 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       closeSync(stderrFd);
+      // NOTE: hidden only now: a pipe for stderr would keep the run open until every leftover process lets go of it
+      if (planToken) writeFileSync(stderrFile, hideToken(planToken, readFileSync(stderrFile, 'utf8')));
     };
     child.on('error', (err) => {
       cleanup();

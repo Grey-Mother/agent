@@ -8,7 +8,7 @@ So the Helm chart publishes the template as a ConfigMap, and starting a run is t
 
 1. Read the key `job.yaml` of the ConfigMap `agent-job-template`, in the namespace the chart
    is installed in.
-2. Replace its placeholders: four, or five when the chart has several GitHub organizations.
+2. Replace its placeholders: five, or six when the chart has several GitHub organizations.
 3. Create the Job in that namespace.
 
 The launcher in this repository (`src/launch.ts`) does exactly this. In a software factory a
@@ -33,10 +33,13 @@ scripts/create-job.sh plan --task "..." --org acme     # a chart with several or
 | `__AGENT_TYPE__` | `plan`, `code`, `review`, or a type you added | `^[a-z][a-z0-9-]*$` |
 | `__MODEL__` | A model name the LLM gateway offers. The ConfigMap's key `default-model` holds the chart's `llm.defaultModel`, which is `claude-opus-5-5` unless you changed it | `^[A-Za-z0-9][A-Za-z0-9._:/@-]*$` |
 | `__TICKET_ID__` | The ticket the run belongs to, as forge knows it: the ticket's UUID. Empty for a run without one | `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`, or empty |
+| `__RUN_CODE__` | The `run_code` of forge's request for the run, which the pod swaps for the token of an AI plan ([forge-api.md](forge-api.md#on-a-persons-ai-plan)). Empty for a run on the LLM gateway, and so for every run started by hand | `^([0-9a-f]{64})?$` |
 | `__GITHUB_ORG__` | Only in the template of a chart with several GitHub organizations (`github.organizations`): the login, in lower case, of the organization the run's ticket belongs to. With forge it is the `organization` of the run request | `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`. Never empty: a template that has the placeholder cannot start a run without an organization |
 
 The values are pasted into YAML as text. **Check them against these patterns before you
-replace**, so that no value can change the structure of the Job. `renderJob` in
+replace**, so that no value can change the structure of the Job. Never print a run code, also not
+in the error for a malformed one: until its run reports `running`, it opens a person's token. The
+template has it once, in the environment of the `agent` container. `renderJob` in
 `src/engine/job-template.ts` is a reference implementation.
 
 `__GITHUB_ORG__` is how a run gets what belongs to its own organization and nothing of
@@ -60,7 +63,9 @@ launcher and `scripts/create-job.sh` then refuse `--org`, which could not take e
 
 Everything else in the template (the image tag, the gateway address, limits, the address of
 forge) was filled in by Helm when the chart was installed. A new limit, mount or environment
-variable reaches the cluster with a chart upgrade. Whoever starts runs is not redeployed.
+variable reaches the cluster with a chart upgrade. Whoever starts runs is not redeployed,
+except for a new placeholder: a controller that does not know `__RUN_CODE__` refuses the template, so
+upgrade it before this chart.
 
 ## The run's input
 
