@@ -47,6 +47,8 @@ export interface ArtifactContent {
  * run's instructions. Without forge, the previous run's output document stands in for it.
  */
 export interface RunTicket {
+  /** The GitHub organization the ticket belongs to, as forge names it. Left out when it names none. */
+  organization?: string;
   /** owner/name of the repositories a run may change. */
   repositories: string[];
   /** The ticket's pull requests; empty before a code run opened any. */

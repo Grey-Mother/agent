@@ -1,8 +1,19 @@
 The agent Job template is published as ConfigMap "agent-job-template" in namespace {{ .Release.Namespace }}.
+{{ if include "agent.githubOrganizations" . | fromJsonArray }}
+Before the first run, this namespace needs these Secrets (the chart does not create them):
+{{- range include "agent.githubOrganizations" . | fromJsonArray }}
+  {{ $.Values.github.appSecret }}-{{ . }}   keys: app-id, private-key.pem, and optionally org
+{{- end }}
+  {{ .Values.llm.keySecret.name }}   key:  {{ .Values.llm.keySecret.key }}
+An organization whose MCP servers need tokens also has the Secret {{ .Values.run.agent.organizationEnvSecret }}-<organization>.
 
+The Job template has the placeholder __GITHUB_ORG__: whoever starts runs must fill it in
+(a forge-controller that knows it; by hand, --org <login>).
+{{- else }}
 Before the first run, this namespace needs two Secrets (the chart does not create them):
   {{ .Values.github.appSecret }}   keys: app-id, org, private-key.pem
   {{ .Values.llm.keySecret.name }}   key:  {{ .Values.llm.keySecret.key }}
+{{- end }}
 
 Start a run by hand (from a clone of https://github.com/Grey-Mother/agent, Node 26+):
   node src/launch.ts plan -n {{ .Release.Namespace }} --task "Describe the change you want"

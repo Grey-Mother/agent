@@ -67,11 +67,27 @@ and the reason the pod's deadline must stay under an hour.
 | `/workspace` | emptyDir | write | write | The clones, and `_context/`, `_input/`, `_output/` |
 | `/meta` | emptyDir | write | read-only | The task, the ticket, forge's system prompt and model, the list of clones. The checks at the end read from here, so the model cannot edit what it is checked against |
 | `/secrets/github` | emptyDir, in memory | write | read-only | The short-lived token. Never written to disk |
-| `/secrets/github-app` | Secret | read-only | not mounted | The App ID, the owner name, the private key |
+| `/secrets/github-app` | Secret `github-app`, or `github-app-<organization>` | read-only | not mounted | The App ID, the owner name, the private key |
 | `/out` | emptyDir | not mounted | write | OpenCode's events and log, `output.json` |
-| `/config` | ConfigMap `agent-<type>`, optional | not mounted | read-only | Extra skills, MCP servers, and a system prompt for runs that get none from forge |
-| `/context` | ConfigMap `org-context`, optional | read-only | not mounted | Organization docs |
+| `/config` | ConfigMap `agent-<type>`, or `agent-<type>.<organization>`; optional | not mounted | read-only | Extra skills, MCP servers, and a system prompt for runs that get none from forge |
+| `/context` | ConfigMap `org-context`, or `org-context-<organization>`; optional | read-only | not mounted | Organization docs |
 | `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | For runs started by hand: the task and, without forge, the previous run's output |
+
+### Several GitHub organizations
+
+With `github.organizations` set in the chart, each organization has its own GitHub App, and
+its own docs, MCP servers and skills when you set them (`organizations.<organization>` in the
+values). The chart then makes one ConfigMap per agent type and organization, with what is for
+every organization and what is for that one already put together, and the Job template names
+everything of an organization after it (the second name in each row above). Whoever starts a
+run fills in the organization, so a run mounts only its own organization's Secret and
+ConfigMaps. The agent container also gets the keys of the Secret `agent-env-<organization>` as
+environment variables, when the organization has one: the tokens of its own MCP servers.
+
+Prepare then checks twice, before any token is minted. The mounted Secret must be the one of
+the organization the run was started for: its key `org`, when it has one, must name it. And
+the ticket forge describes must belong to that organization: a ticket that names none fails
+too. A run that fails either check stops and is reported to forge as failed.
 
 ## What an agent is told
 

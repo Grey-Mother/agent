@@ -4,6 +4,15 @@
 # (see the README):
 #   github-app          keys: app-id, org, private-key.pem
 #   litellm-agent-key   key:  LLM_API_KEY
+# With several GitHub organizations (github.organizations), one GitHub App Secret per
+# organization instead: github-app-<organization>.
+
+# Settings shared by every Grey-Mother component. The grey-mother umbrella chart sets them once
+# for all its charts. A chart's own value wins when both are set.
+global:
+  github:
+    # See github.organizations below.
+    organizations: []
 
 image:
   repository: ghcr.io/grey-mother/agent/tags
@@ -20,7 +29,20 @@ github:
   apiUrl: ""
   # Secret with the GitHub App: app-id, org (the organization or user the App is installed on)
   # and private-key.pem. Mounted in the prepare container only.
+  # With organizations below it is the prefix of each organization's own Secret instead.
   appSecret: github-app
+  # More than one GitHub organization, each with its own GitHub App: their logins in lower case,
+  # here or in global.github.organizations. Empty: the one organization of the Secret above, and
+  # nothing below applies.
+  # Each organization's App is then the Secret <appSecret>-<organization>, such as
+  # github-app-acme, with the keys app-id and private-key.pem, and optionally org (the login as
+  # GitHub spells it). A run mounts only the Secret of the organization its ticket belongs to.
+  # The Job template then has one more placeholder, __GITHUB_ORG__, which whoever starts a run
+  # fills in: forge-controller does, from the organization forge names in its request. Install
+  # a forge and a forge-controller that know organizations first: an older forge-controller
+  # stops on the placeholder.
+  # What an organization has of its own (docs, MCP servers, skills) is set in `organizations`.
+  organizations: []
   # The author of the agents' commits.
   authorName: grey-mother-agent
   authorEmail: grey-mother-agent@users.noreply.github.com
@@ -67,7 +89,15 @@ run:
       requests: { cpu: "1", memory: 2Gi }
       limits: { memory: 6Gi }
     # Extra environment variables for the agent container (a list of Kubernetes env entries).
+    # Every run gets them, whatever its organization: with several organizations, put the token
+    # of an organization's own MCP server in organizationEnvSecret, not here.
     extraEnv: []
+    # Only with github.organizations. The prefix of a Secret per organization, such as
+    # agent-env-acme, that you create when an organization's MCP servers need tokens: every key
+    # is an environment variable of the agent container, in that organization's runs only. An
+    # organization without the Secret gets none. A variable the chart sets itself wins over a key
+    # of the same name.
+    organizationEnvSecret: agent-env
   podLabels: {}
   podAnnotations: {}
   nodeSelector: {}
@@ -106,11 +136,40 @@ run:
 # and gets its whole environment: the GitHub token, the LLM gateway key and every MCP token.
 # A run's log ends with "MCP calls:", how often each server was called, and an "MCP warning:"
 # line for a server that did not connect, refused its token or has an entry OpenCode skipped.
+# With github.organizations, what is set here is for every organization: keep an MCP server that
+# belongs to one organization under organizations.<organization>.agents instead.
 agents: {}
 
 # Organization docs every agent can read in _context/ (architecture notes, conventions).
 # File name (must end in .md) to content. With --set-file: context.architecture\.md=docs/architecture.md
+# With github.organizations, these are the docs of every organization.
 context: {}
+
+# Only with github.organizations: what one organization has of its own, by its login in lower
+# case. An organization of github.organizations that is not here has nothing of its own.
+#   organizations:
+#     acme:
+#       context:
+#         architecture.md: |
+#           # How acme's services fit together ...
+#       agents:
+#         plan:
+#           mcpServers:
+#             acme-docs:
+#               type: remote
+#               url: https://mcp.acme.example/mcp
+#               headers: { Authorization: "Bearer {env:ACME_DOCS_TOKEN}" }
+#           skills:
+#             add-http-endpoint: |
+#               ...
+# `agents` takes what agents.<type> above takes: mcpServers, skills and systemPrompt. A run gets
+# those of `agents` above and those of its own organization, and where both name the same server
+# or skill, its organization's. The same holds for `context`. Nothing of another organization
+# reaches a run: each organization has its own ConfigMaps, agent-<type>.<organization> and
+# org-context-<organization>, and a run mounts only its own.
+# Put ACME_DOCS_TOKEN in the Secret agent-env-acme (run.agent.organizationEnvSecret), never in
+# run.agent.extraEnv, which every organization's runs get.
+organizations: {}
 
 networkPolicy:
   enabled: true

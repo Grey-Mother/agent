@@ -45,6 +45,71 @@ jobs:
             echo "::error::mcpServers that is not a map must fail the install"
             exit 1
           fi
+      - name: With several organizations, each one gets its own ConfigMaps, and only its own MCP servers
+        run: |
+          cat > orgs.yaml <<'YAML'
+          github: { organizations: [acme, acme-labs, labs] }
+          context: { 'shared.md': for everyone }
+          agents:
+            plan:
+              mcpServers: { public: { type: remote, url: https://docs.example.com/mcp } }
+            plan-acme: { systemPrompt: a type with a dash }
+          organizations:
+            acme:
+              context: { 'architecture.md': acme only }
+              agents:
+                plan:
+                  mcpServers: { private: { type: remote, url: https://mcp.acme.example/mcp } }
+          YAML
+          helm template ci chart/agent -f orgs.yaml --show-only templates/agent-configmaps.yaml --show-only templates/org-context.yaml > organizations.yaml
+          python3 - <<'PY'
+          import json, yaml
+          docs = [m for m in yaml.safe_load_all(open('organizations.yaml')) if m]
+          maps = {m['metadata']['name']: m['data'] for m in docs}
+          # The type plan-acme in labs and the type plan in acme-labs are two ConfigMaps, not one name twice.
+          assert len(maps) == len(docs), sorted(m['metadata']['name'] for m in docs)
+          organizations = ['acme', 'acme-labs', 'labs']
+          expected = [f'{name}{org}' for name in ('agent-plan.', 'agent-plan-acme.', 'org-context-') for org in organizations]
+          assert sorted(maps) == sorted(expected), sorted(maps)
+          assert sorted(json.loads(maps['agent-plan.acme']['mcp.json'])) == ['private', 'public'], maps
+          assert sorted(json.loads(maps['agent-plan.acme-labs']['mcp.json'])) == ['public'], maps
+          assert sorted(maps['org-context-acme']) == ['architecture.md', 'shared.md'], maps
+          assert sorted(maps['org-context-acme-labs']) == ['shared.md'], maps
+          PY
+          for bad in '--set github.organizations={Acme}' '--set github.organizations={acme,acme}' '--set organizations.other.context.a\.md=x'; do
+            if helm template ci chart/agent $bad > /dev/null 2>&1; then
+              echo "::error::$bad must fail the install"
+              exit 1
+            fi
+          done
+      - name: With several organizations, the Job template names everything of a run after its organization
+        run: |
+          helm template ci chart/agent --set llm.defaultModel=test-model --set 'github.organizations={acme,acme-labs}' --show-only templates/job-template.yaml > rendered-orgs.yaml
+          python3 - <<'PY'
+          import yaml
+          config_map = yaml.safe_load(open('rendered-orgs.yaml'))
+          open('job-orgs.yaml', 'w').write(config_map['data']['job.yaml'])
+          PY
+          node src/launch.ts plan --template-file job-orgs.yaml --model test-model --ticket CI-1 --org Acme-Labs --dry-run > job-orgs-rendered.yaml
+          python3 - <<'PY'
+          import yaml
+          job = yaml.safe_load(open('job-orgs-rendered.yaml'))
+          pod = job['spec']['template']['spec']
+          names = {v['name']: (v.get('secret') or v.get('configMap') or {}) for v in pod['volumes']}
+          assert names['github-app']['secretName'] == 'github-app-acme-labs', names
+          assert names['config']['name'] == 'agent-plan.acme-labs', names
+          assert names['context']['name'] == 'org-context-acme-labs', names
+          assert pod['containers'][0]['envFrom'] == [{'secretRef': {'name': 'agent-env-acme-labs', 'optional': True}}], pod['containers'][0]
+          assert job['metadata']['labels']['github-org'] == 'acme-labs', job['metadata']
+          assert 'github-app' not in [m['name'] for m in pod['containers'][0]['volumeMounts']], 'the App key must stay out of the agent container'
+          PY
+          run_id="$(awk '/^  name:/ { print $2; exit }' job-orgs-rendered.yaml)"
+          scripts/create-job.sh plan --template-file job-orgs.yaml --model test-model --ticket CI-1 --org Acme-Labs --run-id "$run_id" --dry-run > job-orgs-bash.yaml
+          diff job-orgs-rendered.yaml job-orgs-bash.yaml
+          if node src/launch.ts plan --template-file job-orgs.yaml --model test-model --dry-run > /dev/null 2>&1; then
+            echo "::error::a template for several organizations must not render without --org"
+            exit 1
+          fi
       - name: The published Job template works with the launcher
         run: |
           helm template ci chart/agent --set llm.defaultModel=test-model --show-only templates/job-template.yaml > rendered.yaml
@@ -60,6 +125,15 @@ jobs:
           run_id="$(awk '/^  name:/ { print $2; exit }' job-rendered.yaml)"
           scripts/create-job.sh code --template-file job.yaml --model test-model --ticket CI-1 --run-id "$run_id" --dry-run > job-bash.yaml
           diff job-rendered.yaml job-bash.yaml
+      - name: With one organization, --org is refused instead of ignored
+        run: |
+          for start in 'node src/launch.ts' scripts/create-job.sh; do
+            if $start code --template-file job.yaml --model test-model --ticket CI-1 --org acme --dry-run > /dev/null 2> refused.txt; then
+              echo "::error::$start must refuse --org with a template for one organization"
+              exit 1
+            fi
+            grep -q 'would have no effect' refused.txt
+          done
 
   image:
     name: Image builds
