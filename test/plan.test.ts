@@ -517,6 +517,24 @@ test('prepare: with several organizations, a GitHub App Secret without org is th
   assert.ok(github.requests.some((r) => r.path === '/orgs/acme/installation'));
 });
 
+test('prepare: with several organizations, a ticket forge names no organization for stops the run before any token is minted', async () => {
+  const box = planSandbox({ GITHUB_ORG: 'acme' });
+  instructions = forgeInstructions(TASK);
+  github.requests.length = 0;
+  forge.requests.length = 0;
+  await assert.rejects(prepare(box.settings()), /forge did not say which organization the ticket belongs to, so it cannot be checked against 'acme'/);
+  assert.deepEqual(github.requests, []);
+  assert.ok(!existsSync(join(box.dir, 'token', 'token')));
+  assert.deepEqual(calls(), [`GET ${RUN_PATH}/instructions`, `PATCH ${RUN_PATH} failed`]);
+});
+
+test('prepare: with several organizations and no forge, a run works in the organization it was started for', async () => {
+  const box = planSandbox({ GITHUB_ORG: 'acme', FORGE_API_URL: '' });
+  await prepare(box.settings());
+  assert.equal(readFileSync(join(box.dir, 'meta', 'owner'), 'utf8'), 'acme');
+  assert.ok(existsSync(join(box.dir, 'token', 'token')));
+});
+
 test('prepare: a GitHub App Secret of another organization than the run was started for stops the run before forge is asked', async () => {
   const box = planSandbox({ GITHUB_ORG: 'other-org' });
   github.requests.length = 0;

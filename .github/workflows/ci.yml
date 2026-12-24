@@ -48,11 +48,12 @@ jobs:
       - name: With several organizations, each one gets its own ConfigMaps, and only its own MCP servers
         run: |
           cat > orgs.yaml <<'YAML'
-          github: { organizations: [acme, acme-labs] }
+          github: { organizations: [acme, acme-labs, labs] }
           context: { 'shared.md': for everyone }
           agents:
             plan:
               mcpServers: { public: { type: remote, url: https://docs.example.com/mcp } }
+            plan-acme: { systemPrompt: a type with a dash }
           organizations:
             acme:
               context: { 'architecture.md': acme only }
@@ -63,10 +64,15 @@ jobs:
           helm template ci chart/agent -f orgs.yaml --show-only templates/agent-configmaps.yaml --show-only templates/org-context.yaml > organizations.yaml
           python3 - <<'PY'
           import json, yaml
-          maps = {m['metadata']['name']: m['data'] for m in yaml.safe_load_all(open('organizations.yaml')) if m}
-          assert sorted(maps) == ['agent-plan-acme', 'agent-plan-acme-labs', 'org-context-acme', 'org-context-acme-labs'], sorted(maps)
-          assert sorted(json.loads(maps['agent-plan-acme']['mcp.json'])) == ['private', 'public'], maps
-          assert sorted(json.loads(maps['agent-plan-acme-labs']['mcp.json'])) == ['public'], maps
+          docs = [m for m in yaml.safe_load_all(open('organizations.yaml')) if m]
+          maps = {m['metadata']['name']: m['data'] for m in docs}
+          # The type plan-acme in labs and the type plan in acme-labs are two ConfigMaps, not one name twice.
+          assert len(maps) == len(docs), sorted(m['metadata']['name'] for m in docs)
+          organizations = ['acme', 'acme-labs', 'labs']
+          expected = [f'{name}{org}' for name in ('agent-plan.', 'agent-plan-acme.', 'org-context-') for org in organizations]
+          assert sorted(maps) == sorted(expected), sorted(maps)
+          assert sorted(json.loads(maps['agent-plan.acme']['mcp.json'])) == ['private', 'public'], maps
+          assert sorted(json.loads(maps['agent-plan.acme-labs']['mcp.json'])) == ['public'], maps
           assert sorted(maps['org-context-acme']) == ['architecture.md', 'shared.md'], maps
           assert sorted(maps['org-context-acme-labs']) == ['shared.md'], maps
           PY
@@ -91,7 +97,7 @@ jobs:
           pod = job['spec']['template']['spec']
           names = {v['name']: (v.get('secret') or v.get('configMap') or {}) for v in pod['volumes']}
           assert names['github-app']['secretName'] == 'github-app-acme-labs', names
-          assert names['config']['name'] == 'agent-plan-acme-labs', names
+          assert names['config']['name'] == 'agent-plan.acme-labs', names
           assert names['context']['name'] == 'org-context-acme-labs', names
           assert pod['containers'][0]['envFrom'] == [{'secretRef': {'name': 'agent-env-acme-labs', 'optional': True}}], pod['containers'][0]
           assert job['metadata']['labels']['github-org'] == 'acme-labs', job['metadata']
@@ -119,6 +125,15 @@ jobs:
           run_id="$(awk '/^  name:/ { print $2; exit }' job-rendered.yaml)"
           scripts/create-job.sh code --template-file job.yaml --model test-model --ticket CI-1 --run-id "$run_id" --dry-run > job-bash.yaml
           diff job-rendered.yaml job-bash.yaml
+      - name: With one organization, --org is refused instead of ignored
+        run: |
+          for start in 'node src/launch.ts' scripts/create-job.sh; do
+            if $start code --template-file job.yaml --model test-model --ticket CI-1 --org acme --dry-run > /dev/null 2> refused.txt; then
+              echo "::error::$start must refuse --org with a template for one organization"
+              exit 1
+            fi
+            grep -q 'would have no effect' refused.txt
+          done
 
   image:
     name: Image builds

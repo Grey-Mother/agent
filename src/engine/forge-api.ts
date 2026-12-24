@@ -22,7 +22,7 @@ export interface ArtifactReference {
 
 // NOTE: the ticket in the instructions' context, with the fields the engine reads
 export interface InstructionsTicket {
-  // NOTE: the GitHub organization the ticket belongs to; a forge that works with one organization may send none
+  // NOTE: the GitHub organization the ticket belongs to; a forge that works with one organization may send none, and a run of a chart with several then stops
   organization?: string;
   repositories: string[];
   pull_requests?: TicketPullRequest[];

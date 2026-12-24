@@ -92,13 +92,14 @@ test('renderJob fills the four placeholders', () => {
 });
 
 test('renderJob fills __GITHUB_ORG__ in the template of a chart with several organizations, and needs it there only', () => {
-  const template = 'name: __RUN_ID__\nsecret: github-app-__GITHUB_ORG__\nconfig: agent-__AGENT_TYPE__-__GITHUB_ORG__\nlabel: "__GITHUB_ORG__"\n';
+  const template = 'name: __RUN_ID__\nsecret: github-app-__GITHUB_ORG__\nconfig: agent-__AGENT_TYPE__.__GITHUB_ORG__\nlabel: "__GITHUB_ORG__"\n';
   const values = { runId: 'plan-1', agentType: 'plan', model: 'm', ticketId: '' };
-  assert.equal(renderJob(template, { ...values, githubOrg: 'acme-labs' }), 'name: plan-1\nsecret: github-app-acme-labs\nconfig: agent-plan-acme-labs\nlabel: "acme-labs"\n');
+  assert.equal(renderJob(template, { ...values, githubOrg: 'acme-labs' }), 'name: plan-1\nsecret: github-app-acme-labs\nconfig: agent-plan.acme-labs\nlabel: "acme-labs"\n');
   assert.throws(() => renderJob(template, values), /is for several GitHub organizations: name the one this run works in \(--org <login>\)/);
   assert.throws(() => renderJob(template, { ...values, githubOrg: '' }), /is for several GitHub organizations/);
-  // A template without the placeholder takes no organization, and ignores one that is given.
-  assert.equal(renderJob('name: __RUN_ID__\n', { ...values, githubOrg: 'acme' }), 'name: plan-1\n');
+  // A template without the placeholder takes no organization, and refuses one: the run would not work in it.
+  assert.equal(renderJob('name: __RUN_ID__\n', { ...values, githubOrg: '' }), 'name: plan-1\n');
+  assert.throws(() => renderJob('name: __RUN_ID__\n', { ...values, githubOrg: 'acme' }), /is for one GitHub organization, so --org would have no effect/);
   for (const bad of ['Acme', 'acme_labs', '-acme', 'acme-', 'a'.repeat(40), 'acme\nx: y', 'acme/forge']) {
     assert.throws(() => renderJob(template, { ...values, githubOrg: bad }), /invalid organization/, bad);
   }

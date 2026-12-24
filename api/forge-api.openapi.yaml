@@ -322,7 +322,8 @@ components:
           description: |
             The GitHub organization the ticket belongs to: its login, in lower case. The run
             stops before it mints a token when this is not the organization its GitHub App is
-            installed on. Optional: a forge that works with one organization may send none.
+            installed on. Optional with one organization. A run of a chart with several
+            (github.organizations) also stops when the ticket names none.
           examples: [acme]
         repositories:
           type: array

@@ -26,8 +26,8 @@ Options:
   --from <run-id>          give this run the output of an earlier run, read from its pod log
   --input <file>           the same, from a saved output document
   --ticket <id>            the ticket this run belongs to
-  --org <login>            the GitHub organization the run works in. Needed only where the chart
-                           has several (github.organizations)
+  --org <login>            the GitHub organization the run works in. Needed where the chart has
+                           several (github.organizations), refused elsewhere
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
   --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created
@@ -113,9 +113,10 @@ fi
 check 'model name' "$MODEL" '^[A-Za-z0-9][A-Za-z0-9._:/@-]*$'
 
 # 2. Replace the placeholders. __GITHUB_ORG__ is only in the template of a chart with several
-# organizations: such a template needs --org.
+# organizations: such a template needs --org, and any other refuses it.
 case $template in
   *__GITHUB_ORG__*) [ -n "$ORG" ] || die 'the Job template is for several GitHub organizations: name the one this run works in (--org <login>)' ;;
+  *) [ -z "$ORG" ] || die 'the Job template is for one GitHub organization, so --org would have no effect: leave it out, or set github.organizations in the Helm chart' ;;
 esac
 job=$(printf '%s\n' "$template" | sed \
   -e "s|__RUN_ID__|$RUN_ID|g" \

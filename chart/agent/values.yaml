@@ -165,7 +165,7 @@ context: {}
 # `agents` takes what agents.<type> above takes: mcpServers, skills and systemPrompt. A run gets
 # those of `agents` above and those of its own organization, and where both name the same server
 # or skill, its organization's. The same holds for `context`. Nothing of another organization
-# reaches a run: each organization has its own ConfigMaps, agent-<type>-<organization> and
+# reaches a run: each organization has its own ConfigMaps, agent-<type>.<organization> and
 # org-context-<organization>, and a run mounts only its own.
 # Put ACME_DOCS_TOKEN in the Secret agent-env-acme (run.agent.organizationEnvSecret), never in
 # run.agent.extraEnv, which every organization's runs get.

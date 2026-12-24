@@ -229,7 +229,7 @@ The Job template then has a fifth placeholder, `__GITHUB_ORG__`
 ([docs/job-template.md](docs/job-template.md)). Upgrade forge and forge-controller to versions
 that know organizations before you set `github.organizations`: an older forge-controller stops
 on the placeholder. A run stops before it mints any token when its ticket belongs to another
-organization than the one it was started for.
+organization than the one it was started for, or when forge does not say which it belongs to.
 
 ## Limits and guardrails
 

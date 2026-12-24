@@ -13,8 +13,9 @@ Whoever starts a run fills in the placeholders and creates the Job:
   __TICKET_ID__   the ticket the run belongs to, or nothing.
   __GITHUB_ORG__  only with several organizations (github.organizations): the login, in lower
                   case, of the one the run's ticket belongs to. It is always written after a
-                  name the chart fixes, so a run can mount its own organization's GitHub App,
-                  docs, MCP servers and tokens, and nothing else of the namespace.
+                  name the chart fixes, and in the agent type's ConfigMap after the type and a
+                  dot, so a run can mount its own organization's GitHub App, docs, MCP servers
+                  and tokens, and nothing else of the namespace.
 Everything else is filled in here, by Helm, when the chart is installed.
 */}}
 {{- define "agent.job" -}}
@@ -91,7 +92,7 @@ spec:
         - name: github-app              # the GitHub App key: prepare only
           secret: { secretName: {{ .Values.github.appSecret }}{{ $organization }}, defaultMode: 0440 }
         - name: config                  # this agent type's system prompt, skills and MCP servers
-          configMap: { name: agent-__AGENT_TYPE__{{ $organization }}, optional: true }
+          configMap: { name: agent-__AGENT_TYPE__{{ if $organization }}.__GITHUB_ORG__{{ end }}, optional: true }
         - name: context                 # organization docs
           configMap: { name: org-context{{ $organization }}, optional: true }
         - name: input                   # runs started by hand: the task and, without forge, the previous agent's output

@@ -40,12 +40,14 @@ replace**, so that no value can change the structure of the Job. `renderJob` in
 `src/engine/job-template.ts` is a reference implementation.
 
 `__GITHUB_ORG__` is how a run gets what belongs to its own organization and nothing of
-another's. The template writes it only after a name the chart fixes:
+another's. The template writes it only after a name the chart fixes. In the agent type's
+ConfigMap a dot separates it from the type: both may have dashes and neither a dot, so no two
+pairs of type and organization share a name.
 
 | In the Job | Named | Holds |
 |---|---|---|
 | The GitHub App Secret, in prepare only | `github-app-__GITHUB_ORG__` | The organization's own GitHub App |
-| The agent type's ConfigMap | `agent-__AGENT_TYPE__-__GITHUB_ORG__` | The system prompt, skills and MCP servers for this agent type in this organization |
+| The agent type's ConfigMap | `agent-__AGENT_TYPE__.__GITHUB_ORG__` | The system prompt, skills and MCP servers for this agent type in this organization |
 | The docs ConfigMap | `org-context-__GITHUB_ORG__` | The organization's docs |
 | `envFrom` of the agent container | `agent-env-__GITHUB_ORG__` | The tokens of the organization's own MCP servers |
 
@@ -53,7 +55,8 @@ So no value of the placeholder can make a run mount another Secret of the namesp
 login such as `123` or `true` stays text: the template quotes the placeholder where it stands
 alone, as a label. A controller must know the placeholder before the chart is installed with
 several organizations: one that does not stops on it, as on any placeholder it does not know.
-With one organization the template has no such placeholder and is the same as before.
+With one organization the template has no such placeholder and is the same as before; the
+launcher and `scripts/create-job.sh` then refuse `--org`, which could not take effect.
 
 Everything else in the template (the image tag, the gateway address, limits, the address of
 forge) was filled in by Helm when the chart was installed. A new limit, mount or environment

@@ -33,8 +33,8 @@ Options:
   --context-repo org/name  with --repo: a repository the agent may only read (repeatable)
   --pr <url>               review without a code run: this pull request (repeatable)
   --ticket <id>            the ticket this run belongs to
-  --org <login>            the GitHub organization the run works in. Needed only where the chart
-                           has several (github.organizations): the run then gets that
+  --org <login>            the GitHub organization the run works in. Needed where the chart has
+                           several (github.organizations), refused elsewhere: the run gets that
                            organization's GitHub App, docs and MCP servers
   --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created

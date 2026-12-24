@@ -69,7 +69,7 @@ and the reason the pod's deadline must stay under an hour.
 | `/secrets/github` | emptyDir, in memory | write | read-only | The short-lived token. Never written to disk |
 | `/secrets/github-app` | Secret `github-app`, or `github-app-<organization>` | read-only | not mounted | The App ID, the owner name, the private key |
 | `/out` | emptyDir | not mounted | write | OpenCode's events and log, `output.json` |
-| `/config` | ConfigMap `agent-<type>`, or `agent-<type>-<organization>`; optional | not mounted | read-only | Extra skills, MCP servers, and a system prompt for runs that get none from forge |
+| `/config` | ConfigMap `agent-<type>`, or `agent-<type>.<organization>`; optional | not mounted | read-only | Extra skills, MCP servers, and a system prompt for runs that get none from forge |
 | `/context` | ConfigMap `org-context`, or `org-context-<organization>`; optional | read-only | not mounted | Organization docs |
 | `/input` | ConfigMap `<run-id>-input`, optional | read-only | not mounted | For runs started by hand: the task and, without forge, the previous run's output |
 
@@ -86,8 +86,8 @@ environment variables, when the organization has one: the tokens of its own MCP 
 
 Prepare then checks twice, before any token is minted. The mounted Secret must be the one of
 the organization the run was started for: its key `org`, when it has one, must name it. And
-the ticket forge describes must belong to that organization. A run that fails either check
-stops and is reported to forge as failed.
+the ticket forge describes must belong to that organization: a ticket that names none fails
+too. A run that fails either check stops and is reported to forge as failed.
 
 ## What an agent is told
 

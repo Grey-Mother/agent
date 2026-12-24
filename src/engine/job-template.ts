@@ -17,8 +17,8 @@ export interface RunValues {
   /** Empty when the run has no ticket. */
   ticketId: string;
   /**
-   * The GitHub organization the run works in: its login in lower case. Needed only by a template
-   * that has __GITHUB_ORG__, which is one of a chart with several organizations.
+   * The GitHub organization the run works in: its login in lower case. Needed by a template that
+   * has __GITHUB_ORG__, which is one of a chart with several organizations; refused by any other.
    */
   githubOrg?: string;
 }
@@ -39,16 +39,18 @@ export function newRunId(agentType: string, now = new Date()): string {
  * Fills the template's placeholders. Every value is checked first: they are pasted into
  * YAML as text, so nothing that could change the document's structure may get through.
  * __GITHUB_ORG__ is only in the template of a chart with several organizations: such a template
- * needs the organization, and any other template ignores one.
+ * needs the organization, and any other template refuses one, which could not take effect.
  */
 export function renderJob(template: string, values: RunValues): string {
   const githubOrg = values.githubOrg ?? '';
+  const severalOrgs = template.includes(GITHUB_ORG_PLACEHOLDER);
   if (!AGENT_TYPE.test(values.agentType)) fail(`invalid agent type '${values.agentType}'`);
   if (!RUN_ID.test(values.runId)) fail(`invalid run id '${values.runId}' (lowercase letters, digits and dashes, at most 63 characters)`);
   if (!MODEL.test(values.model)) fail(`invalid model name '${values.model}'`);
   if (values.ticketId && !TICKET_ID.test(values.ticketId)) fail(`invalid ticket id '${values.ticketId}' (letters, digits, . _ -, at most 63 characters)`);
   if (githubOrg && !GITHUB_ORG.test(githubOrg)) fail(`invalid organization '${githubOrg}' (a GitHub login in lower case: letters, digits and dashes, at most 39 characters)`);
-  if (!githubOrg && template.includes(GITHUB_ORG_PLACEHOLDER)) fail('the Job template is for several GitHub organizations: name the one this run works in (--org <login>)');
+  if (!githubOrg && severalOrgs) fail('the Job template is for several GitHub organizations: name the one this run works in (--org <login>)');
+  if (githubOrg && !severalOrgs) fail('the Job template is for one GitHub organization, so --org would have no effect: leave it out, or set github.organizations in the Helm chart');
   const rendered = template
     .replaceAll('__RUN_ID__', values.runId)
     .replaceAll('__AGENT_TYPE__', values.agentType)

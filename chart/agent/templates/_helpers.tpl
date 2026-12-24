@@ -43,8 +43,10 @@ organization's Secrets and ConfigMaps, so it is checked here.
 {{- end }}
 
 {{/*
-What follows the name of everything a run reads of its own organization: a dash and the
-placeholder whoever starts the run fills in. Empty with one organization.
+What follows the name of what a run reads of its own organization: a dash and the placeholder
+whoever starts the run fills in. Empty with one organization. The ConfigMap of an agent type
+puts a dot there instead, agent-<type>.<organization>: a type and a login may both have dashes,
+and neither a dot, so no two pairs share a name.
 */}}
 {{- define "agent.organizationSuffix" -}}
 {{- if include "agent.githubOrganizations" . | fromJsonArray }}-__GITHUB_ORG__{{ end }}

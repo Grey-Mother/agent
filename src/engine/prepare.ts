@@ -79,8 +79,13 @@ function ownerOf(settings: Settings): string {
 }
 
 // NOTE: before any token is minted: a run must never work on one organization's ticket with the GitHub App of another
-function checkOrganization(owner: string, { ticket }: RunStart): void {
+function checkOrganization(settings: Settings, owner: string, { ticket }: RunStart): void {
   const organization: string | undefined = ticket.organization;
+
+  // NOTE: with several organizations forge must say whose ticket it is; without forge no ticket can, and the Job's organization stands
+  if (!organization && forgeEnabled(settings) && settings.githubOrg) {
+    fail(`forge did not say which organization the ticket belongs to, so it cannot be checked against '${settings.githubOrg}', which this run was started for: with github.organizations set in the chart, forge must send the ticket's organization`);
+  }
 
   if (!organization || !owner || isSameLogin(organization, owner)) return;
 
@@ -370,7 +375,7 @@ async function prepareRun(settings: Settings): Promise<void> {
 
   // 1. What the run starts from: its task, forge's system prompt and model, and its ticket.
   const start: RunStart = await loadStart(settings);
-  checkOrganization(owner, start);
+  checkOrganization(settings, owner, start);
   const task: string = taskOf(settings, start);
   const ticket: RunTicket = saveStart(settings, start, task);
 
