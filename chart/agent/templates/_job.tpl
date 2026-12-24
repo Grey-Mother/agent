@@ -2,14 +2,16 @@
 The Job template: one agent run = one Job with two containers.
   prepare (init) -> holds the GitHub App key. Mints the short-lived GitHub tokens this run
                     needs, clones repositories, writes the organization context.
-  agent  (main)  -> OpenCode. Holds only the short-lived token, the LLM gateway key and the
-                    tokens of the MCP servers you added (run.agent.extraEnv).
+  agent  (main)  -> OpenCode. Holds only the short-lived token, the LLM gateway key, the tokens
+                    of the MCP servers you added (run.agent.extraEnv) and, for a run on an AI
+                    plan, the token of that plan, which it gets from forge.
 
-Whoever starts a run fills in four placeholders and creates the Job:
+Whoever starts a run fills in five placeholders and creates the Job:
   __RUN_ID__      the Job's name. Lowercase letters, digits, dashes; at most 63 characters.
   __AGENT_TYPE__  plan, code, review, or one you added.
   __MODEL__       a model name the LLM gateway offers.
   __TICKET_ID__   the ticket the run belongs to, or nothing.
+  __RUN_CODE__    what forge swaps for the token of an AI plan, or nothing.
 Everything else is filled in here, by Helm, when the chart is installed.
 */}}
 {{- define "agent.job" -}}
@@ -134,6 +136,7 @@ spec:
             {{- end }}
             - name: LLM_API_KEY
               valueFrom: { secretKeyRef: { name: {{ .Values.llm.keySecret.name }}, key: {{ .Values.llm.keySecret.key }} } }
+            - { name: RUN_CODE, value: "__RUN_CODE__" }
             - { name: AGENT_TIMEOUT, value: {{ .Values.run.timeoutSeconds | quote }} }
             - { name: FORGE_API_URL, value: {{ .Values.forge.url | quote }} }
             {{- with .Values.run.agent.extraEnv }}

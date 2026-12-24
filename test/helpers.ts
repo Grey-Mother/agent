@@ -2,8 +2,9 @@
 // that stand in for GitHub, the LLM gateway and forge.
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import type { Dirent } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,12 @@ export interface MockServer {
   close(): Promise<void>;
 }
 
-export type Route = (request: Recorded) => { status?: number; body?: unknown } | undefined;
+export interface Answer {
+  status?: number;
+  body?: unknown;
+}
+
+export type Route = (request: Recorded) => Answer | undefined;
 
 /** An HTTP server that records every request and answers with the first route that returns something. */
 export async function mockServer(...routes: Route[]): Promise<MockServer> {
@@ -181,6 +187,15 @@ export async function captureLog(work: () => Promise<unknown>): Promise<string> 
   }
 
   return logged;
+}
+
+// NOTE: the files in or below `folder` that hold `text`, so a test can say a secret is in none of them
+export function filesWith(folder: string, text: string): string[] {
+  const entries: Dirent[] = readdirSync(folder, { recursive: true, withFileTypes: true });
+  const files: string[] = entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+  const found: string[] = files.filter((file) => readFileSync(file, 'utf8').includes(text));
+
+  return found;
 }
 
 type Check = (value: unknown) => boolean;

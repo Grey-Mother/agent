@@ -1,0 +1,4 @@
+#!/bin/sh
+# NOTE: the shell OpenCode runs the model's commands in: the normal one, without the token of the AI plan
+unset CLAUDE_CODE_OAUTH_TOKEN
+exec /bin/bash "$@"

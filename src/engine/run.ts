@@ -1,10 +1,11 @@
 // Container 2 (main): run OpenCode headless on the task, check the work, report the result.
 // The same code for every agent type; what differs comes from the type's hooks.
-// This container holds the short-lived GitHub token prepare minted and the LLM gateway key.
+// This container holds the short-lived GitHub token prepare minted, the LLM gateway key and, for a run on an AI plan, its token.
 // It never sees the GitHub App key.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentTypeDir, loadSpecificAgent } from './agent-type.ts';
+import { hideToken, hideTokenIn, planProblemOf } from './ai-plan.ts';
 import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
@@ -12,7 +13,7 @@ import { cacheWarning, childEnv, installPromptAndSkills, logMcp, opencodeLogTail
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import { checkForge, isMissed, isTicketPullRequest, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
+import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, OutputDocument, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
@@ -122,21 +123,22 @@ interface Outcome {
   summary: string;
   result?: unknown;
   usage?: OutputDocument['usage'];
+  fallback_reason?: OutputDocument['fallback_reason'];
 }
 
-async function work(agent: AgentType, settings: Settings, startedAt: string): Promise<Outcome> {
+async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string): Promise<Outcome> {
   for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
     if (!value) fail(`${name} is required`);
   }
   const githubToken = (readIfExists(settings.githubTokenFile) ?? '').trim();
-  const env = childEnv(settings, githubToken);
+  const env = childEnv(settings, githubToken, planToken);
   const ctx = createContext(settings, startedAt, env);
   if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, TASK_FILE)})`);
   mkdirSync(settings.outDir, { recursive: true });
 
   await configureGit(settings, env);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], env);
+  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], env, planToken);
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
@@ -145,17 +147,17 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
   const prompt: string = `${ctx.task}\n\n---\n${context}`;
 
-  await preflight(settings);
+  if (!planToken) await preflight(settings);
   if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
-  const run = await runOpenCode(settings, prompt, env, mcpServers);
+  const run = await runOpenCode(settings, prompt, env, mcpServers, planToken);
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);
   const uncached: string = cacheWarning(run.usage);
   if (uncached) log(uncached);
-  if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt);
+  if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt, planToken);
 
   let runError = '';
   if (run.timedOut) {
@@ -179,11 +181,13 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
     checkError = err instanceof Fatal ? err.message : errorMessage(err);
   }
 
-  const base: Pick<Outcome, 'summary' | 'usage'> = { summary: run.summary, usage: run.usage };
+  const problem: OutputDocument['fallback_reason'] = planToken ? planProblemOf(run) : undefined;
+  const base: Pick<Outcome, 'summary' | 'usage' | 'fallback_reason'> = { summary: run.summary, usage: run.usage, ...(problem && { fallback_reason: problem }) };
   // NOTE: what the run made is saved in forge first; the result then names it, where forge reads it: result.artifacts.
   // A run that failed hands over nothing: a plan cut short by the timeout must not become the ticket's plan
   const made: RunArtifact[] = runError ? [] : (checked?.artifacts ?? []);
-  const saved: Saved = await saveMade(settings, made);
+  const safe: RunArtifact[] = hideTokenIn(planToken, made);
+  const saved: Saved = await saveMade(settings, safe);
   const result: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, saved.artifacts);
   if (runError) {
     // The run failed, but still report what got done (for example pull requests already opened).
@@ -194,7 +198,11 @@ async function work(agent: AgentType, settings: Settings, startedAt: string): Pr
   if (saved.error) return { ...base, status: 'failed', error: saved.error, message: saved.error, result };
 
   const shown = agent.show?.(ctx, checked.result);
-  if (shown) process.stdout.write(`${shown.trimEnd()}\n`);
+  if (shown) {
+    const text: string = hideToken(planToken, shown.trimEnd());
+    process.stdout.write(`${text}\n`);
+  }
+
   const status = checked.status ?? 'succeeded';
   return {
     ...base,
@@ -220,13 +228,19 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
   const agent = await loadSpecificAgent(settings);
 
   let outcome: Outcome;
+  let planToken: string = '';
   try {
-    outcome = await work(agent, settings, startedAt);
+    if (settings.runCode) planToken = await fetchPlanToken(settings);
+    outcome = await work(agent, settings, startedAt, planToken);
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
-    if (!(err instanceof Fatal)) log(`ERROR: ${errorMessage(err)}`);
-    outcome = { status: 'failed', error: message, message, summary: '' };
+    const details: string = hideToken(planToken, errorMessage(err));
+    const reason: Outcome['fallback_reason'] = err instanceof NoPlanToken ? 'no_token' : undefined;
+    if (!(err instanceof Fatal)) log(`ERROR: ${details}`);
+    outcome = { status: 'failed', error: message, message, summary: '', ...(reason && { fallback_reason: reason }) };
   }
+
+  outcome = hideTokenIn(planToken, outcome);
 
   // One output document, the same shape for every agent type.
   const document: OutputDocument = {
@@ -240,6 +254,7 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
     summary: outcome.summary,
     ...(outcome.result != null && { result: outcome.result }),
     ...(outcome.usage && { usage: outcome.usage }),
+    ...(outcome.fallback_reason && { fallback_reason: outcome.fallback_reason }),
     started_at: startedAt,
     finished_at: new Date().toISOString(),
   };

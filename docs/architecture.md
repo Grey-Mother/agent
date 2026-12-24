@@ -19,9 +19,11 @@ The same six stages happen for every run.
    the repositories, copies the organization docs into the workspace, and exits.
 4. **The agent container starts.** It installs the system prompt, the agent type's skills and
    permission rules into OpenCode, checks that the LLM gateway answers and offers the model,
-   and reports the run as `running` to forge.
+   and reports the run as `running` to forge. A run with a run code swaps it for the token
+   of the ticket creator's AI plan instead, and never calls the gateway.
 5. **OpenCode does the work.** It asks the model what to do, runs the tool the model picked,
-   sends the result back, and repeats until the task is done or the timeout hits.
+   sends the result back, and repeats until the task is done or the timeout hits. When an AI plan
+   cannot pay, the run fails and says why, and forge starts a new run on the gateway.
 6. **The work is checked and reported.** A check written for the agent type looks at what
    really exists. The engine saves what the run made (a plan, for example) in forge as
    artifacts, builds the [output document](output.md), prints it, and reports it to forge,
@@ -36,9 +38,9 @@ shell commands. So the key lives in a container that finishes before the model s
 | | prepare (init container) | agent (main container) |
 |---|---|---|
 | Does | Gets the instructions, mints tokens, clones, exits | Runs OpenCode, checks the result, saves artifacts, reports |
-| Holds | The GitHub App private key | A 1-hour GitHub token for this run, and the LLM gateway key |
+| Holds | The GitHub App private key | A 1-hour GitHub token for this run, the LLM gateway key and, for a run on an AI plan, the plan's token |
 | Never has | The LLM gateway key. No model runs here | The GitHub App key. Any Kubernetes access |
-| Talks to | GitHub, forge | The LLM gateway, GitHub, forge, public HTTPS |
+| Talks to | GitHub, forge | The LLM gateway or Claude, GitHub, forge, public HTTPS |
 | Default size | 0.25 CPU, up to 1 GiB | 1 CPU, up to 6 GiB, 45 minutes |
 
 This is also why prepare, and not the agent container, gets the instructions: for the code
@@ -90,6 +92,14 @@ OpenCode runs headless: one command, no screen, no person. It starts, works and 
 code, which is the shape of a Kubernetes Job. It speaks the OpenAI-compatible API, so it is not
 tied to one model vendor. Its version is pinned in the Dockerfile.
 
+For a run on an AI plan, OpenCode's built-in provider `claude-agent` starts Claude Code, which is
+in the image too and calls Claude with the plan's token. OpenCode still runs the tools. Only the text
+of the error tells a refused token from a reached limit, so `src/engine/ai-plan.ts` knows Claude
+Code's own words. Its version is pinned; try those texts again before you raise it.
+
+On a plan, OpenCode runs the model's commands in `shell/bash`, a script that removes the plan's token and
+starts the normal shell.
+
 The engine writes OpenCode's config at system level (`/etc/opencode`), so that a config file
 inside a cloned repository cannot loosen it. Rules for every agent type: no questions, no web
 fetch or search, no `sudo`, no files outside the workspace except `/tmp` and the package cache.
@@ -108,6 +118,7 @@ scripts/create-job.sh          the launcher's core with bash and kubectl only, f
 src/engine/                    the shared engine
 agents/<type>/agent.ts         the hooks of one agent type
 agents/<type>/system-prompt.md its standing instructions for a run that gets none from forge
+shell/bash                     the shell of the model's commands
 chart/agent/                   the Helm chart, including the Job template
 api/forge-api.openapi.yaml     forge contract
 ```

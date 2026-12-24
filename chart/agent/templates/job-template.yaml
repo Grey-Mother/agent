@@ -5,7 +5,7 @@
 {{- fail "run.timeoutSeconds must be lower than run.activeDeadlineSeconds, so the run can still report its result" }}
 {{- end }}
 # The contract with whoever starts runs: read job.yaml, fill in __RUN_ID__, __AGENT_TYPE__,
-# __MODEL__ and __TICKET_ID__, create the Job. See docs/job-template.md.
+# __MODEL__, __TICKET_ID__ and __RUN_CODE__, create the Job. See docs/job-template.md.
 apiVersion: v1
 kind: ConfigMap
 metadata:

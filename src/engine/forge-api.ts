@@ -3,11 +3,12 @@
 //   GET   /v1/tickets/{ticketId}/runs/{runId}/instructions  who the agent is and what to do in this run
 //   GET   /v1/artifacts/{artifactId}                        the content of an artifact of the ticket
 //   POST  /v1/artifacts                                     save something the run made, with its content
+//   GET   /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/claude  the token of the AI plan, for a run with a run code
 //   PATCH /v1/tickets/{ticketId}/runs/{runId}               {"status": "running"}, then the output document,
 //                                                           whose result.artifacts forge attaches to the ticket
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
 // remembering to make them.
-import { fail, log } from './log.ts';
+import { Fatal, fail, log } from './log.ts';
 import { isListOf, isRecord, isSucceeded, isText } from './output.ts';
 import { MODEL } from './settings.ts';
 import type { OutputDocument, RunArtifact, RunStatus, TicketPullRequest } from './types.ts';
@@ -65,6 +66,7 @@ const MAX_ARTIFACT_CONTENT: number = 1048576;
 const ARTIFACT_ID: RegExp = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 // NOTE: what forge asks an agent to send as the user who makes a request; the run routes take no user
 const AGENT_USER: Record<string, string> = { 'X-User-Id': '*' };
+const RUN_CODE_HEADER: string = 'X-Run-Code';
 // NOTE: the answers of a run report that are followed by one more report
 const BAD_REQUEST: number = 400;
 const NOT_FOUND: number = 404;
@@ -81,6 +83,17 @@ export function checkForge(settings: Settings): void {
 }
 
 // NOTE: every call carries the run's ID as X-Request-Id: forge requires it, and its logs follow a run by it
+// NOTE: an answer to a run code can hold the token of the AI plan, so only its status is told
+async function describeFailure(res: Response, headers: Record<string, string>): Promise<string> {
+  const status: string = `HTTP ${res.status}`;
+  if (RUN_CODE_HEADER in headers) return status;
+
+  const text: string = await res.text();
+  const failure: string = `${status}: ${text.slice(0, 300)}`;
+
+  return failure;
+}
+
 async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}, attempts: number = ATTEMPTS): Promise<Response> {
   const url = `${settings.forgeApiUrl}${path}`;
   let lastError = '';
@@ -99,7 +112,7 @@ async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', pat
       });
       // A 4xx will not get better by trying again.
       if (res.status < 500) return res;
-      lastError = `HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`;
+      lastError = await describeFailure(res, headers);
     } catch (err) {
       lastError = (err as Error).message;
     }
@@ -228,6 +241,26 @@ export async function fetchInstructions(settings: Settings): Promise<RunInstruct
   if (listed > MAX_TICKET_ARTIFACTS) fail(`forge GET ${path} lists ${listed} artifacts for the ticket; a ticket holds at most ${MAX_TICKET_ARTIFACTS}`);
 
   return instructions;
+}
+
+// NOTE: forge has no token to give, so the plan cannot pay for this run
+export class NoPlanToken extends Fatal {}
+
+export async function fetchPlanToken(settings: Settings): Promise<string> {
+  const path: string = `${runPath(settings)}/ai-credentials/claude`;
+
+  log(`forge: GET ${path}`);
+
+  const res: Response = await request(settings, 'GET', path, undefined, { [RUN_CODE_HEADER]: settings.runCode });
+  const text: string = await res.text();
+  const body: unknown = parseJson(text);
+  const token: unknown = isRecord(body) ? body.token : undefined;
+  const refusal: string = `forge gave no token of the AI plan (HTTP ${res.status})`;
+
+  if (res.status === NOT_FOUND) throw new NoPlanToken(refusal);
+  if (!res.ok || !isText(token)) return fail(refusal);
+
+  return token;
 }
 
 /** The content of an artifact of the ticket: a plan's Markdown, a design, a data set, or a link. */

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for the OpenCode CLI in tests. It does what a model would have done for the
 // scenario named in FAKE_OPENCODE_SCENARIO, and prints OpenCode's NDJSON events.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const scenario = process.env.FAKE_OPENCODE_SCENARIO ?? 'ok';
@@ -14,6 +14,9 @@ if (process.env.FAKE_OPENCODE_RECORD) {
   writeFileSync(process.env.FAKE_OPENCODE_RECORD, JSON.stringify({ argv: process.argv.slice(2), prompt, cwd: process.cwd(), env: { ...process.env } }));
 }
 
+if (process.env.FAKE_OPENCODE_STARTS) appendFileSync(process.env.FAKE_OPENCODE_STARTS, `${JSON.stringify({ argv: process.argv.slice(2), env: { ...process.env } })}\n`);
+if (process.env.FAKE_STDERR) console.error(process.env.FAKE_STDERR);
+
 emit({ type: 'step_start', part: {} });
 emit({ type: 'tool_use', part: { tool: 'shell', state: { input: { command: 'ls' } } } });
 // For a run with MCP servers: one call of an MCP tool, and what OpenCode's own log says about a server.
@@ -22,6 +25,21 @@ if (process.env.FAKE_OPENCODE_LOG) {
   const logDir = join(process.env.HOME, '.local', 'share', 'opencode', 'log');
   mkdirSync(logDir, { recursive: true });
   writeFileSync(join(logDir, 'opencode.log'), process.env.FAKE_OPENCODE_LOG);
+}
+
+// NOTE: OpenCode runs the model's command as <shell> -c <command>, with its own environment
+if (process.env.FAKE_COMMAND) {
+  const { shell = '/bin/bash' } = JSON.parse(readFileSync(process.env.OPENCODE_CONFIG, 'utf8'));
+  const { stdout, status } = spawnSync(shell, ['-c', process.env.FAKE_COMMAND], { encoding: 'utf8' });
+  emit({ type: 'tool_use', part: { tool: 'shell', state: { status: 'completed', input: { command: process.env.FAKE_COMMAND }, output: stdout, metadata: { exit: status } } } });
+}
+
+if (process.env.FAKE_PLAN_ERROR) {
+  mkdirSync('_output', { recursive: true });
+  writeFileSync('_output/plan.md', '## Goal\nAdd an ord');
+  writeFileSync('_output/plan.json', process.env.FAKE_PLAN_JSON);
+  emit({ type: 'error', error: { type: 'provider.unknown', message: process.env.FAKE_PLAN_ERROR } });
+  process.exit(1);
 }
 
 switch (scenario) {

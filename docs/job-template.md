@@ -8,7 +8,7 @@ So the Helm chart publishes the template as a ConfigMap, and starting a run is t
 
 1. Read the key `job.yaml` of the ConfigMap `agent-job-template`, in the namespace the chart
    is installed in.
-2. Replace four placeholders.
+2. Replace five placeholders.
 3. Create the Job in that namespace.
 
 The launcher in this repository (`src/launch.ts`) does exactly this. In a software factory a
@@ -32,14 +32,19 @@ scripts/create-job.sh plan --task "..." --dry-run      # print the Job; create n
 | `__AGENT_TYPE__` | `plan`, `code`, `review`, or a type you added | `^[a-z][a-z0-9-]*$` |
 | `__MODEL__` | A model name the LLM gateway offers. The ConfigMap's key `default-model` holds the chart's `llm.defaultModel`, which is `claude-opus-5-5` unless you changed it | `^[A-Za-z0-9][A-Za-z0-9._:/@-]*$` |
 | `__TICKET_ID__` | The ticket the run belongs to, as forge knows it: the ticket's UUID. Empty for a run without one | `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`, or empty |
+| `__RUN_CODE__` | The `run_code` of forge's request for the run, which the pod swaps for the token of an AI plan ([forge-api.md](forge-api.md#on-a-persons-ai-plan)). Empty for a run on the LLM gateway, and so for every run started by hand | `^([0-9a-f]{64})?$` |
 
 The values are pasted into YAML as text. **Check them against these patterns before you
-replace**, so that no value can change the structure of the Job. `renderJob` in
+replace**, so that no value can change the structure of the Job. Never print a run code, also not
+in the error for a malformed one: until its run reports `running`, it opens a person's token. The
+template has it once, in the environment of the `agent` container. `renderJob` in
 `src/engine/job-template.ts` is a reference implementation.
 
 Everything else in the template (the image tag, the gateway address, limits, the address of
 forge) was filled in by Helm when the chart was installed. A new limit, mount or environment
-variable reaches the cluster with a chart upgrade. Whoever starts runs is not redeployed.
+variable reaches the cluster with a chart upgrade. Whoever starts runs is not redeployed,
+except for a new placeholder: a controller that does not know `__RUN_CODE__` refuses the template, so
+upgrade it before this chart.
 
 ## The run's input
 

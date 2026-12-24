@@ -80,6 +80,9 @@ export interface Usage {
   errors: number;
 }
 
+// NOTE: forge had no token to give, Claude did not take it, or the plan reached its limit
+export type FallbackReason = 'no_token' | 'refused' | 'limit';
+
 /** What every run produces, whatever its agent type. Without forge it is also the next agent's input. */
 export interface OutputDocument {
   version: 1;
@@ -96,6 +99,8 @@ export interface OutputDocument {
   result?: unknown;
   /** Left out when the model never ran. */
   usage?: Usage;
+  /** Why the ticket creator's AI plan could not pay for the run; left out when that is not why it failed. */
+  fallback_reason?: FallbackReason;
   started_at: string;
   finished_at: string;
 }

@@ -29,7 +29,7 @@ export function newRunId(agentType: string, now = new Date()): string {
 }
 
 /**
- * Fills the template's four placeholders. Every value is checked first: they are pasted into
+ * Fills the template's five placeholders. Every value is checked first: they are pasted into
  * YAML as text, so nothing that could change the document's structure may get through.
  */
 export function renderJob(template: string, values: RunValues): string {
@@ -41,7 +41,9 @@ export function renderJob(template: string, values: RunValues): string {
     .replaceAll('__RUN_ID__', values.runId)
     .replaceAll('__AGENT_TYPE__', values.agentType)
     .replaceAll('__MODEL__', values.model)
-    .replaceAll('__TICKET_ID__', values.ticketId);
+    .replaceAll('__TICKET_ID__', values.ticketId)
+    // NOTE: only forge gives out run codes, so a run started by hand has none
+    .replaceAll('__RUN_CODE__', '');
   const left = /__[A-Z][A-Z0-9_]*__/.exec(rendered);
   if (left) fail(`the Job template has a placeholder this launcher does not know: ${left[0]}`);
   return rendered;

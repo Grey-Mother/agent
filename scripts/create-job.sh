@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start one agent run with nothing but bash and kubectl: read the Job template the Helm chart
-# published, fill in its four placeholders, create the Job. This is docs/job-template.md as a
+# published, fill in its five placeholders, create the Job. This is docs/job-template.md as a
 # script, for testing a cluster by hand and as a reference for whoever writes a controller.
 # The launcher (src/launch.ts) does the same from Node and has a few more input options.
 set -euo pipefail
@@ -108,12 +108,13 @@ fi
 [ -n "$MODEL" ] || die 'no model: pass --model, or set llm.defaultModel in the Helm chart'
 check 'model name' "$MODEL" '^[A-Za-z0-9][A-Za-z0-9._:/@-]*$'
 
-# 2. Replace the four placeholders.
+# 2. Replace the five placeholders. Only forge gives out run codes, so a run started by hand has none.
 job=$(printf '%s\n' "$template" | sed \
   -e "s|__RUN_ID__|$RUN_ID|g" \
   -e "s|__AGENT_TYPE__|$AGENT_TYPE|g" \
   -e "s|__MODEL__|$MODEL|g" \
-  -e "s|__TICKET_ID__|$TICKET|g")
+  -e "s|__TICKET_ID__|$TICKET|g" \
+  -e "s|__RUN_CODE__||g")
 left=$(printf '%s\n' "$job" | grep -oE '__[A-Z][A-Z0-9_]*__' | head -n 1 || true)
 [ -z "$left" ] || die "the Job template has a placeholder this script does not know: $left"
 
