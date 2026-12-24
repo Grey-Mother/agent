@@ -1,33 +1,36 @@
-{{- /* One ConfigMap per agent type that has overrides. ConfigMaps are flat, so a skill travels
-       as the key skill.<id>.md; the engine turns it back into skills/<id>/SKILL.md. The MCP servers travel as
-       the key mcp.json. */ -}}
-{{- range $type, $agent := .Values.agents }}
-{{- if not (regexMatch "^[a-z][a-z0-9-]*$" $type) }}
-{{- fail (printf "agents.%s: an agent type is lowercase letters, digits and dashes" $type) }}
-{{- end }}
+{{- /* One ConfigMap per agent type that has overrides: agent-<type>. With several organizations,
+       one per agent type and organization, agent-<type>.<organization>: what agents.<type> sets
+       for every organization, with what organizations.<organization>.agents.<type> sets for that
+       one over it. The dot keeps the names apart: a type and a login may both have dashes, and
+       neither a dot. A run mounts only its own organization's. */ -}}
+{{- $organizations := include "agent.githubOrganizations" . | fromJsonArray }}
+{{- $shared := .Values.agents | default dict }}
+{{- range $type, $agent := $shared }}
 {{- if and $agent.mcpServers (not (kindIs "map" $agent.mcpServers)) }}
 {{- fail (printf "agents.%s.mcpServers: a map of MCP servers by name" $type) }}
 {{- end }}
-{{- if or $agent.systemPrompt $agent.skills $agent.mcpServers }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: agent-{{ $type }}
-  labels:
-    {{- include "agent.labels" $ | nindent 4 }}
-data:
-  {{- with $agent.systemPrompt }}
-  system-prompt.md: {{ . | quote }}
-  {{- end }}
-  {{- with $agent.mcpServers }}
-  mcp.json: {{ toJson . | quote }}
-  {{- end }}
-  {{- range $id, $skill := $agent.skills }}
-  {{- if not (regexMatch "^[a-z0-9][a-z0-9._-]*$" $id) }}
-  {{- fail (printf "agents.%s.skills.%s: a skill id is lowercase letters, digits, dots and dashes" $type $id) }}
-  {{- end }}
-  skill.{{ $id }}.md: {{ $skill | quote }}
-  {{- end }}
+{{- end }}
+{{- if not $organizations }}
+{{- range $type, $agent := $shared }}
+{{- include "agent.typeConfigMap" (dict "root" $ "name" (printf "agent-%s" $type) "type" $type "systemPrompt" $agent.systemPrompt "skills" $agent.skills "mcpServers" $agent.mcpServers) }}
+{{- end }}
+{{- else }}
+{{- range $organization := $organizations }}
+{{- $own := (get ($.Values.organizations | default dict) $organization | default dict).agents | default dict }}
+{{- range $type := concat (keys $shared) (keys $own) | uniq | sortAlpha }}
+{{- $everyone := get $shared $type | default dict }}
+{{- $mine := get $own $type | default dict }}
+{{- if and $mine.mcpServers (not (kindIs "map" $mine.mcpServers)) }}
+{{- fail (printf "organizations.%s.agents.%s.mcpServers: a map of MCP servers by name" $organization $type) }}
+{{- end }}
+{{- /* By name, the organization's own first: a server or a skill is taken whole, never mixed from both. */}}
+{{- $servers := dict }}
+{{- range $name, $server := $everyone.mcpServers | default dict }}{{- $_ := set $servers $name $server }}{{- end }}
+{{- range $name, $server := $mine.mcpServers | default dict }}{{- $_ := set $servers $name $server }}{{- end }}
+{{- $skills := dict }}
+{{- range $id, $skill := $everyone.skills | default dict }}{{- $_ := set $skills $id $skill }}{{- end }}
+{{- range $id, $skill := $mine.skills | default dict }}{{- $_ := set $skills $id $skill }}{{- end }}
+{{- include "agent.typeConfigMap" (dict "root" $ "name" (printf "agent-%s.%s" $type $organization) "type" $type "systemPrompt" ($mine.systemPrompt | default $everyone.systemPrompt) "skills" $skills "mcpServers" $servers) }}
+{{- end }}
 {{- end }}
 {{- end }}

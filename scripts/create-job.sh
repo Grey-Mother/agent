@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start one agent run with nothing but bash and kubectl: read the Job template the Helm chart
-# published, fill in its five placeholders, create the Job. This is docs/job-template.md as a
+# published, fill in its placeholders, create the Job. This is docs/job-template.md as a
 # script, for testing a cluster by hand and as a reference for whoever writes a controller.
 # The launcher (src/launch.ts) does the same from Node and has a few more input options.
 set -euo pipefail
@@ -26,6 +26,8 @@ Options:
   --from <run-id>          give this run the output of an earlier run, read from its pod log
   --input <file>           the same, from a saved output document
   --ticket <id>            the ticket this run belongs to
+  --org <login>            the GitHub organization the run works in. Needed where the chart has
+                           several (github.organizations), refused elsewhere
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel)
   --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created
@@ -42,7 +44,7 @@ die() {
   exit 1
 }
 
-AGENT_TYPE='' TASK='' TASK_FILE='' FROM='' INPUT='' TICKET='' MODEL='' RUN_ID=''
+AGENT_TYPE='' TASK='' TASK_FILE='' FROM='' INPUT='' TICKET='' ORG='' MODEL='' RUN_ID=''
 NAMESPACE=${AGENT_NAMESPACE:-grey-mother}
 CONTEXT='' TEMPLATE_FILE='' FOLLOW=1 DRY_RUN=0
 
@@ -62,6 +64,7 @@ while [ $# -gt 0 ]; do
     --from) FROM=$2 ;;
     --input) INPUT=$2 ;;
     --ticket) TICKET=$2 ;;
+    --org) ORG=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]') ;;
     --model) MODEL=$2 ;;
     --run-id) RUN_ID=$2 ;;
     -n | --namespace) NAMESPACE=$2 ;;
@@ -95,6 +98,7 @@ check() { # <what> <value> <pattern>
 check 'agent type' "$AGENT_TYPE" '^[a-z][a-z0-9-]*$'
 check 'run id' "$RUN_ID" '^[a-z0-9][a-z0-9-]{0,62}$'
 [ -z "$TICKET" ] || check 'ticket id' "$TICKET" '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
+[ -z "$ORG" ] || check 'organization' "$ORG" '^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$'
 
 # 1. Read the Job template.
 if [ -n "$TEMPLATE_FILE" ]; then
@@ -108,12 +112,19 @@ fi
 [ -n "$MODEL" ] || die 'no model: pass --model, or set llm.defaultModel in the Helm chart'
 check 'model name' "$MODEL" '^[A-Za-z0-9][A-Za-z0-9._:/@-]*$'
 
-# 2. Replace the five placeholders. Only forge gives out run codes, so a run started by hand has none.
+# 2. Replace the placeholders. __GITHUB_ORG__ is only in the template of a chart with several
+# organizations: such a template needs --org, and any other refuses it.
+# Only forge gives out run codes, so a run started by hand has none.
+case $template in
+  *__GITHUB_ORG__*) [ -n "$ORG" ] || die 'the Job template is for several GitHub organizations: name the one this run works in (--org <login>)' ;;
+  *) [ -z "$ORG" ] || die 'the Job template is for one GitHub organization, so --org would have no effect: leave it out, or set github.organizations in the Helm chart' ;;
+esac
 job=$(printf '%s\n' "$template" | sed \
   -e "s|__RUN_ID__|$RUN_ID|g" \
   -e "s|__AGENT_TYPE__|$AGENT_TYPE|g" \
   -e "s|__MODEL__|$MODEL|g" \
   -e "s|__TICKET_ID__|$TICKET|g" \
+  -e "s|__GITHUB_ORG__|$ORG|g" \
   -e "s|__RUN_CODE__||g")
 left=$(printf '%s\n' "$job" | grep -oE '__[A-Z][A-Z0-9_]*__' | head -n 1 || true)
 [ -z "$left" ] || die "the Job template has a placeholder this script does not know: $left"

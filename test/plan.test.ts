@@ -484,6 +484,66 @@ test('plan: the log names the MCP servers, counts their calls and says what went
   }
 });
 
+test('prepare: a ticket of the organization the run has the GitHub App of starts, whatever the letters of its name', async () => {
+  const box = planSandbox();
+  instructions = forgeInstructions(TASK, { organization: 'ACME' });
+  await prepare(box.settings());
+  assert.equal(readFileSync(join(box.dir, 'meta', 'owner'), 'utf8'), 'acme');
+  assert.equal(JSON.parse(readFileSync(join(box.dir, 'meta', 'ticket.json'), 'utf8')).organization, 'ACME');
+  assert.ok(existsSync(join(box.dir, 'token', 'token')));
+});
+
+test('prepare: a ticket of another organization stops the run before any token is minted, and forge is told', async () => {
+  const box = planSandbox();
+  instructions = forgeInstructions(TASK, { organization: 'other-org' });
+  github.requests.length = 0;
+  forge.requests.length = 0;
+  await assert.rejects(prepare(box.settings()), /the ticket belongs to the organization 'other-org', but this run has the GitHub App of 'acme'/);
+  assert.deepEqual(github.requests, []);
+  assert.ok(!existsSync(join(box.dir, 'token', 'token')));
+  const reports = forge.requests.filter((r) => r.method === 'PATCH');
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]?.body.status, 'failed');
+  assert.match(reports[0]?.body.error, /^prepare failed: the ticket belongs to the organization 'other-org'/);
+});
+
+test('prepare: with several organizations, a GitHub App Secret without org is the one of the organization the run was started for', async () => {
+  const box = planSandbox({ GITHUB_ORG: 'acme' });
+  rmSync(join(box.dir, 'github-app', 'org'));
+  instructions = forgeInstructions(TASK, { organization: 'acme' });
+  github.requests.length = 0;
+  await prepare(box.settings());
+  assert.equal(readFileSync(join(box.dir, 'meta', 'owner'), 'utf8'), 'acme');
+  assert.ok(github.requests.some((r) => r.path === '/orgs/acme/installation'));
+});
+
+test('prepare: with several organizations, a ticket forge names no organization for stops the run before any token is minted', async () => {
+  const box = planSandbox({ GITHUB_ORG: 'acme' });
+  instructions = forgeInstructions(TASK);
+  github.requests.length = 0;
+  forge.requests.length = 0;
+  await assert.rejects(prepare(box.settings()), /forge did not say which organization the ticket belongs to, so it cannot be checked against 'acme'/);
+  assert.deepEqual(github.requests, []);
+  assert.ok(!existsSync(join(box.dir, 'token', 'token')));
+  assert.deepEqual(calls(), [`GET ${RUN_PATH}/instructions`, `PATCH ${RUN_PATH} failed`]);
+});
+
+test('prepare: with several organizations and no forge, a run works in the organization it was started for', async () => {
+  const box = planSandbox({ GITHUB_ORG: 'acme', FORGE_API_URL: '' });
+  await prepare(box.settings());
+  assert.equal(readFileSync(join(box.dir, 'meta', 'owner'), 'utf8'), 'acme');
+  assert.ok(existsSync(join(box.dir, 'token', 'token')));
+});
+
+test('prepare: a GitHub App Secret of another organization than the run was started for stops the run before forge is asked', async () => {
+  const box = planSandbox({ GITHUB_ORG: 'other-org' });
+  github.requests.length = 0;
+  forge.requests.length = 0;
+  await assert.rejects(prepare(box.settings()), /this run was started for the organization 'other-org', but the GitHub App Secret mounted at .* is the one of 'acme'/);
+  assert.deepEqual(github.requests, []);
+  assert.deepEqual(forge.requests.filter((r) => r.method === 'GET'), []);
+});
+
 test('prepare: a failure is reported to forge as a failed run, because the agent container never starts', async () => {
   const box = planSandbox();
   writeFileSync(join(box.dir, 'input', 'task'), '   ');
