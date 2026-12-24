@@ -22,6 +22,8 @@ export interface ArtifactReference {
 
 // NOTE: the ticket in the instructions' context, with the fields the engine reads
 export interface InstructionsTicket {
+  // NOTE: the GitHub organization the ticket belongs to; a forge that works with one organization may send none
+  organization?: string;
   repositories: string[];
   pull_requests?: TicketPullRequest[];
   artifacts?: ArtifactReference[];
@@ -178,6 +180,7 @@ function isArtifactReference(value: unknown): value is ArtifactReference {
 function isInstructionsTicket(value: unknown): value is InstructionsTicket {
   const ticket: boolean =
     isRecord(value) &&
+    isOptionalText(value.organization) &&
     isListOf(value.repositories, isText) &&
     isOptionalListOf(value.pull_requests, isTicketPullRequest) &&
     isOptionalListOf(value.artifacts, isArtifactReference);

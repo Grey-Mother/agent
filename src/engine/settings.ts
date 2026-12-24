@@ -35,6 +35,12 @@ export interface Settings {
   runInputDir: string;
   /** Secret github-app: app-id, private-key.pem, org. Mounted in prepare only. */
   githubAppDir: string;
+  /**
+   * The GitHub organization this run was started for: its login in lower case. Set only where
+   * the chart has several organizations, from the Job template's __GITHUB_ORG__, which also
+   * picks the Secret mounted at githubAppDir. Empty with one organization.
+   */
+  githubOrg: string;
   /** The short-lived token the agent container uses. On a memory-backed volume. */
   githubTokenFile: string;
   githubHost: string;
@@ -77,6 +83,8 @@ export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const TICKET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 // NOTE: a model name goes into the Job's YAML, OpenCode's arguments and the log, so it is one plain word
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
+// NOTE: a GitHub login in lower case: it names the organization's Secrets and ConfigMaps in the Job
+export const GITHUB_ORG = /^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$/;
 
 const builtInAgents = resolve(dirname(fileURLToPath(import.meta.url)), '../../agents');
 
@@ -95,6 +103,8 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   if (ticketId && !TICKET_ID.test(ticketId)) fail(`invalid TICKET_ID '${ticketId}'`);
   const githubHost = get('GITHUB_HOST', 'github.com');
   if (!HOST.test(githubHost)) fail(`invalid GITHUB_HOST '${githubHost}'`);
+  const githubOrg = get('GITHUB_ORG');
+  if (githubOrg && !GITHUB_ORG.test(githubOrg)) fail(`invalid GITHUB_ORG '${githubOrg}' (a GitHub login in lower case)`);
 
   let llmModelOptions: Record<string, unknown> = {};
   const rawOptions = get('LLM_MODEL_OPTIONS');
@@ -129,6 +139,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     contextSrcDir: get('CONTEXT_SRC_DIR', '/context'),
     runInputDir: get('INPUT_DIR', '/input'),
     githubAppDir: get('GITHUB_APP_DIR', '/secrets/github-app'),
+    githubOrg,
     githubTokenFile: get('GITHUB_TOKEN_FILE', '/secrets/github/token'),
     githubHost,
     githubApiUrl: get('GITHUB_API_URL', githubHost === 'github.com' ? 'https://api.github.com' : `https://${githubHost}/api/v3`),

@@ -160,6 +160,7 @@ nothing to install. Finished runs are kept for 24 hours:
 | Add a skill (a recipe the agent opens when a task calls for it) | Set `agents.<type>.skills.<id>` | No |
 | Connect an MCP server (extra tools for the agent) | Set `agents.<type>.mcpServers.<name>`, and pass its token from a Secret with `run.agent.extraEnv`. See the comments in [values.yaml](chart/agent/values.yaml). After the run, the `MCP calls:` line in the pod log says how often the agent used each server, and an `MCP warning:` line what went wrong with one | No |
 | Give agents your architecture notes and conventions | Set `context.<name>.md` | No |
+| Work in more than one GitHub organization | Set `github.organizations` and create a GitHub App Secret per organization. See [Several GitHub organizations](#several-github-organizations) | No |
 | Use another model | The default is `claude-opus-5-5`. With forge: set the `model` in forge's pipeline file, which wins. Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
 | Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent/tags:<version>` and set `image.repository` and `image.tag` | Yes |
 | Add an agent type | Add `agents/<type>/` ([docs/agent-types.md](docs/agent-types.md)) | Yes |
@@ -175,6 +176,60 @@ helm upgrade agent oci://ghcr.io/grey-mother/charts/agent -n grey-mother -f valu
 ```
 
 The next run uses the new text. [examples/skills/](examples/skills/) has a skill to start from.
+
+### Several GitHub organizations
+
+One install can work in several GitHub organizations, each with its own GitHub App. A run
+works in exactly one: the one its ticket belongs to in forge, or the one you name with `--org`.
+
+1. Create a GitHub App in each organization, as in the quick start, and one Secret per
+   organization, named `github-app-<login>` with the login in lower case:
+
+   ```bash
+   kubectl -n grey-mother create secret generic github-app-acme \
+     --from-literal=app-id=123456 \
+     --from-literal=org=Acme \
+     --from-file=private-key.pem=./acme-app.private-key.pem
+   ```
+
+2. List the organizations, and set what each has of its own:
+
+   ```yaml
+   github:
+     organizations: [acme, acme-labs]
+   organizations:
+     acme:
+       context:
+         architecture.md: |
+           # How acme's services fit together ...
+       agents:
+         plan:
+           mcpServers:
+             acme-docs:
+               type: remote
+               url: https://mcp.acme.example/mcp
+               headers: { Authorization: "Bearer {env:ACME_DOCS_TOKEN}" }
+   ```
+
+   `agents` and `context` at the top level are then for every organization, and those under
+   `organizations.<login>` for that one alone. Where both name the same MCP server, skill or
+   doc, a run gets its organization's. `acme-labs` above has nothing of its own.
+
+3. Put the tokens of an organization's own MCP servers in the Secret `agent-env-<login>`, one
+   key per environment variable. Only that organization's runs get them:
+
+   ```bash
+   kubectl -n grey-mother create secret generic agent-env-acme \
+     --from-literal=ACME_DOCS_TOKEN=...
+   ```
+
+   Keep such a token out of `run.agent.extraEnv`, which every organization's runs get.
+
+The Job template then has a fifth placeholder, `__GITHUB_ORG__`
+([docs/job-template.md](docs/job-template.md)). Upgrade forge and forge-controller to versions
+that know organizations before you set `github.organizations`: an older forge-controller stops
+on the placeholder. A run stops before it mints any token when its ticket belongs to another
+organization than the one it was started for.
 
 ## Limits and guardrails
 
@@ -267,7 +322,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ### Starting a test run with kubectl only
 
 [scripts/create-job.sh](scripts/create-job.sh) starts a run the way a controller would: it reads
-the Job template from the ConfigMap `agent-job-template`, fills in the four placeholders and
+the Job template from the ConfigMap `agent-job-template`, fills in its placeholders and
 creates the Job. It needs only bash and `kubectl`, so it also tests a cluster where the chart is
 installed without Node.js on your machine.
 

@@ -33,6 +33,9 @@ Options:
   --context-repo org/name  with --repo: a repository the agent may only read (repeatable)
   --pr <url>               review without a code run: this pull request (repeatable)
   --ticket <id>            the ticket this run belongs to
+  --org <login>            the GitHub organization the run works in. Needed only where the chart
+                           has several (github.organizations): the run then gets that
+                           organization's GitHub App, docs and MCP servers
   --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel,
@@ -148,6 +151,7 @@ async function main(): Promise<void> {
       'context-repo': { type: 'string', multiple: true },
       pr: { type: 'string', multiple: true },
       ticket: { type: 'string' },
+      org: { type: 'string' },
       'run-id': { type: 'string' },
       model: { type: 'string' },
       namespace: { type: 'string', short: 'n' },
@@ -185,7 +189,9 @@ async function main(): Promise<void> {
   const runId = values['run-id'] ?? newRunId(agentType);
   const { template, defaultModel } = loadTemplate(values['template-file']);
   const model = values.model || defaultModel || DEFAULT_LLM_MODEL;
-  const job = renderJob(template, { runId, agentType, model, ticketId: values.ticket ?? '' });
+  // A login means the same in either case; the organization's Secrets and ConfigMaps are named in lower case.
+  const githubOrg = (values.org ?? '').toLowerCase();
+  const job = renderJob(template, { runId, agentType, model, ticketId: values.ticket ?? '', githubOrg });
   if (values['dry-run']) {
     process.stdout.write(job);
     return;
@@ -222,6 +228,7 @@ async function main(): Promise<void> {
   console.log(`run:    ${runId}   (agent type: ${agentType})`);
   console.log(`model:  ${model}`);
   if (values.ticket) console.log(`ticket: ${values.ticket}`);
+  if (githubOrg) console.log(`org:    ${githubOrg}`);
   if (input) {
     console.log(`input:  ${input.agent_type ?? '?'} run ${input.run_id ?? '?'}`);
     const result = input.result as any;

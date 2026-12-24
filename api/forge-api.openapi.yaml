@@ -313,10 +313,17 @@ components:
       type: object
       description: |
         The ticket as it is when the instructions are asked for, cut down to what a run reads.
-        The client reads these three fields and ignores the others (`id`, `key`, `type`,
+        The client reads these four fields and ignores the others (`id`, `key`, `type`,
         `priority`, `risk`, `tags`).
       required: [repositories]
       properties:
+        organization:
+          type: string
+          description: |
+            The GitHub organization the ticket belongs to: its login, in lower case. The run
+            stops before it mints a token when this is not the organization its GitHub App is
+            installed on. Optional: a forge that works with one organization may send none.
+          examples: [acme]
         repositories:
           type: array
           description: |

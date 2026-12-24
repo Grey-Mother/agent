@@ -3,16 +3,22 @@ The Job template: one agent run = one Job with two containers.
   prepare (init) -> holds the GitHub App key. Mints the short-lived GitHub tokens this run
                     needs, clones repositories, writes the organization context.
   agent  (main)  -> OpenCode. Holds only the short-lived token, the LLM gateway key and the
-                    tokens of the MCP servers you added (run.agent.extraEnv).
+                    tokens of the MCP servers you added (run.agent.extraEnv, and with several
+                    organizations the run's own organization's Secret).
 
-Whoever starts a run fills in four placeholders and creates the Job:
+Whoever starts a run fills in the placeholders and creates the Job:
   __RUN_ID__      the Job's name. Lowercase letters, digits, dashes; at most 63 characters.
   __AGENT_TYPE__  plan, code, review, or one you added.
   __MODEL__       a model name the LLM gateway offers.
   __TICKET_ID__   the ticket the run belongs to, or nothing.
+  __GITHUB_ORG__  only with several organizations (github.organizations): the login, in lower
+                  case, of the one the run's ticket belongs to. It is always written after a
+                  name the chart fixes, so a run can mount its own organization's GitHub App,
+                  docs, MCP servers and tokens, and nothing else of the namespace.
 Everything else is filled in here, by Helm, when the chart is installed.
 */}}
 {{- define "agent.job" -}}
+{{- $organization := include "agent.organizationSuffix" . -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -21,6 +27,9 @@ metadata:
     {{- include "agent.podSelectorLabels" . | nindent 4 }}
     agent-type: __AGENT_TYPE__
     run-id: __RUN_ID__
+    {{- if $organization }}
+    github-org: "__GITHUB_ORG__"    # quoted: a login may be 123 or true
+    {{- end }}
   annotations:
     ticket-id: "__TICKET_ID__"
 spec:
@@ -33,6 +42,9 @@ spec:
         {{- include "agent.podSelectorLabels" . | nindent 8 }}
         agent-type: __AGENT_TYPE__
         run-id: __RUN_ID__
+        {{- if $organization }}
+        github-org: "__GITHUB_ORG__"
+        {{- end }}
         {{- with .Values.run.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -77,11 +89,11 @@ spec:
         - name: github-token            # the short-lived token: prepare writes it, the agent reads it
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: github-app              # the GitHub App key: prepare only
-          secret: { secretName: {{ .Values.github.appSecret }}, defaultMode: 0440 }
+          secret: { secretName: {{ .Values.github.appSecret }}{{ $organization }}, defaultMode: 0440 }
         - name: config                  # this agent type's system prompt, skills and MCP servers
-          configMap: { name: agent-__AGENT_TYPE__, optional: true }
+          configMap: { name: agent-__AGENT_TYPE__{{ $organization }}, optional: true }
         - name: context                 # organization docs
-          configMap: { name: org-context, optional: true }
+          configMap: { name: org-context{{ $organization }}, optional: true }
         - name: input                   # runs started by hand: the task and, without forge, the previous agent's output
           configMap: { name: __RUN_ID__-input, optional: true }
 
@@ -94,6 +106,9 @@ spec:
             - { name: AGENT_TYPE, value: "__AGENT_TYPE__" }
             - { name: RUN_ID, value: "__RUN_ID__" }
             - { name: TICKET_ID, value: "__TICKET_ID__" }
+            {{- if $organization }}
+            - { name: GITHUB_ORG, value: "__GITHUB_ORG__" }
+            {{- end }}
             - { name: GITHUB_HOST, value: {{ .Values.github.host | quote }} }
             {{- with .Values.github.apiUrl }}
             - { name: GITHUB_API_URL, value: {{ . | quote }} }
@@ -139,6 +154,12 @@ spec:
             {{- with .Values.run.agent.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- if $organization }}
+          # The tokens of the organization's own MCP servers: every key of its Secret, when it has
+          # one. A variable set above wins over a key of the same name.
+          envFrom:
+            - secretRef: { name: {{ .Values.run.agent.organizationEnvSecret }}{{ $organization }}, optional: true }
+          {{- end }}
           volumeMounts:
             - { name: workspace, mountPath: /workspace }
             - { name: out, mountPath: /out }

@@ -91,6 +91,19 @@ test('renderJob fills the four placeholders', () => {
   assert.match(renderJob(template, { runId: 'plan-1', agentType: 'plan', model: 'm', ticketId: '' }), /ticket: ""/);
 });
 
+test('renderJob fills __GITHUB_ORG__ in the template of a chart with several organizations, and needs it there only', () => {
+  const template = 'name: __RUN_ID__\nsecret: github-app-__GITHUB_ORG__\nconfig: agent-__AGENT_TYPE__-__GITHUB_ORG__\nlabel: "__GITHUB_ORG__"\n';
+  const values = { runId: 'plan-1', agentType: 'plan', model: 'm', ticketId: '' };
+  assert.equal(renderJob(template, { ...values, githubOrg: 'acme-labs' }), 'name: plan-1\nsecret: github-app-acme-labs\nconfig: agent-plan-acme-labs\nlabel: "acme-labs"\n');
+  assert.throws(() => renderJob(template, values), /is for several GitHub organizations: name the one this run works in \(--org <login>\)/);
+  assert.throws(() => renderJob(template, { ...values, githubOrg: '' }), /is for several GitHub organizations/);
+  // A template without the placeholder takes no organization, and ignores one that is given.
+  assert.equal(renderJob('name: __RUN_ID__\n', { ...values, githubOrg: 'acme' }), 'name: plan-1\n');
+  for (const bad of ['Acme', 'acme_labs', '-acme', 'acme-', 'a'.repeat(40), 'acme\nx: y', 'acme/forge']) {
+    assert.throws(() => renderJob(template, { ...values, githubOrg: bad }), /invalid organization/, bad);
+  }
+});
+
 test('renderJob refuses values that could change the YAML, and unknown placeholders', () => {
   const ok = { runId: 'code-1', agentType: 'code', model: 'm', ticketId: '' };
   assert.throws(() => renderJob('x', { ...ok, model: 'm"\nimage: evil' }), /invalid model name/);
@@ -214,6 +227,10 @@ test('settings: defaults for github.com and for GitHub Enterprise, and input che
   assert.equal(settings.llmModel, 'claude-opus-5-5');
   assert.equal(loadSettings({ ...base, LLM_MODEL: 'claude-sonnet-5-5' }).llmModel, 'claude-sonnet-5-5');
   assert.equal(loadSettings({ ...base, GITHUB_HOST: 'git.corp.example' }).githubApiUrl, 'https://git.corp.example/api/v3');
+  // The organization a run was started for is set only where the chart has several.
+  assert.equal(settings.githubOrg, '');
+  assert.equal(loadSettings({ ...base, GITHUB_ORG: 'acme-labs' }).githubOrg, 'acme-labs');
+  assert.throws(() => loadSettings({ ...base, GITHUB_ORG: 'Acme/forge' }), /invalid GITHUB_ORG/);
   assert.throws(() => loadSettings({ ...base, AGENT_TYPE: 'Plan!' }), /invalid AGENT_TYPE/);
   assert.throws(() => loadSettings({ AGENT_TYPE: 'plan' }), /RUN_ID is required/);
   assert.throws(() => loadSettings({ ...base, LLM_MODEL_OPTIONS: '[1]' }), /must be a JSON object/);
