@@ -17,6 +17,7 @@ export const WRITE_PERMISSIONS: Permissions = {
   pull_requests: 'write',
   issues: 'write',
   checks: 'read',
+  statuses: 'read',
   actions: 'read',
   metadata: 'read',
 };
