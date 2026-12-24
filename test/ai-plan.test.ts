@@ -238,6 +238,17 @@ describe('A run on an AI plan', () => {
     });
   });
 
+  for (const { payer, code } of [{ payer: 'the plan', code: RUN_CODE }, { payer: 'LiteLLM', code: '' }]) {
+    it(`ends with OpenCode, not with a process it left behind, when ${payer} pays`, async () => {
+      box = createBox({ RUN_CODE: code, AGENT_TIMEOUT: '3' });
+      process.env.FAKE_LEFTOVER = '6';
+
+      const { report }: Ended = await finish();
+
+      assert.equal(report.status, 'succeeded');
+    });
+  }
+
   describe('forge gives no token', () => {
     const NO_ANSWER: string = `forge GET ${TOKEN_PATH} failed after 3 attempts: HTTP 503`;
 

@@ -131,14 +131,16 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
     if (!value) fail(`${name} is required`);
   }
   const githubToken = (readIfExists(settings.githubTokenFile) ?? '').trim();
-  const env = childEnv(settings, githubToken, planToken);
+  // NOTE: the model can make git run a command of its own (.git/config), so the engine's git never holds the plan's token
+  const env = childEnv(settings, githubToken, '');
+  const opencodeEnv = childEnv(settings, githubToken, planToken);
   const ctx = createContext(settings, startedAt, env);
   if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, TASK_FILE)})`);
   mkdirSync(settings.outDir, { recursive: true });
 
   await configureGit(settings, env);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], env, planToken);
+  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken);
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
@@ -151,7 +153,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
-  const run = await runOpenCode(settings, prompt, env, mcpServers, planToken);
+  const run = await runOpenCode(settings, prompt, opencodeEnv, mcpServers, planToken);
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);

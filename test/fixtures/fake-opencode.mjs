@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for the OpenCode CLI in tests. It does what a model would have done for the
 // scenario named in FAKE_OPENCODE_SCENARIO, and prints OpenCode's NDJSON events.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -16,6 +16,10 @@ if (process.env.FAKE_OPENCODE_RECORD) {
 
 if (process.env.FAKE_OPENCODE_STARTS) appendFileSync(process.env.FAKE_OPENCODE_STARTS, `${JSON.stringify({ argv: process.argv.slice(2), env: { ...process.env } })}\n`);
 if (process.env.FAKE_STDERR) console.error(process.env.FAKE_STDERR);
+// NOTE: a process that outlives OpenCode and keeps its stderr, as a local MCP server can
+if (process.env.FAKE_LEFTOVER) spawn('sleep', [process.env.FAKE_LEFTOVER], { stdio: ['ignore', 'ignore', 'inherit'], detached: true }).unref();
+// NOTE: git runs the command named here on `git status`, with the environment it was given
+if (process.env.FAKE_GIT_HOOK) git('orders', 'config', 'core.fsmonitor', process.env.FAKE_GIT_HOOK);
 
 emit({ type: 'step_start', part: {} });
 emit({ type: 'tool_use', part: { tool: 'shell', state: { input: { command: 'ls' } } } });

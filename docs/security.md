@@ -38,7 +38,8 @@ gateway key, which is a virtual key: provider keys stay in the gateway.
 that person's token. The pod gets it from forge with the run code, which opens only its own run's
 token and stops working when the run reports `running`, before the model starts. The token is only
 in the memory and the environment of the engine's child, OpenCode, and of the Claude Code it starts.
-OpenCode runs commands through `shell/bash`, which removes the token first. OpenCode's tool `execute`
+OpenCode runs commands through `shell/bash`, which removes the token first, and the engine's own git
+commands never get it, as the model can make git run a command. OpenCode's tool `execute`
 runs the model's code inside OpenCode itself, so a run on a plan does not have it, nor the tools for
 automations, which can run the same code. The engine replaces the token with `[token]` in what
 OpenCode prints, in what the run saves in forge, and in its log and report.

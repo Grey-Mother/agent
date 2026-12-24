@@ -1,10 +1,9 @@
 // OpenCode, the harness: its config, the check before it starts, the run itself, and what its
 // event stream says about the run. Written for OpenCode v2 (see the version pinned in the Dockerfile).
 import { spawn } from 'node:child_process';
-import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { Interface } from 'node:readline';
 import { hideToken } from './ai-plan.ts';
 import { fail, log } from './log.ts';
 import { isRecord } from './output.ts';
@@ -501,12 +500,13 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
   mkdirSync(settings.outDir, { recursive: true });
   const events = new EventSummary(settings.llmModel, mcpServers);
   const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
-  const stderrFd = openSync(join(settings.outDir, 'opencode.log'), 'w');
+  const stderrFile: string = join(settings.outDir, 'opencode.log');
+  const stderrFd = openSync(stderrFile, 'w');
   const args = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', `${planToken ? PLAN_PROVIDER : PROVIDER}/${settings.llmModel}`, '--title', settings.runId, prompt];
 
   return new Promise((resolve, reject) => {
     // Its own process group, so the timeout stops OpenCode together with everything it started.
-    const child = spawn(settings.opencodeBin, args, { cwd: settings.workspace, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const child = spawn(settings.opencodeBin, args, { cwd: settings.workspace, env, stdio: ['ignore', 'pipe', stderrFd], detached: true });
     let timedOut = false;
     const signal = (name: NodeJS.Signals): void => {
       try {
@@ -531,16 +531,12 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
       if (trace) process.stdout.write(`${trace}\n`);
     });
 
-    const errorLines: Interface = createInterface({ input: child.stderr });
-    errorLines.on('line', (printed) => {
-      const line: string = hideToken(planToken, printed);
-      writeSync(stderrFd, `${line}\n`);
-    });
-
     const cleanup = (): void => {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       closeSync(stderrFd);
+      // NOTE: hidden only now: a pipe for stderr would keep the run open until every leftover process lets go of it
+      if (planToken) writeFileSync(stderrFile, hideToken(planToken, readFileSync(stderrFile, 'utf8')));
     };
     child.on('error', (err) => {
       cleanup();
