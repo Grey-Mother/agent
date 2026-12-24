@@ -372,8 +372,9 @@ const code: AgentType = {
 
         pullRequests.push(pr);
         ctx.log(`pull request: ${pr.url} (${found.state}${draft})`);
-        // NOTE: logged, not enforced: some repositories cannot have draft pull requests at all
-        if (isOpenAndReady(found)) ctx.log(`WARNING: ${pr.url} is not a draft`);
+        // NOTE: logged, not enforced: some repositories cannot have draft pull requests at all. Forge marks them
+        // ready after the first build, so a fix run finds no drafts
+        if (!fix && isOpenAndReady(found)) ctx.log(`WARNING: ${pr.url} is not a draft`);
       }
       if (problem) {
         unpublished.push({ repository: r.repository, problem });
