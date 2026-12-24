@@ -312,6 +312,7 @@ test('code: fix mode pushes to the pull request\'s branch and answers the review
   assert.match(prompt, /CHANGE IT: you are on branch agent\/code-earlier-run, the branch of its open pull request/);
   assert.match(prompt, /FIX MODE/);
   assert.match(prompt, /If the task has a "Changes requested at code review" section/);
+  assert.match(prompt, /If the task has a "Failed checks" section, fix the cause/);
   assert.match(prompt, /Don't change anything that no review and no such section asks for\./);
   assert.match(prompt, /gh pr view <url> --comments/);
   assert.match(prompt, /gh pr comment <url> --body-file \/tmp\/fixes\.md/);
@@ -334,6 +335,7 @@ test('code: without fix mode, gh api stays denied', async () => {
   await run(box.settings());
   const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
   assert.doesNotMatch(prompt, /Changes requested at code review/);
+  assert.doesNotMatch(prompt, /Failed checks/);
   const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
   assert.ok(!config.permissions.some((rule: any) => rule.resource.endsWith('/agents/code/*')));
 });

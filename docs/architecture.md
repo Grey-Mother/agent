@@ -52,7 +52,7 @@ with no token created.
 | Agent | Permissions | On which repositories | Reaches the agent container |
 |---|---|---|---|
 | plan | Read: code, pull requests, issues | Every repository the App is installed on | Yes |
-| code | Write: code, pull requests, issues | Only the ticket's repositories, which its plan run named. In a fix run, only those with a pull request still open on GitHub | Yes |
+| code | Write: code, pull requests, issues. Read: checks, commit statuses, and Actions runs with their logs | Only the ticket's repositories, which its plan run named. In a fix run, only those with a pull request still open on GitHub | Yes |
 | code, reference repositories | Read | In a fix run, the ticket's other repositories. By hand, the ones named with `--context-repo` | No. prepare clones them and deletes the token |
 | code, before a fix run | Read: pull requests | The repositories of the ticket's pull requests that are not merged, to ask GitHub which are still open | No. prepare asks, then revokes the token |
 | review | Read code, write pull requests | The repositories of the pull requests under review | Yes |

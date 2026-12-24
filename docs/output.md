@@ -77,7 +77,8 @@ repositories with uncommitted changes, commits without a pull request, or commit
 pushed: the pull request's head on GitHub is not the clone's last commit. Any entry makes the
 run `incomplete`. A pull request's title, and whether it is a draft, open or merged, are not in
 the document: they change after the run, so whoever needs them asks GitHub. The run's log has
-them as they were, and warns about a pull request that is not a draft.
+them as they were, and a first build warns about a pull request that is not a draft
+(forge marks them ready after it).
 
 In a fix run, `branch` is the branch of the pull requests the run pushed to, and
 `pull_requests` are those same pull requests. A run is a fix run when GitHub still has a pull
