@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, WRITE_PERMISSIONS } from '../src/engine/github-app.ts';
@@ -21,6 +21,7 @@ let instructions: unknown = null;
 const BRANCH = 'agent/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e';
 const RUN_PATH = '/v1/tickets/35c396a1-bff2-46c2-9354-3b5216996597/runs/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e';
 const TASK = 'Add an order status endpoint.';
+const PLAN_TOKEN = 'sk-ant-oat01-made-up-for-tests';
 const pr12 = { number: 12, html_url: 'https://github.com/acme/orders/pull/12', title: '[agent] Order status', draft: true, state: 'open', merged_at: null };
 
 /** The commit a branch of the bare repository acme/<name> points at: what GitHub would have. */
@@ -47,6 +48,7 @@ before(async () => {
   llm = await mockServer(llmRoutes);
   forge = await mockServer((request) => {
     if (request.method === 'PATCH' && request.path === RUN_PATH) return forgeReportAnswer(request);
+    if (request.path === `${RUN_PATH}/ai-credentials/claude`) return { body: { provider: 'claude', token: PLAN_TOKEN } };
     if (request.method === 'GET' && request.path === `${RUN_PATH}/instructions`) return instructions ? { body: instructions } : { status: 404, body: { description: 'Run has ended' } };
     return undefined;
   });
@@ -219,6 +221,26 @@ test('code: "pushed" is what GitHub has at the pull request\'s head, not what th
   const document = JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8'));
   assert.equal(document.status, 'incomplete');
   assert.equal(document.result.pull_requests.length, 1);
+});
+
+test('code: a command the model names in a clone\'s git config does not get the token of the AI plan', async () => {
+  const box = codeSandbox(planOutput(twoRepos), { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' });
+  const hook = join(box.dir, 'hook.sh');
+  const seen = join(box.dir, 'seen.txt');
+  writeFileSync(hook, `#!/bin/sh\nenv >> ${seen}\n`);
+  chmodSync(hook, 0o755);
+  instructions = forgeInstructions(TASK, { repositories: ['acme/orders'] });
+  await prepare(box.settings());
+  box.env.RUN_CODE = '0123456789abcdef'.repeat(4);
+  process.env.FAKE_OPENCODE_SCENARIO = 'ok';
+  process.env.FAKE_GIT_HOOK = hook;
+  pullRequests = () => [];
+
+  await run(box.settings()).finally(() => delete process.env.FAKE_GIT_HOOK);
+
+  const env = readFileSync(seen, 'utf8');
+  assert.match(env, /^HOME=/m);
+  assert.equal(env.includes(PLAN_TOKEN), false);
 });
 
 test('code: commits without a pull request make the run incomplete, whatever the model said', async () => {

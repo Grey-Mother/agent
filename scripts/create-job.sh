@@ -114,6 +114,7 @@ check 'model name' "$MODEL" '^[A-Za-z0-9][A-Za-z0-9._:/@-]*$'
 
 # 2. Replace the placeholders. __GITHUB_ORG__ is only in the template of a chart with several
 # organizations: such a template needs --org, and any other refuses it.
+# Only forge gives out run codes, so a run started by hand has none.
 case $template in
   *__GITHUB_ORG__*) [ -n "$ORG" ] || die 'the Job template is for several GitHub organizations: name the one this run works in (--org <login>)' ;;
   *) [ -z "$ORG" ] || die 'the Job template is for one GitHub organization, so --org would have no effect: leave it out, or set github.organizations in the Helm chart' ;;
@@ -123,7 +124,8 @@ job=$(printf '%s\n' "$template" | sed \
   -e "s|__AGENT_TYPE__|$AGENT_TYPE|g" \
   -e "s|__MODEL__|$MODEL|g" \
   -e "s|__TICKET_ID__|$TICKET|g" \
-  -e "s|__GITHUB_ORG__|$ORG|g")
+  -e "s|__GITHUB_ORG__|$ORG|g" \
+  -e "s|__RUN_CODE__||g")
 left=$(printf '%s\n' "$job" | grep -oE '__[A-Z][A-Z0-9_]*__' | head -n 1 || true)
 [ -z "$left" ] || die "the Job template has a placeholder this script does not know: $left"
 

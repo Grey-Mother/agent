@@ -29,9 +29,11 @@ remembering to make them.
 |---|---|---|---|
 | 1 | `GET /v1/tickets/{ticketId}/runs/{runId}/instructions` | prepare | Before any token is minted. Every agent type makes it |
 | 2 | `GET /v1/artifacts/{artifactId}` | prepare | Right after call 1, once for each artifact of the ticket |
-| 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway check passed, before OpenCode starts |
+| 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway check passed, or with the token of an AI plan, before OpenCode starts |
 | 4 | `POST /v1/artifacts` | agent | After the result was checked, once for each thing the run made, such as the plan |
 | 5 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | Last. Its `status` is `succeeded`, `incomplete` or `failed` |
+
+A run with a run code makes one more: see [On a person's AI plan](#on-a-persons-ai-plan).
 
 Every call carries the header `X-Request-Id` with the run's ID. Forge requires it on all of
 these routes, and it lets all the calls of one run be followed in forge's logs. The artifact
@@ -76,6 +78,20 @@ plain word, an artifact id that is not one, or more than 20 artifacts.
 Forge answers 404 when the run has no instructions: it does not know the run, the run has
 already ended, or its ticket is done or cancelled. The run then fails before any token is
 minted or any model is called, so a pod that starts late does not repeat finished work.
+
+## On a person's AI plan
+
+Forge can request a run on the Claude plan of the person who created the ticket. The Job then has a
+run code (`__RUN_CODE__` in the [Job template](job-template.md)), and the agent container first calls
+`GET /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/claude` with it, in the header `X-Run-Code`. The
+code stops working once the run is `running`.
+
+- **With a token**, OpenCode runs on the plan, and the LLM gateway is not called at all.
+- **When the plan cannot pay**, because forge has no token to give (404), Claude refuses it or the plan
+  reaches its limit, the run fails with `fallback_reason` in its report ([output.md](output.md)). Forge
+  then requests a new run on the gateway.
+- **Any other answer without a token** fails the run as usual. A network error or a 5xx is tried 3 times
+  first.
 
 ## Repositories: the plan run names them
 
@@ -221,7 +237,8 @@ part of every path. Whoever creates the Job passes them in (`__TICKET_ID__` and 
 the Job template; `--ticket` and `--run-id` in the launcher). They are forge's own IDs, and
 both are UUIDs.
 
-The calls carry no credential: forge does not ask for one on these routes. Forge runs in the
+Only the call for a plan's token carries a credential, the run code: forge does not ask for one on the
+other routes. Forge runs in the
 same namespace as the agent pods and is not exposed outside the cluster, so what limits who can
 make these calls is the network, not a token. See [security.md](security.md) for what that
 leaves open.

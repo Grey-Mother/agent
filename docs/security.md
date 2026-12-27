@@ -34,6 +34,16 @@ privilege escalation, the default seccomp profile, and no Kubernetes service acc
 expire. A failed run is never retried automatically. Spend is capped by the budget of the LLM
 gateway key, which is a virtual key: provider keys stay in the gateway.
 
+**The model's commands do not get the token of an AI plan.** A run on a person's Claude plan holds
+that person's token. The pod gets it from forge with the run code, which opens only its own run's
+token and stops working when the run reports `running`, before the model starts. The token is only
+in the memory and the environment of the engine's child, OpenCode, and of the Claude Code it starts.
+OpenCode runs commands through `shell/bash`, which removes the token first, and the engine's own git
+commands never get it, as the model can make git run a command. OpenCode's tool `execute`
+runs the model's code inside OpenCode itself, so a run on a plan does not have it, nor the tools for
+automations, which can run the same code. The engine replaces the token with `[token]` in what
+OpenCode prints, in what the run saves in forge, and in its log and report.
+
 **Results are checked, not believed.** After the model stops, the engine asks GitHub and git
 what exists. Unpublished work makes a run `incomplete`, whatever the model's final message says.
 
@@ -67,6 +77,12 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   steered agent could read or send out everything such a token gives access to. Use a read-only
   token limited to the data agents need. What a server returns is also text that can steer the
   agent.
+- **A command can still find the token of an AI plan.** It runs as the same user as OpenCode, so a
+  command written to read the environment of other processes finds the token, and can send it out
+  over HTTPS. A leaked token works until its owner revokes it, or for a year.
+- **The run code opens the token until the run starts.** It is in the Job's spec. Someone who can
+  read Jobs in the namespace, or forge's requests for runs, and can reach forge could use it in that
+  time.
 - **With several organizations, `run.agent.extraEnv` reaches every organization's runs.** A
   token there for one organization's MCP server would let a run on another organization's code
   read what that server serves. Put such a token in the organization's own Secret,
@@ -76,11 +92,12 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   the token it gets nothing from it.
 - **A local MCP server gets every credential in the agent container.** A server with
   `type: local` is a command OpenCode starts next to itself, and it inherits OpenCode's
-  environment: the GitHub token, the LLM gateway key and the tokens of all other MCP servers.
+  environment: the GitHub token, the LLM gateway key, the tokens of all other MCP servers and, on
+  an AI plan, the plan's token. `shell/bash` does not stand between them.
   Prefer remote servers. Run a local one only from a package you trust, pinned to a version.
 - **Why a tool call failed is printed in the pod log.** The first 300 characters of the error
   text, for every tool and not only MCP ones, and with them what OpenCode logged about an MCP
-  server that did not connect. Nothing is redacted: an error that quotes a secret puts it in
+  server that did not connect. Only an AI plan's token is hidden: an error that quotes another secret puts it in
   the log, so give the pod logs of the agents' namespace the same care as its Secrets.
 - **The agent container can call forge.** It has to, to report on its run, and forge asks for
   no credential on those calls. A steered agent could report on another run, or call anything

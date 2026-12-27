@@ -56,7 +56,9 @@ export function renderJob(template: string, values: RunValues): string {
     .replaceAll('__AGENT_TYPE__', values.agentType)
     .replaceAll('__MODEL__', values.model)
     .replaceAll('__TICKET_ID__', values.ticketId)
-    .replaceAll(GITHUB_ORG_PLACEHOLDER, githubOrg);
+    .replaceAll(GITHUB_ORG_PLACEHOLDER, githubOrg)
+    // NOTE: only forge gives out run codes, so a run started by hand has none
+    .replaceAll('__RUN_CODE__', '');
   const left = /__[A-Z][A-Z0-9_]*__/.exec(rendered);
   if (left) fail(`the Job template has a placeholder this launcher does not know: ${left[0]}`);
   return rendered;

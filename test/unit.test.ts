@@ -84,10 +84,10 @@ test('the credential helper gives the token to the GitHub host only', () => {
   assert.equal(ask('protocol=https\nhost=github.com\n', 'store'), '');
 });
 
-test('renderJob fills the four placeholders', () => {
-  const template = 'name: __RUN_ID__\ntype: __AGENT_TYPE__\nmodel: "__MODEL__"\nticket: "__TICKET_ID__"\nagain: __RUN_ID__\n';
+test('renderJob fills the placeholders', () => {
+  const template = 'name: __RUN_ID__\ntype: __AGENT_TYPE__\nmodel: "__MODEL__"\nticket: "__TICKET_ID__"\ncode: "__RUN_CODE__"\nagain: __RUN_ID__\n';
   const job = renderJob(template, { runId: 'code-1', agentType: 'code', model: 'claude-opus-5-5', ticketId: '35c396a1-bff2-46c2-9354-3b5216996597' });
-  assert.equal(job, 'name: code-1\ntype: code\nmodel: "claude-opus-5-5"\nticket: "35c396a1-bff2-46c2-9354-3b5216996597"\nagain: code-1\n');
+  assert.equal(job, 'name: code-1\ntype: code\nmodel: "claude-opus-5-5"\nticket: "35c396a1-bff2-46c2-9354-3b5216996597"\ncode: ""\nagain: code-1\n');
   assert.match(renderJob(template, { runId: 'plan-1', agentType: 'plan', model: 'm', ticketId: '' }), /ticket: ""/);
 });
 
@@ -187,7 +187,7 @@ test('mcpWarnings: what OpenCode logged about its MCP servers, once each and fro
   const box = sandbox('plan');
   const settings = box.settings();
   const logFile: string = join(box.dir, 'home', '.local', 'share', 'opencode', 'log', 'opencode.log');
-  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z'), [`OpenCode's log is not at ${logFile}, so what went wrong with an MCP server is not shown`]);
+  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z', ''), [`OpenCode's log is not at ${logFile}, so what went wrong with an MCP server is not shown`]);
 
   // NOTE: lines as OpenCode 2.4.6 writes them: a server that is down, an entry it skipped (logged twice), a call that timed out
   const lines: string[] = [
@@ -201,7 +201,7 @@ test('mcpWarnings: what OpenCode logged about its MCP servers, once each and fro
   ];
   mkdirSync(join(logFile, '..'), { recursive: true });
   writeFileSync(logFile, lines.join('\n'));
-  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z'), [
+  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z', ''), [
     'mcp connect failed: server=docs status.status=failed status.error="Version negotiation probe failed: ECONNREFUSED: Unable to connect. Is the computer able to access the url?"',
     'configuration normalization diagnostic: path=$.mcp.servers.wiki action="skipped malformed recognized value"',
     'failed to call MCP tool: server=docs error="Request timed out"',

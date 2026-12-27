@@ -15,6 +15,7 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY scripts/ scripts/
 COPY src/ src/
 COPY agents/ agents/
+COPY shell/ shell/
 RUN npm run build
 
 FROM node:26-bookworm-slim
@@ -37,13 +38,21 @@ RUN apt-get update \
 # Corepack gives agents pnpm and yarn for repositories that use them. Node no longer ships it.
 ARG COREPACK_VERSION=0.37.0
 
-# npm runs a package's install scripts only when told to; OpenCode's postinstall sets up its binary.
-RUN npm install -g --allow-scripts=@opencode/cli @opencode/cli@${OPENCODE_VERSION} corepack@${COREPACK_VERSION} \
+# OpenCode starts Claude Code for a run on an AI plan. The engine reads Claude Code's own texts
+# for a refused token and a reached limit (src/engine/ai-plan.ts): try them again with a new version.
+ARG CLAUDE_CODE_VERSION=2.1.357
+
+# npm runs a package's install scripts only when told to; the postinstall of OpenCode and of Claude
+# Code sets up their binaries.
+RUN npm install -g --allow-scripts=@opencode/cli,@anthropic-ai/claude-code \
+      @opencode/cli@${OPENCODE_VERSION} @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} corepack@${COREPACK_VERSION} \
  && opencode --version \
+ && claude --version \
  && corepack enable
 
 # /opt/agent/src = the engine. /opt/agent/agents/<type> = hooks, system prompt and skills of
-# each agent type. The engine has no npm dependencies, so there is no node_modules to copy.
+# each agent type. /opt/agent/shell/bash = the shell of the model's commands. The engine has no
+# npm dependencies, so there is no node_modules to copy.
 COPY --from=build /build/dist/ /opt/agent/
 COPY package.json /opt/agent/package.json
 
@@ -62,5 +71,7 @@ RUN git config --system --add safe.directory /workspace \
 # The node image's built-in non-root user (uid 1000).
 USER node
 ENV HOME=/home/node \
-    OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1
+    OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1 \
+    DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 WORKDIR /workspace

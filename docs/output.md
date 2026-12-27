@@ -34,6 +34,10 @@ example pull requests the agent opened before it timed out. It hands over no art
 never becomes the ticket's plan. A run that failed before a result existed has no `result`,
 and one where the model never ran has no `usage`. No field is ever `null`, except `ticket_id` for a run started by hand.
 
+A run on a person's AI plan that failed because the plan could not pay has a `fallback_reason`:
+`no_token` when forge had no token to give, `refused` when Claude did not take the token, `limit` when
+the plan reached its limit.
+
 ## Results
 
 `result` is defined by the agent type. Five of its fields are also read by forge, which fixes

@@ -9,7 +9,8 @@ with a prompt and a few small hooks.
 - **Two containers per run.** The first holds your GitHub App key, mints 1-hour tokens for this
   run only, clones the repositories and exits. The second runs the model and never sees that key.
 - **Any model.** Agents call one OpenAI-compatible gateway ([LiteLLM](https://github.com/BerriAI/litellm))
-  with a budget-limited key. Which model answers is a setting.
+  with a budget-limited key. Which model answers is a setting. With forge, a run can instead use
+  the Claude plan of the person who created the ticket: see [On a person's AI plan](docs/forge-api.md#on-a-persons-ai-plan).
 - **An existing harness.** The agent loop is [OpenCode](https://opencode.ai). This project adds
   credentials, limits and checks around it.
 - **Checked results.** When the model stops, the engine looks at what really exists (are the
@@ -36,13 +37,14 @@ whoever starts runs ──▶ Job (from the published template)
                           ├─ prepare (init container)      holds: GitHub App key
                           │    get the run's instructions, mint tokens, clone, exit
                           │
-                          └─ agent (main container)         holds: 1-hour GitHub token, gateway key
+                          └─ agent (main container)         holds: 1-hour GitHub token, gateway key,
+                                                                     the plan's token for a run on an AI plan
                                report "running" ─▶ run OpenCode ─▶ check the result ─▶ save artifacts ─▶ report the output
 ```
 
 "Whoever starts runs" is the launcher in this repository when you try things by hand, and your
 own controller in a software factory. Both do the same thing: read the Job template the chart
-published, fill in four values, create the Job. See [docs/job-template.md](docs/job-template.md).
+published, fill in five values, create the Job. See [docs/job-template.md](docs/job-template.md).
 
 A run gets its instructions from, and reports to, **forge**, the Grey-Mother API. One call
 gives a run its task, its system prompt, its model and the ticket it works on; what a run made,
