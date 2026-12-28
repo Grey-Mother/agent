@@ -1,19 +1,17 @@
-import { captureLog, filesWith, forgeReportAnswer, llmRoutes, mockServer, NO_ANSWER, RUN_IDS, sandbox, TICKET_ID } from './helpers.ts';
+import { captureLog, filesWith, forgeReportAnswer, llmRoutes, mockServer, NO_ANSWER, RUN_IDS, sandbox, shownIn, TICKET_ID } from './helpers.ts';
 import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
-import type { RunEvent, RunEventType, SendEvents } from '../src/engine/types.ts';
-import { hideSecrets } from '../src/engine/ai-plan.ts';
+import type { OutputDocument, RunEvent, SendEvents } from '../src/engine/types.ts';
+import { setImmediate as nextTurn } from 'timers/promises';
+import type { MockServer, Sandbox, Shown } from './helpers.ts';
+import { postEvents } from '../src/engine/forge-api.ts';
 import { EventSummary } from '../src/engine/opencode.ts';
 import { RunEvents } from '../src/engine/run-events.ts';
-import type { MockServer, Sandbox } from './helpers.ts';
-import { setImmediate as nextTurn } from 'timers/promises';
+import { hideSecrets } from '../src/engine/ai-plan.ts';
+import { setTimeout as sleep } from 'timers/promises';
 import { run } from '../src/engine/run.ts';
 import { writeFileSync } from 'fs';
 import assert from 'assert/strict';
 import { join } from 'path';
-
-type Shown = [RunEventType, string];
-
-const shownIn = (events: RunEvent[]): Shown[] => events.map(({ type, text }) => [type, text]);
 
 describe('What OpenCode prints, as events', () => {
   const CONTENT: string = 'CONTENT-OF-A-FILE';
@@ -57,6 +55,9 @@ describe('What OpenCode prints, as events', () => {
     { name: 'a command that failed', event: shell('npm test', 3), expected: ['error', 'shell npm test (exit code 3)'] },
     { name: 'a grep that found nothing', event: shell('grep -r status .', 1), expected: ['tool', 'shell grep -r status .'] },
     { name: 'a test that is not true', event: shell('[ -f a.txt ]', 1), expected: ['tool', 'shell [ -f a.txt ]'] },
+    { name: 'an rg that found nothing', event: shell('rg status', 1), expected: ['tool', 'shell rg status'] },
+    { name: 'a diff that found one', event: shell('diff a b', 1), expected: ['tool', 'shell diff a b'] },
+    { name: 'a test command that is not true', event: shell('test -f a.txt', 1), expected: ['tool', 'shell test -f a.txt'] },
     { name: 'a grep that went wrong', event: shell('grep -r status nowhere', 2), expected: ['error', 'shell grep -r status nowhere (exit code 2)'] },
     { name: 'a program whose name only starts like grep', event: shell('grepper x', 1), expected: ['error', 'shell grepper x (exit code 1)'] },
     { name: 'a call that failed', event: call('edit', { path: 'orders/app.ts', oldString: CONTENT }, { status: 'error', error: CONTENT }), expected: ['error', 'edit orders/app.ts (failed)'] },
@@ -104,7 +105,9 @@ describe('Sending the events of a run', () => {
       (batch) => {
         batches.push(batch);
 
-        return answer(batch);
+        const status: Promise<number> = answer(batch);
+
+        return status;
       },
       (text) => hideSecrets(['ghs_a_made_up_secret'], text),
     );
@@ -255,6 +258,7 @@ describe('Sending the events of a run', () => {
 
 describe('A run and its events', () => {
   const RUN_PATH: string = `/v1/tickets/${TICKET_ID}/runs/${RUN_IDS.plan}`;
+  const FINAL: string = 'All done. Second line.';
   const PLAN: string = JSON.stringify({ title: 'Order status', repositories: ['acme/orders'] });
   const environment: NodeJS.ProcessEnv = { ...process.env };
   let forge: MockServer;
@@ -270,10 +274,13 @@ describe('A run and its events', () => {
     return created;
   }
 
-  // NOTE: the run does not wait for its last batch, so the test does
-  async function sentEvents(): Promise<RunEvent[]> {
-    for (let tries = 0; tries < 100 && !forge.events.length; tries += 1) await nextTurn();
-    const sent: RunEvent[] = forge.events.flatMap(({ body }) => body.events);
+  const received = (): RunEvent[] => forge.events.flatMap(({ body }) => body.events);
+
+  // NOTE: the run does not wait for its last batch, so the test does: until the event that ends the log is there
+  async function sentEvents(last: string): Promise<RunEvent[]> {
+    const deadline: number = Date.now() + 5_000;
+    while (received().at(-1)?.text !== last && Date.now() < deadline) await sleep(10);
+    const sent: RunEvent[] = received();
 
     return sent;
   }
@@ -285,7 +292,11 @@ describe('A run and its events', () => {
   beforeEach(async () => {
     forge = await mockServer((request) => {
       if (request.path === '/v1/artifacts') return { status: 201, body: { id: 'artifact-saved' } };
-      if (request.path === RUN_PATH) return forgeReportAnswer(request);
+      if (request.path === RUN_PATH) {
+        const answered = forgeReportAnswer(request);
+
+        return answered;
+      }
 
       return undefined;
     });
@@ -304,7 +315,7 @@ describe('A run and its events', () => {
 
   it('sends what the agent did, with the run in the path and as the request id, and prints what it always did', async () => {
     const logged: string = await captureLog(() => run(box.settings()));
-    const sent: RunEvent[] = await sentEvents();
+    const sent: RunEvent[] = await sentEvents(FINAL);
 
     assert.deepEqual(shownIn(sent), [
       ['tool', 'shell ls'],
@@ -312,7 +323,7 @@ describe('A run and its events', () => {
       ['tool', 'read orders/app.ts'],
       ['error', 'edit orders/app.ts (failed)'],
       ['error', 'shell npm test -- As planned. (exit code 1)'],
-      ['step', 'All done. Second line.'],
+      ['step', FINAL],
     ]);
     assert.deepEqual(sent.map(({ seq }) => seq), [1, 2, 3, 4, 5, 6]);
     assert.deepEqual([forge.events[0]?.path, forge.events[0]?.headers['x-request-id']], [`${RUN_PATH}/events`, RUN_IDS.plan]);
@@ -337,8 +348,9 @@ describe('A run and its events', () => {
     { name: 'a timeout', scenario: 'hang', extra: { AGENT_TIMEOUT: '1' }, reason: 'the agent timed out after 1s' },
     { name: 'an OpenCode error', scenario: 'error', reason: 'opencode exited with code 1: model overloaded' },
     { name: 'no final message', scenario: 'no-final-message', reason: 'the agent produced no final message' },
-    { name: 'a check that failed', scenario: 'plan', plan: JSON.stringify({ repositories: ['acme/nowhere'] }), reason: 'unknown repository: acme/nowhere' },
-    { name: 'a model that never started', scenario: 'plan', extra: { LLM_MODEL: 'missing-model' }, reason: "model 'missing-model' is not offered by the LLM gateway" },
+    { name: 'a check that failed', scenario: 'plan', plan: JSON.stringify({ repositories: ['acme/nowhere'] }), reason: '_output/plan.json is not valid: unknown repository: acme/nowhere' },
+    { name: 'work that is incomplete', scenario: 'plan', plan: JSON.stringify({ title: 'Nothing to do' }), reason: 'the plan changes no repository, so there is nothing for the code agent to implement' },
+    { name: 'a model that never started', scenario: 'plan', extra: { LLM_MODEL: 'missing-model' }, reason: "model 'missing-model' is not offered by the LLM gateway at GATEWAY/v1 (offered: test-model, claude-forge-model)" },
   ];
 
   for (const { name, scenario, extra = {}, plan = PLAN, reason } of endings) {
@@ -348,10 +360,11 @@ describe('A run and its events', () => {
 
       await assert.rejects(run(box.settings()));
 
-      const last: RunEvent | undefined = (await sentEvents()).at(-1);
+      // NOTE: the gateway's port is known only once it runs
+      const expected: string = reason.replace('GATEWAY', llm.url);
+      const sent: RunEvent[] = await sentEvents(expected);
 
-      assert.equal(last?.type, 'error');
-      assert.ok(last?.text.includes(reason), last?.text);
+      assert.deepEqual(shownIn(sent).at(-1), ['error', expected]);
     });
   }
 
@@ -364,7 +377,7 @@ describe('A run and its events', () => {
       forge.eventsStatus = status;
       const started: number = performance.now();
 
-      const document = await run(box.settings());
+      const document: OutputDocument = await run(box.settings());
 
       assert.equal(document.status, 'succeeded');
       assert.equal(forge.requests.at(-1)?.body.status, 'succeeded');
@@ -372,6 +385,23 @@ describe('A run and its events', () => {
       assert.ok(performance.now() - started < 4_000);
     });
   }
+
+  it('gives up a batch forge does not answer after 5 seconds', async () => {
+    const giveUp: AbortController = new AbortController();
+    const timeout = mock.method(AbortSignal, 'timeout', () => giveUp.signal);
+    forge.eventsStatus = NO_ANSWER;
+
+    try {
+      const posting: Promise<number> = postEvents(box.settings(), [{ seq: 1, time: new Date().toISOString(), type: 'step', text: 'Reading.' }]);
+
+      giveUp.abort(new Error('given up'));
+
+      await assert.rejects(posting, { message: 'given up' });
+      assert.deepEqual(timeout.mock.calls.map((call) => call.arguments), [[5_000]]);
+    } finally {
+      timeout.mock.restore();
+    }
+  });
 
   it('sends nothing without forge', async () => {
     box = createBox({ FORGE_API_URL: '', TICKET_ID: '' });
@@ -388,7 +418,11 @@ describe('A run and its events', () => {
     forge = await mockServer((request) => {
       if (request.path === `${RUN_PATH}/ai-credentials/claude`) return { body: { provider: 'claude', token: secrets.plan } };
       if (request.path === '/v1/artifacts') return { status: 201, body: { id: 'artifact-saved' } };
-      if (request.path === RUN_PATH) return forgeReportAnswer(request);
+      if (request.path === RUN_PATH) {
+        const answered = forgeReportAnswer(request);
+
+        return answered;
+      }
 
       return undefined;
     });
@@ -399,7 +433,7 @@ describe('A run and its events', () => {
     Object.assign(process.env, { FAKE_SAID: said, FAKE_STDERR: said, TEST_MCP_TOKEN: secrets.mcp, FAKE_PLAN_JSON: JSON.stringify({ title: said, repositories: ['acme/orders'] }) });
 
     const logged: string = await captureLog(() => run(box.settings()));
-    const sent: RunEvent[] = await sentEvents();
+    const sent: RunEvent[] = await sentEvents(FINAL);
     const bodies: string = JSON.stringify([...forge.events, ...forge.requests].map(({ body }) => body));
     const hidden: string = Array(5).fill('[token]').join(' ');
 

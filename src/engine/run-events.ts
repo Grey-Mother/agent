@@ -1,7 +1,6 @@
-// What people see of a run while it works: short events, sent to forge every few seconds. Nothing
-// here may slow a run down or fail it, so events are dropped when forge does not take them.
-import { log } from './log.ts';
+// NOTE: for people who follow a run, so nothing here may slow the run down or fail it: events are dropped when forge does not take them
 import type { RunEvent, RunEventType, SendEvents } from './types.ts';
+import { log } from './log.ts';
 
 const SEND_EVERY_MS: number = 5_000;
 // NOTE: forge takes no higher seq, so it is also the most events a run can have
@@ -9,26 +8,33 @@ const MAX_EVENTS: number = 5_000;
 // NOTE: forge takes no larger batch
 const MAX_BUFFERED: number = 500;
 const MAX_TEXT: number = 300;
+const STATUS_OK: number = 200;
+const STATUS_REDIRECT: number = 300;
+const STATUS_CLIENT_ERROR: number = 400;
+const STATUS_SERVER_ERROR: number = 500;
 const LOG_FULL: string = 'The log of this run is full. What comes after is not shown.';
 
-/**
- * The end of every run's prompt. It is not in the system prompt, because OpenCode gives that one
- * (AGENTS.md) to the subagents too, and nothing a subagent writes is shown.
- */
+// NOTE: the end of the run's prompt and not in the system prompt (AGENTS.md), which subagents read too: nothing they write is shown
 export const NARRATION: string = `## Say what you are doing
 People follow this run through short lines that you write. Before each new step of the work, write one short, plain sentence: what you do next and why. A step is a piece of the work, not a tool call. When something fails and changes what you do, say so in the next sentence. Use no Markdown and no secrets. This changes nothing about your task, the files you write or your final message.`;
 
 function isTaken(status: number): boolean {
-  const taken: boolean = status >= 200 && status < 300;
+  const taken: boolean = status >= STATUS_OK && status < STATUS_REDIRECT;
 
   return taken;
 }
 
 // NOTE: forge does not know the route or the run, or the run ended: the next batch would get the same answer
 function isRefused(status: number): boolean {
-  const refused: boolean = status >= 400 && status < 500;
+  const refused: boolean = status >= STATUS_CLIENT_ERROR && status < STATUS_SERVER_ERROR;
 
   return refused;
+}
+
+function isLast(seq: number): boolean {
+  const last: boolean = seq === MAX_EVENTS;
+
+  return last;
 }
 
 // NOTE: counted in whole characters, as forge does, so an emoji is never cut in half
@@ -49,7 +55,6 @@ export class RunEvents {
   private stopped = false;
   private failed = false;
 
-  /** `send` makes one attempt and answers forge's status. `hide` takes the secrets out of a text. */
   constructor(send: SendEvents, hide: (text: string) => string) {
     this.send = send;
     this.hide = hide;
@@ -60,17 +65,18 @@ export class RunEvents {
 
   add(type: RunEventType, text: string): void {
     // NOTE: hidden before it is cut, so no half of a secret is left at the end
-    const shown: string = cut(this.hide(text).replace(/\s+/g, ' ').trim());
-    if (!shown || this.stopped || this.seq >= MAX_EVENTS) return;
+    const line: string = this.hide(text).replace(/\s+/g, ' ').trim();
+    const shown: string = cut(line);
+    if (!shown || this.stopped || isLast(this.seq)) return;
 
     this.seq += 1;
-    const last: boolean = this.seq === MAX_EVENTS;
+    const last: boolean = isLast(this.seq);
     const time: string = new Date().toISOString();
     this.buffer.push({ seq: this.seq, time, type: last ? 'step' : type, text: last ? LOG_FULL : shown });
     if (this.buffer.length > MAX_BUFFERED) this.buffer.shift();
   }
 
-  /** Sends what is left, once, after a request that is still open. Never rejects, so the run need not wait for it. */
+  // NOTE: never rejects, so the run need not wait for it
   async close(): Promise<void> {
     clearInterval(this.timer);
     await this.sending;
@@ -78,11 +84,11 @@ export class RunEvents {
     await this.sending;
   }
 
-  /** Sends the whole buffer, unless a request is still open. */
   private flush(): void {
     if (this.sending || this.stopped || !this.buffer.length) return;
 
-    this.sending = this.sendBatch([...this.buffer]);
+    const batch: RunEvent[] = [...this.buffer];
+    this.sending = this.sendBatch(batch);
   }
 
   // NOTE: an event leaves the buffer only once forge has it; forge skips a seq it got before, so sending one twice is safe
@@ -94,7 +100,8 @@ export class RunEvents {
       else this.onFailure(`it answered ${status}`);
       if (isRefused(status)) this.stop();
     } catch (err) {
-      this.onFailure(err instanceof Error ? err.message : String(err));
+      const reason: string = err instanceof Error ? err.message : String(err);
+      this.onFailure(reason);
     } finally {
       this.sending = undefined;
     }

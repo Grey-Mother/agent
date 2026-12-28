@@ -509,15 +509,23 @@ function isShell(tool: string): boolean {
   return tool === 'shell';
 }
 
+function isNo(exit: number): boolean {
+  return exit === ANSWER_NO;
+}
+
+function isAnswer(program: string, exit: number): boolean {
+  return isNo(exit) && ANSWERING_COMMANDS.includes(program);
+}
+
 /** The exit code of a shell command that failed, or 0. OpenCode calls such a command "completed". */
 function failedExit(tool: string, state?: ToolState): number {
   const exit: number = state?.metadata?.metadata?.exit ?? 0;
   if (!isShell(tool) || !exit) return 0;
   const command: string = isRecord(state?.input) ? String(state.input.command ?? '') : '';
   const program: string = command.trim().split(/\s/)[0] ?? '';
-  const isAnswer: boolean = exit === ANSWER_NO && ANSWERING_COMMANDS.includes(program);
+  const code: number = isAnswer(program, exit) ? 0 : exit;
 
-  return isAnswer ? 0 : exit;
+  return code;
 }
 
 // NOTE: the first line only: the lines after it can be the content of a file (a heredoc)

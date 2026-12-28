@@ -1,6 +1,6 @@
-import { isRecord, isText } from './output.ts';
 import type { FallbackReason } from './types.ts';
 import type { OpenCodeRun } from './opencode.ts';
+import { isRecord, isText } from './output.ts';
 
 // NOTE: Claude Code's own words, because OpenCode gives both cases the same error type. Try them again when the pinned version changes
 const PLAN_PROBLEMS: readonly { reason: FallbackReason; text: RegExp }[] = [
@@ -49,16 +49,24 @@ export function hideSecrets(secrets: readonly string[], text: string): string {
   return hidden;
 }
 
+function withHiddenKeys(secrets: readonly string[], item: Record<string, unknown>): Record<string, unknown> {
+  const entries: [string, unknown][] = Object.entries(item).map(([key, field]) => [hideSecrets(secrets, key), field]);
+  const hidden: Record<string, unknown> = Object.fromEntries(entries);
+
+  return hidden;
+}
+
 // NOTE: for what leaves the pod; a model can put a secret in anything it writes, the names of fields included
 export function hideSecretsIn<T>(secrets: readonly string[], value: T): T {
   const hide = (_key: string, item: unknown): unknown => {
-    if (isText(item)) return hideSecrets(secrets, item);
-    if (!isRecord(item)) return item;
+    if (!isText(item) && !isRecord(item)) return item;
+    const hiddenItem: unknown = isText(item) ? hideSecrets(secrets, item) : withHiddenKeys(secrets, item);
 
-    return Object.fromEntries(Object.entries(item).map(([key, field]) => [hideSecrets(secrets, key), field]));
+    return hiddenItem;
   };
 
-  const hidden: T = JSON.parse(JSON.stringify(value), hide);
+  const text: string = JSON.stringify(value);
+  const hidden: T = JSON.parse(text, hide);
 
   return hidden;
 }

@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSettings } from '../src/engine/settings.ts';
 import type { Settings } from '../src/engine/settings.ts';
+import type { RunEvent, RunEventType } from '../src/engine/types.ts';
 
 export interface Recorded {
   method: string;
@@ -33,6 +34,15 @@ export interface MockServer {
 export interface Answer {
   status?: number;
   body?: unknown;
+}
+
+// NOTE: what a person sees of an event
+export type Shown = [RunEventType, string];
+
+export function shownIn(events: RunEvent[]): Shown[] {
+  const shown: Shown[] = events.map(({ type, text }) => [type, text]);
+
+  return shown;
 }
 
 export const NO_ANSWER: number = 0;
