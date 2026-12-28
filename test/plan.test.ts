@@ -5,7 +5,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import { READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
+import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, messagesRoutes, mockServer, sandbox } from './helpers.ts';
 import type { MockServer, Recorded, Sandbox } from './helpers.ts';
 
 let github: MockServer;
@@ -120,6 +120,70 @@ test('plan: forge\'s system prompt replaces the agent type\'s own and the Config
   // Caching follows the run's model, not the deployment's.
   assert.deepEqual(config.providers.gateway.models, { 'claude-forge-model': { compatibility: { cacheFormat: 'anthropic' } } });
   assert.equal(document.usage?.model, 'claude-forge-model');
+});
+
+// NOTE: one plan run on the given gateway; returns its log and the provider entry OpenCode's config got
+async function planOn(gateway: MockServer, model: string, extra: Record<string, string> = {}): Promise<{ logged: string; provider: any }> {
+  const box = planSandbox({ LLM_BASE_URL: `${gateway.url}/v1`, ...extra });
+  instructions = forgeInstructions(TASK, {}, { model });
+  await prepare(box.settings());
+  process.env.FAKE_OPENCODE_SCENARIO = 'plan';
+  process.env.FAKE_PLAN_JSON = JSON.stringify({ title: 'Order status', repositories: ['acme/orders'] });
+  gateway.requests.length = 0;
+  const logged: string = await captureLog(() => run(box.settings()));
+  const config = JSON.parse(readFileSync(join(box.dir, 'etc-opencode', 'opencode.json'), 'utf8'));
+
+  return { logged, provider: config.providers.gateway };
+}
+
+const routeChecks = (gateway: MockServer): Recorded[] => gateway.requests.filter((request) => request.path === '/v1/messages');
+
+test('plan: a Claude model talks to the gateway over the Anthropic Messages API where the gateway serves it', async () => {
+  const gateway: MockServer = await mockServer(llmRoutes, messagesRoutes);
+  const url: string = `${gateway.url}/v1/messages`;
+  try {
+    // The reasoning level is written once (reasoningEffort) and reaches the Anthropic package under its own name.
+    const claude = await planOn(gateway, 'claude-forge-model', { LLM_MODEL_OPTIONS: JSON.stringify({ limit: { context: 1000000 }, settings: { reasoningEffort: 'low' } }) });
+    assert.equal(claude.provider.package, '@opencode/ai/providers/anthropic');
+    assert.deepEqual(claude.provider.settings, { baseURL: '{env:LLM_BASE_URL}', apiKey: '{env:LLM_API_KEY}' });
+    assert.deepEqual(claude.provider.models, { 'claude-forge-model': { limit: { context: 1000000 }, settings: { effort: 'low' } } });
+    assert.ok(claude.logged.includes(`[agent] LLM API: Anthropic Messages (${url})`), claude.logged);
+    // The check of the route asks as OpenCode will, and sends no model a request: it has no body to answer.
+    const [check, ...others] = routeChecks(gateway);
+    assert.deepEqual([check?.method, check?.headers['x-api-key'], check?.headers['anthropic-version'], check?.body, others.length], ['POST', 'sk-virtual', '2023-06-01', {}, 0]);
+
+    // Another model stays on the OpenAI-compatible API, and its gateway is not asked.
+    const other = await planOn(gateway, 'test-model');
+    assert.equal(other.provider.package, '@opencode/ai/providers/openai-compatible');
+    assert.deepEqual(other.provider.models, { 'test-model': {} });
+    assert.deepEqual([routeChecks(gateway).length, other.logged.includes('LLM API:')], [0, false]);
+
+    // LLM_API sets one API for every run: openai for Claude too, anthropic for a model under another name.
+    const forced = await planOn(gateway, 'claude-forge-model', { LLM_API: 'openai' });
+    assert.equal(forced.provider.package, '@opencode/ai/providers/openai-compatible');
+    assert.deepEqual(forced.provider.models, { 'claude-forge-model': { compatibility: { cacheFormat: 'anthropic' } } });
+    assert.equal(routeChecks(gateway).length, 0);
+    const renamed = await planOn(gateway, 'test-model', { LLM_API: 'anthropic' });
+    assert.equal(renamed.provider.package, '@opencode/ai/providers/anthropic');
+    assert.deepEqual(renamed.provider.models, { 'test-model': {} });
+  } finally {
+    await gateway.close();
+  }
+});
+
+test('plan: on a gateway without the Anthropic Messages API a Claude model keeps the OpenAI-compatible one, and LLM_API=anthropic stops the run', async () => {
+  const url: string = `${llm.url}/v1/messages`;
+  const claude = await planOn(llm, 'claude-forge-model');
+  assert.equal(claude.provider.package, '@opencode/ai/providers/openai-compatible');
+  assert.deepEqual(claude.provider.models, { 'claude-forge-model': { compatibility: { cacheFormat: 'anthropic' } } });
+  assert.ok(claude.logged.includes(`[agent] LLM API: OpenAI-compatible, as the gateway does not serve the Anthropic Messages API at ${url}: it answered 404`), claude.logged);
+
+  // Asked for by name, a missing route fails the run in seconds: OpenCode would retry it until the timeout.
+  const box = planSandbox({ LLM_API: 'anthropic' });
+  await prepare(box.settings());
+  process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
+  await assert.rejects(run(box.settings()), { message: `LLM_API is anthropic, but the gateway does not serve the Anthropic Messages API at ${url}: it answered 404` });
+  assert.ok(!existsSync(join(box.dir, 'opencode-call.json')), 'OpenCode was never started');
 });
 
 test('plan: instructions without a system prompt keep the agent type\'s own, and unreadable ones stop the run', async () => {

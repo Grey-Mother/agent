@@ -155,6 +155,22 @@ test('Claude models get prompt caching without being asked, other models do not,
   assert.deepEqual(optionsOf('our-model', cached), cached);
 });
 
+test('on the Anthropic Messages API the model entry gets no cache format, and the reasoning level the name that package reads', () => {
+  const optionsOf = (options?: unknown): Record<string, unknown> =>
+    modelOptions(loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', LLM_MODEL: 'claude-opus-5-5', ...(options !== undefined && { LLM_MODEL_OPTIONS: JSON.stringify(options) }) }), 'anthropic');
+  assert.deepEqual(optionsOf(), {});
+  assert.deepEqual(optionsOf({ limit: { context: 1 }, settings: { reasoningEffort: 'low', timeout: 5 } }), { limit: { context: 1 }, settings: { effort: 'low', timeout: 5 } });
+  // What the deployment says itself is kept as it is: its own effort wins, and so does a cache format.
+  assert.deepEqual(optionsOf({ settings: { reasoningEffort: 'low', effort: 'high' } }), { settings: { effort: 'high' } });
+  assert.deepEqual(optionsOf({ settings: { timeout: 5 }, compatibility: { cacheFormat: 'anthropic' } }), { settings: { timeout: 5 }, compatibility: { cacheFormat: 'anthropic' } });
+});
+
+test('LLM_API is auto unless the deployment names one of the two APIs', () => {
+  const apiOf = (value?: string): string => loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', ...(value !== undefined && { LLM_API: value }) }).llmApi;
+  assert.deepEqual([apiOf(), apiOf(''), apiOf('openai'), apiOf('anthropic')], ['auto', 'auto', 'openai', 'anthropic']);
+  assert.throws(() => apiOf('bedrock'), { message: "invalid LLM_API 'bedrock' (auto, openai, anthropic)" });
+});
+
 test('a Claude run of more than two steps that paid full price for more than it read from the cache gets a warning', () => {
   const usage = { ...new EventSummary('claude-opus-5-5').totals(), steps: 3, input_tokens: 30_000 };
   assert.match(cacheWarning(usage), /in 3 steps, 30000 input tokens were paid at full price and 0 were read from the cache/);
@@ -225,7 +241,7 @@ test('settings: defaults for github.com and for GitHub Enterprise, and input che
   assert.equal(settings.branch, 'agent/plan-1');
   assert.equal(settings.timeoutSeconds, 2700);
   // A run that is given no model uses the default; forge's instructions can still name another.
-  assert.equal(settings.llmModel, 'claude-opus-5-5');
+  assert.equal(settings.llmModel, 'claude-opus-5-6');
   assert.equal(loadSettings({ ...base, LLM_MODEL: 'claude-sonnet-5-5' }).llmModel, 'claude-sonnet-5-5');
   assert.equal(loadSettings({ ...base, GITHUB_HOST: 'git.corp.example' }).githubApiUrl, 'https://git.corp.example/api/v3');
   // The organization a run was started for is set only where the chart has several.

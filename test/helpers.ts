@@ -88,6 +88,12 @@ export const llmRoutes: Route = (request) =>
   request.method === 'GET' && request.path === '/v1/models' ? { body: { data: [{ id: 'test-model' }, { id: 'claude-forge-model' }] } } : undefined;
 
 // NOTE: forge's ids are UUIDs: the ticket of every test, and the run of each built-in agent type
+// NOTE: how a gateway that serves the Anthropic Messages API answers the engine's check of the route, a request without a body (LiteLLM's answer)
+export const messagesRoutes: Route = (request) =>
+  request.method === 'POST' && request.path === '/v1/messages'
+    ? { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: "anthropic_messages: Missing required parameter: 'messages'." } } }
+    : undefined;
+
 export const TICKET_ID: string = '35c396a1-bff2-46c2-9354-3b5216996597';
 export const RUN_IDS: Record<string, string> = {
   plan: '5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30',

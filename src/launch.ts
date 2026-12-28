@@ -39,7 +39,7 @@ Options:
   --run-id <id>            default: <type>-<UTC date>-<UTC time>-<4 hex>. With forge, the
                            ID of the run it created
   --model <name>           a model name your LLM gateway offers (default: the chart's llm.defaultModel,
-                           which is claude-opus-5-5 unless you changed it).
+                           which is claude-opus-5-6 unless you changed it).
                            With forge, the model its instructions name wins
   -n, --namespace <ns>     default: $AGENT_NAMESPACE, else grey-mother
   --template-file <path>   read the Job template from a file and not from the cluster

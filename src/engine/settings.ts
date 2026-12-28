@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fail } from './log.ts';
+import type { LlmApiSetting } from './types.ts';
 
 export interface Settings {
   agentType: string;
@@ -60,6 +61,11 @@ export interface Settings {
   llmModel: string;
   /** Extra OpenCode options for the model entry. They take precedence over the engine's own. */
   llmModelOptions: Record<string, unknown>;
+  /**
+   * The API of the gateway the run uses. auto: the Anthropic Messages API for a Claude model
+   * when the gateway serves it, and the OpenAI-compatible one for everything else.
+   */
+  llmApi: LlmApiSetting;
   /** Seconds OpenCode may run before it is stopped. */
   timeoutSeconds: number;
 
@@ -77,7 +83,7 @@ export const SYSTEM_PROMPT_FILE: string = 'system-prompt.md';
 export const MODEL_FILE: string = 'model';
 
 // NOTE: the model of a run that is given none: no LLM_MODEL in its deployment, and none in forge's instructions
-export const DEFAULT_LLM_MODEL: string = 'claude-opus-5-5';
+export const DEFAULT_LLM_MODEL: string = 'claude-opus-5-6';
 
 const HOST = /^[A-Za-z0-9.-]+(:[0-9]+)?$/;
 export const AGENT_TYPE = /^[a-z][a-z0-9-]*$/;
@@ -89,6 +95,13 @@ export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
 export const GITHUB_ORG = /^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$/;
 
 const RUN_CODE: RegExp = /^[0-9a-f]{64}$/;
+const LLM_APIS: readonly LlmApiSetting[] = ['auto', 'openai', 'anthropic'];
+
+function isLlmApi(value: string): value is LlmApiSetting {
+  const known: boolean = LLM_APIS.some((api) => api === value);
+
+  return known;
+}
 
 const builtInAgents = resolve(dirname(fileURLToPath(import.meta.url)), '../../agents');
 export const SHELL_FILE: string = resolve(dirname(fileURLToPath(import.meta.url)), '../../shell/bash');
@@ -126,6 +139,9 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     }
   }
 
+  const llmApi: string = get('LLM_API', 'auto');
+  if (!isLlmApi(llmApi)) fail(`invalid LLM_API '${llmApi}' (${LLM_APIS.join(', ')})`);
+
   const timeoutSeconds = Number(get('AGENT_TIMEOUT', '2700'));
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) fail('AGENT_TIMEOUT must be a positive number of seconds');
 
@@ -160,6 +176,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     llmApiKey: get('LLM_API_KEY'),
     llmModel: get('LLM_MODEL', DEFAULT_LLM_MODEL),
     llmModelOptions,
+    llmApi,
     timeoutSeconds,
     opencodeBin: get('OPENCODE_BIN', 'opencode'),
     opencodeSystemDir: get('OC_SYSTEM_DIR', '/etc/opencode'),

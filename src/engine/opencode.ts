@@ -9,10 +9,20 @@ import { fail, log } from './log.ts';
 import { isRecord } from './output.ts';
 import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import type { McpCount, PermissionRule, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
+import type { LlmApi, LlmApiSetting, McpCount, PermissionRule, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
 const PROVIDER = 'gateway';
+/** OpenCode's package for each API of the gateway. Only the Anthropic one sends the model's reasoning back to it on the next turn. */
+const PACKAGES: Record<LlmApi, string> = {
+  openai: '@opencode/ai/providers/openai-compatible',
+  anthropic: '@opencode/ai/providers/anthropic',
+};
+/** The headers OpenCode's Anthropic package sends, so the check of the route asks the gateway the same way. */
+const ANTHROPIC_VERSION = '2023-06-01';
+const ROUTE_CHECK_TIMEOUT_MS = 15_000;
+// NOTE: a gateway that serves the Anthropic Messages API knows the route and refuses a request without a body
+const REFUSED_STATUSES: readonly number[] = [400, 422];
 /** OpenCode's built-in provider that starts Claude Code, for a run on an AI plan. */
 const PLAN_PROVIDER = 'claude-agent';
 // NOTE: an ANTHROPIC_ variable would make Claude Code pay another way or send the token elsewhere
@@ -104,13 +114,82 @@ export function installPromptAndSkills(settings: Settings, typeDir: string): str
 /** Matches anywhere in the name: gateways add prefixes, for example bedrock/us.anthropic.claude-opus-5-5. */
 const isClaude = (model: string): boolean => /claude/i.test(model);
 
+const isAuto = (setting: LlmApiSetting): boolean => setting === 'auto';
+const isOpenAi = (setting: LlmApiSetting): boolean => setting === 'openai';
+const isAnthropic = (api: LlmApi): boolean => api === 'anthropic';
+
+/** Where the gateway serves the Anthropic Messages API when it does: OpenCode adds /messages to the base URL. */
+const messagesUrl = (settings: Settings): string => `${settings.llmBaseUrl}/messages`;
+
 /**
- * Returns the options of the run's model entry, with prompt caching on for Claude models. Claude
- * caches only what a request marks with cache_control, and OpenCode cannot detect Claude behind an
- * OpenAI-compatible gateway. Values from LLM_MODEL_OPTIONS take precedence.
+ * Asks the gateway whether it serves the Anthropic Messages API, with a request without a body:
+ * it reaches no model and costs nothing. Returns '' when it does, else why not.
  */
-export function modelOptions(settings: Settings): Record<string, unknown> {
+async function messagesRouteProblem(settings: Settings): Promise<string> {
+  let status: number;
+  try {
+    const res: Response = await fetch(messagesUrl(settings), {
+      method: 'POST',
+      headers: { 'x-api-key': settings.llmApiKey, 'anthropic-version': ANTHROPIC_VERSION, 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(ROUTE_CHECK_TIMEOUT_MS),
+    });
+    status = res.status;
+    await res.body?.cancel();
+  } catch (err) {
+    const unreachable: string = `it is not reachable: ${(err as Error).message}`;
+
+    return unreachable;
+  }
+
+  const problem: string = REFUSED_STATUSES.includes(status) ? '' : `it answered ${status}`;
+
+  return problem;
+}
+
+/**
+ * The API of the gateway this run uses. The Anthropic Messages API gives the model its own
+ * reasoning back on the next turn, which the OpenAI-compatible one does not: without it a Claude
+ * model reasons again from the start between tool calls. OpenCode retries a route the gateway
+ * does not have silently until the timeout, so the route is checked first.
+ */
+export async function chooseApi(settings: Settings): Promise<LlmApi> {
+  const { llmApi, llmModel }: Settings = settings;
+  if (isOpenAi(llmApi)) return 'openai';
+  if (isAuto(llmApi) && !isClaude(llmModel)) return 'openai';
+
+  const url: string = messagesUrl(settings);
+  const problem: string = await messagesRouteProblem(settings);
+  if (!problem) {
+    log(`LLM API: Anthropic Messages (${url})`);
+
+    return 'anthropic';
+  }
+  if (!isAuto(llmApi)) return fail(`LLM_API is anthropic, but the gateway does not serve the Anthropic Messages API at ${url}: ${problem}`);
+  log(`LLM API: OpenAI-compatible, as the gateway does not serve the Anthropic Messages API at ${url}: ${problem}`);
+
+  return 'openai';
+}
+
+// NOTE: OpenCode's Anthropic package names the reasoning level `effort` and ignores `reasoningEffort`, so one setting works for both APIs
+function withEffort(options: Record<string, unknown>): Record<string, unknown> {
+  const given: unknown = options.settings;
+  if (!isRecord(given) || given.reasoningEffort === undefined) return options;
+  const { reasoningEffort, ...others }: Record<string, unknown> = given;
+  const renamed: Record<string, unknown> = { ...options, settings: { effort: reasoningEffort, ...others } };
+
+  return renamed;
+}
+
+/**
+ * Returns the options of the run's model entry. Values from LLM_MODEL_OPTIONS take precedence.
+ * On the OpenAI-compatible API, prompt caching is turned on for Claude models: Claude caches only
+ * what a request marks with cache_control, and OpenCode cannot detect Claude behind such a
+ * gateway. On the Anthropic Messages API OpenCode marks the requests itself.
+ */
+export function modelOptions(settings: Settings, api: LlmApi = 'openai'): Record<string, unknown> {
   const options = settings.llmModelOptions;
+  if (isAnthropic(api)) return withEffort(options);
   if (!isClaude(settings.llmModel)) return options;
   const compatibility = (options.compatibility ?? {}) as Record<string, unknown>;
   return { ...options, compatibility: { cacheFormat: 'anthropic', ...compatibility } };
@@ -201,10 +280,10 @@ function onPlan(settings: Settings, config: OpenCodeConfig): OpenCodeConfig {
 
 /**
  * Writes OpenCode's config: updates off (user level), provider, MCP servers and permissions
- * (system level). `env` is the environment OpenCode will run with. Returns the names of the
- * MCP servers.
+ * (system level). `env` is the environment OpenCode will run with, `api` the API of the gateway
+ * (chooseApi). Returns the names of the MCP servers.
  */
-export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string): string[] {
+export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string, api: LlmApi = 'openai'): string[] {
   mkdirSync(userConfigDir(settings), { recursive: true });
   mkdirSync(settings.opencodeSystemDir, { recursive: true });
   writeFileSync(join(userConfigDir(settings), 'opencode.json'), JSON.stringify({ $schema: 'https://opencode.ai/config.json', update: 'disable' }, null, 2));
@@ -218,9 +297,9 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
     providers: {
       [PROVIDER]: {
         name: 'LLM gateway',
-        package: '@opencode/ai/providers/openai-compatible',
+        package: PACKAGES[api],
         settings: { baseURL: '{env:LLM_BASE_URL}', apiKey: '{env:LLM_API_KEY}' },
-        models: { [settings.llmModel]: modelOptions(settings) },
+        models: { [settings.llmModel]: modelOptions(settings, api) },
       },
     },
     permissions: [...baseRules(settings), ...typeRules],

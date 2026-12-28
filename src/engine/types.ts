@@ -135,6 +135,12 @@ export interface ToolPart {
   state?: ToolState;
 }
 
+/** The API of the LLM gateway a run talks to. */
+export type LlmApi = 'openai' | 'anthropic';
+
+/** What a deployment asks for: one of the two, or auto to let the run choose by its model. */
+export type LlmApiSetting = 'auto' | LlmApi;
+
 /** How often one MCP server was called in a run. */
 export interface McpCount {
   calls: number;

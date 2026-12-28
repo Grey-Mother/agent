@@ -91,7 +91,7 @@ _gm_setup() {
   export OPENCODE_CONFIG="$GM_DIR/etc-opencode/opencode.json"
   export LLM_BASE_URL="http://localhost:$GM_LITELLM_PORT/v1"
   export LLM_API_KEY="${LITELLM_MASTER_KEY:-sk-local-dev}"
-  export LLM_MODEL="${LLM_MODEL:-claude-opus-5-5}"
+  export LLM_MODEL="${LLM_MODEL:-claude-opus-5-6}"
 
   echo "Ready: $AGENT_TYPE run $RUN_ID in $GM_DIR, model $LLM_MODEL. Task: $GM_TASK"
 }
@@ -107,7 +107,7 @@ _gm_teardown() {
 
   export HOME="$real_home"
   unset GM_REAL_HOME AGENT_TYPE RUN_ID TICKET_ID META_DIR OUT_DIR WORKSPACE \
-    OC_SYSTEM_DIR OPENCODE_CONFIG LLM_BASE_URL LLM_API_KEY LLM_MODEL LLM_MODEL_OPTIONS \
+    OC_SYSTEM_DIR OPENCODE_CONFIG LLM_BASE_URL LLM_API_KEY LLM_MODEL LLM_MODEL_OPTIONS LLM_API \
     GITHUB_APP_DIR GITHUB_TOKEN_FILE CONFIG_DIR CONTEXT_SRC_DIR INPUT_DIR TERMINATION_LOG
   echo "HOME is $HOME again, and the run's variables are removed from this terminal."
 }

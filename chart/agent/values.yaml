@@ -50,6 +50,17 @@ github:
 llm:
   # An OpenAI-compatible gateway. LiteLLM is what this project is tested with.
   baseUrl: http://litellm.litellm.svc:4000/v1
+  # Which API of the gateway the runs use.
+  #   auto       a run on a Claude model (a name with "claude" in it) uses the Anthropic Messages
+  #              API, <baseUrl>/messages, when the gateway serves it, as LiteLLM does. Every other
+  #              run uses the OpenAI-compatible API. A run's log says which, on its "LLM API" line.
+  #   openai     always the OpenAI-compatible API
+  #   anthropic  always the Anthropic Messages API; a run fails at its start when the gateway
+  #              does not serve it. For a Claude model your gateway offers under another name.
+  # Why it matters: Claude gets its own reasoning back on the next turn only over the Anthropic
+  # Messages API. Over the OpenAI-compatible one it reasons again from the start between tool
+  # calls, which can take most of a long run.
+  api: auto
   # Secret with the gateway key the agent container uses. Use a budget-limited virtual key.
   keySecret:
     name: litellm-agent-key
@@ -57,10 +68,23 @@ llm:
   # The model a run uses when nothing else names one. A model name your gateway offers.
   # Two things win over it: --model of the launcher, and with forge the model the run's
   # instructions name (the ticket's pipeline). The gateway must offer that one too.
-  defaultModel: claude-opus-5-5
-  # Extra OpenCode options for the model. Prompt caching is on by default for models with "claude"
-  # in their name. To turn it on for a Claude model your gateway offers under another name:
-  #   modelOptions: { compatibility: { cacheFormat: anthropic } }
+  defaultModel: claude-opus-5-6
+  # Extra OpenCode options for the model: the entry of the run's model in OpenCode's config, so
+  # they apply to whichever model a run uses. The ones worth knowing:
+  # - compatibility.cacheFormat: for the OpenAI-compatible API only (over the Anthropic Messages
+  #   API OpenCode caches by itself). Prompt caching is on by default for models with "claude" in
+  #   their name. To turn it on for a Claude model your gateway offers under another name:
+  #     modelOptions: { compatibility: { cacheFormat: anthropic } }
+  # - limit: OpenCode does not know how large a gateway model's context is, and assumes 200,000
+  #   tokens. Near that size it replaces the conversation with a summary, and the agent then
+  #   reads the same files again. Give the model's real size when it is larger:
+  #     modelOptions: { limit: { context: 1000000, input: 1000000 } }
+  #   limit.output (32,000 when not set) is the most one answer may take, reasoning included.
+  # - settings.reasoningEffort: OpenCode sends no reasoning level, so the model's own default
+  #   applies. A run whose log stands still for minutes between two tool calls is reasoning, and
+  #   reasoning_tokens in its usage line says how much. To send a level, one your gateway accepts
+  #   for the model (the same setting works for both APIs):
+  #     modelOptions: { settings: { reasoningEffort: low } }
   modelOptions: {}
 
 # Forge: the Grey-Mother API, which runs get their instructions from and report to

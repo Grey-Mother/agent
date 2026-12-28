@@ -106,7 +106,8 @@ Each run loads only its own prompt and its own type's skills. The plan agent nev
 
 OpenCode runs headless: one command, no screen, no person. It starts, works and exits with a
 code, which is the shape of a Kubernetes Job. It speaks the OpenAI-compatible API, so it is not
-tied to one model vendor. Its version is pinned in the Dockerfile.
+tied to one model vendor, and the Anthropic Messages API for Claude models where the gateway
+serves it (`llm.api`). Its version is pinned in the Dockerfile.
 
 For a run on an AI plan, OpenCode's built-in provider `claude-agent` starts Claude Code, which is
 in the image too and calls Claude with the plan's token. OpenCode still runs the tools. Only the text

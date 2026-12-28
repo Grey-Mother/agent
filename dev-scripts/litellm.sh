@@ -101,7 +101,7 @@ key: only LiteLLM uses that one. Paste these lines in the terminal where you run
 
   export LLM_BASE_URL=http://localhost:$PORT/v1
   export LLM_API_KEY=$MASTER_KEY
-  export LLM_MODEL=claude-opus-5-5
+  export LLM_MODEL=claude-opus-5-6
 
 When the agent itself runs in Docker, use http://host.docker.internal:$PORT/v1.
 
