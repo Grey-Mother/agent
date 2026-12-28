@@ -5,11 +5,12 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { hideSecrets, hideSecretsIn } from '../src/engine/ai-plan.ts';
 import { credentialHelper } from '../src/engine/exec.ts';
 import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
-import { cacheWarning, checkMessagesRoute, chooseApi, EventSummary, mcpWarnings, modelOptions } from '../src/engine/opencode.ts';
+import { cacheWarning, checkMessagesRoute, chooseApi, EventSummary, mcpSecrets, mcpWarnings, modelOptions } from '../src/engine/opencode.ts';
 import { extractOutputDocument } from '../src/engine/output.ts';
 import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
@@ -322,7 +323,7 @@ test('mcpWarnings: what OpenCode logged about its MCP servers, once each and fro
   const box = sandbox('plan');
   const settings = box.settings();
   const logFile: string = join(box.dir, 'home', '.local', 'share', 'opencode', 'log', 'opencode.log');
-  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z', ''), [`OpenCode's log is not at ${logFile}, so what went wrong with an MCP server is not shown`]);
+  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z', []), [`OpenCode's log is not at ${logFile}, so what went wrong with an MCP server is not shown`]);
 
   // NOTE: lines as OpenCode 2.4.6 writes them: a server that is down, an entry it skipped (logged twice), a call that timed out
   const lines: string[] = [
@@ -336,11 +337,38 @@ test('mcpWarnings: what OpenCode logged about its MCP servers, once each and fro
   ];
   mkdirSync(join(logFile, '..'), { recursive: true });
   writeFileSync(logFile, lines.join('\n'));
-  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z', ''), [
+  assert.deepEqual(mcpWarnings(settings, '2026-12-22T10:00:00.000Z', []), [
     'mcp connect failed: server=docs status.status=failed status.error="Version negotiation probe failed: ECONNREFUSED: Unable to connect. Is the computer able to access the url?"',
     'configuration normalization diagnostic: path=$.mcp.servers.wiki action="skipped malformed recognized value"',
     'failed to call MCP tool: server=docs error="Request timed out"',
   ]);
+});
+
+test('hideSecrets: every known secret goes, as it is and as JSON writes it, and a short value stays', () => {
+  const quoted: string = 'pa"ss\\word';
+  const cases: { secrets: string[]; text: string; hidden: string }[] = [
+    { secrets: ['ghs_secret', 'sk-virtual'], text: 'ghs_secret, sk-virtual and ghs_secret', hidden: '[token], [token] and [token]' },
+    { secrets: ['', '1234567'], text: 'an empty secret and 1234567 change nothing', hidden: 'an empty secret and 1234567 change nothing' },
+    { secrets: ['12345678'], text: '12345678', hidden: '[token]' },
+    // The longer one first: the other way around would leave "-and-more".
+    { secrets: ['mcp-token', 'mcp-token-and-more'], text: 'mcp-token-and-more', hidden: '[token]' },
+    { secrets: [quoted], text: `${quoted} ${JSON.stringify({ text: quoted })}`, hidden: '[token] {"text":"[token]"}' },
+  ];
+  for (const { secrets, text, hidden } of cases) assert.equal(hideSecrets(secrets, text), hidden);
+});
+
+test('hideSecretsIn: hides in every text of a value, names of fields too, and keeps the rest as it is', () => {
+  const value: unknown = { 'ghs_secret': ['a ghs_secret', { deep: 'ghs_secret' }], count: 12345678, none: null, done: true };
+  assert.deepEqual(hideSecretsIn(['ghs_secret', '12345678'], value), { '[token]': ['a [token]', { deep: '[token]' }], count: 12345678, none: null, done: true });
+});
+
+test('mcpSecrets: the value of every variable mcp.json names, and none without it', () => {
+  const box = sandbox('plan');
+  const settings = box.settings();
+  const env: NodeJS.ProcessEnv = { DOCS_TOKEN: 'docs-secret', OTHER: 'not asked for' };
+  assert.deepEqual(mcpSecrets(settings, env), []);
+  writeFileSync(join(box.dir, 'config', 'mcp.json'), JSON.stringify({ docs: { headers: { Authorization: 'Bearer {env:DOCS_TOKEN}', Again: '{env:DOCS_TOKEN}' } }, wiki: { url: '{env:NOT_SET}' } }));
+  assert.deepEqual(mcpSecrets(settings, env), ['docs-secret', '']);
 });
 
 test('the output document is cut out of a pod log', () => {

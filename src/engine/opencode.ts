@@ -5,7 +5,7 @@ import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, 
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { hideToken } from './ai-plan.ts';
+import { hideSecrets } from './ai-plan.ts';
 import { fail, log } from './log.ts';
 import { isRecord } from './output.ts';
 import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
@@ -313,10 +313,25 @@ function parseMcpServers(file: string, text: string): Record<string, unknown> {
   return parsed;
 }
 
+/** The names of the environment variables the text of mcp.json asks for, once each. */
+function variablesIn(text: string): string[] {
+  const names: Set<string> = new Set([...text.matchAll(ENV_PLACEHOLDER)].map((match) => match[1] ?? ''));
+
+  return [...names];
+}
+
+/** The values the MCP servers of this agent type take from the environment: their tokens. */
+export function mcpSecrets(settings: Settings, env: NodeJS.ProcessEnv): string[] {
+  const file: string = join(settings.configDir, MCP_FILE);
+  if (!existsSync(file)) return [];
+  const values: string[] = variablesIn(readFileSync(file, 'utf8')).map((name) => env[name] ?? '');
+
+  return values;
+}
+
 /** OpenCode turns an {env:NAME} that is not set into an empty string, so the log names those. */
 function warnUnsetVariables(text: string, env: NodeJS.ProcessEnv): void {
-  const names: Set<string> = new Set([...text.matchAll(ENV_PLACEHOLDER)].map((match) => match[1] ?? ''));
-  for (const name of names) {
+  for (const name of variablesIn(text)) {
     if (!env[name]) log(`warning: the MCP servers use the environment variable ${name}, which is not set`);
   }
 }
@@ -503,13 +518,13 @@ function describeLogLine(line: string): string {
  * that did not connect, a token it refused, an entry OpenCode skipped, a call that failed.
  * Without these a run with a broken server looks like a run that never called it.
  */
-export function mcpWarnings(settings: Settings, since: string, planToken: string): string[] {
+export function mcpWarnings(settings: Settings, since: string, secrets: readonly string[]): string[] {
   const file: string = join(settings.home, ...OPENCODE_LOG);
   if (!existsSync(file)) return [`OpenCode's log is not at ${file}, so what went wrong with an MCP server is not shown`];
   // NOTE: a run on a developer's machine keeps its home folder, and with it the log of earlier runs
   const fromThisRun = (line: string): boolean => (/^timestamp=(\S+)/.exec(line)?.[1] ?? '') >= since;
-  // NOTE: hidden in the whole log, as a line is cut short and could keep half of the token
-  const text: string = hideToken(planToken, readFileSync(file, 'utf8'));
+  // NOTE: hidden in the whole log, as a line is cut short and could keep half of a secret
+  const text: string = hideSecrets(secrets, readFileSync(file, 'utf8'));
   const lines: string[] = text.split('\n').filter(isMcpWarning).filter(fromThisRun).map(describeLogLine);
   const warnings: string[] = [...new Set(lines)].slice(0, MCP_WARNINGS_MAX);
 
@@ -517,9 +532,9 @@ export function mcpWarnings(settings: Settings, since: string, planToken: string
 }
 
 /** Says in the pod log how often each MCP server was called, and what went wrong with one. */
-export function logMcp(settings: Settings, summary: string, since: string, planToken: string): void {
+export function logMcp(settings: Settings, summary: string, since: string, secrets: readonly string[]): void {
   log(`MCP calls: ${summary}`);
-  const warnings: string[] = mcpWarnings(settings, since, planToken);
+  const warnings: string[] = mcpWarnings(settings, since, secrets);
   for (const warning of warnings) log(`MCP warning: ${warning}`);
 }
 
@@ -667,7 +682,7 @@ export function childEnv(settings: Settings, githubToken: string, planToken: str
 }
 
 /** Runs OpenCode headless on the prompt, inside the workspace, until it exits or the timeout hits. */
-export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string): Promise<OpenCodeRun> {
+export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[]): Promise<OpenCodeRun> {
   mkdirSync(settings.outDir, { recursive: true });
   const events = new EventSummary(settings.llmModel, mcpServers);
   const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
@@ -696,7 +711,7 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
 
     const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream });
     lines.on('line', (printed) => {
-      const line: string = hideToken(planToken, printed);
+      const line: string = hideSecrets(secrets, printed);
       eventsFile.write(`${line}\n`);
       const trace = events.add(line);
       if (trace) process.stdout.write(`${trace}\n`);
@@ -707,7 +722,7 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
       if (killTimer) clearTimeout(killTimer);
       closeSync(stderrFd);
       // NOTE: hidden only now: a pipe for stderr would keep the run open until every leftover process lets go of it
-      if (planToken) writeFileSync(stderrFile, hideToken(planToken, readFileSync(stderrFile, 'utf8')));
+      writeFileSync(stderrFile, hideSecrets(secrets, readFileSync(stderrFile, 'utf8')));
     };
     child.on('error', (err) => {
       cleanup();

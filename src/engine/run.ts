@@ -5,11 +5,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentTypeDir, loadSpecificAgent } from './agent-type.ts';
-import { hideToken, hideTokenIn, planProblemOf } from './ai-plan.ts';
+import { hideSecrets, hideSecretsIn, planProblemOf } from './ai-plan.ts';
 import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
-import { cacheWarning, childEnv, chooseApi, installPromptAndSkills, logMcp, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
+import { cacheWarning, childEnv, chooseApi, installPromptAndSkills, logMcp, mcpSecrets, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
@@ -86,7 +86,7 @@ async function saveMade(settings: Settings, made: RunArtifact[]): Promise<Saved>
   return result;
 }
 
-function createContext(settings: Settings, startedAt: string, env: NodeJS.ProcessEnv): RunContext {
+function createContext(settings: Settings, startedAt: string, env: NodeJS.ProcessEnv, secrets: readonly string[]): RunContext {
   return {
     settings,
     owner: (readIfExists(join(settings.metaDir, 'owner')) ?? '').trim(),
@@ -94,13 +94,26 @@ function createContext(settings: Settings, startedAt: string, env: NodeJS.Proces
     ticket: readTicket(settings),
     repos: readRepos(settings.metaDir),
     startedAt,
-    log,
+    log: (message) => log(hideSecrets(secrets, message)),
     fail,
     readOutputFile: (name) => readIfExists(join(settings.agentOutputDir, name)),
     readMeta: (name) => readIfExists(join(settings.metaDir, name)),
     git: (args, cwd) => gitTry(args, { cwd, env }),
     github: (path) => githubGet(settings.githubApiUrl, settings.githubTokenFile, path),
   };
+}
+
+function readGithubToken(settings: Settings): string {
+  const token: string = (readIfExists(settings.githubTokenFile) ?? '').trim();
+
+  return token;
+}
+
+// NOTE: every secret the engine knows of in this container, but the plan's token, which it asks for later
+function readSecrets(settings: Settings): string[] {
+  const secrets: string[] = [readGithubToken(settings), settings.llmApiKey, settings.runCode, ...mcpSecrets(settings, process.env)];
+
+  return secrets;
 }
 
 /** git and gh use the short-lived token. git sends it only to https://<the GitHub host>. */
@@ -126,15 +139,15 @@ interface Outcome {
   fallback_reason?: OutputDocument['fallback_reason'];
 }
 
-async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string): Promise<Outcome> {
+async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, secrets: readonly string[]): Promise<Outcome> {
   for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
     if (!value) fail(`${name} is required`);
   }
-  const githubToken = (readIfExists(settings.githubTokenFile) ?? '').trim();
+  const githubToken: string = readGithubToken(settings);
   // NOTE: the model can make git run a command of its own (.git/config), so the engine's git never holds the plan's token
   const env = childEnv(settings, githubToken, '');
   const opencodeEnv = childEnv(settings, githubToken, planToken);
-  const ctx = createContext(settings, startedAt, env);
+  const ctx = createContext(settings, startedAt, env, secrets);
   if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, TASK_FILE)})`);
   mkdirSync(settings.outDir, { recursive: true });
 
@@ -156,13 +169,13 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
-  const run = await runOpenCode(settings, prompt, opencodeEnv, mcpServers, planToken);
+  const run = await runOpenCode(settings, prompt, opencodeEnv, mcpServers, planToken, secrets);
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);
   const uncached: string = cacheWarning(run.usage);
   if (uncached) log(uncached);
-  if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt, planToken);
+  if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt, secrets);
 
   let runError = '';
   if (run.timedOut) {
@@ -191,7 +204,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   // NOTE: what the run made is saved in forge first; the result then names it, where forge reads it: result.artifacts.
   // A run that failed hands over nothing: a plan cut short by the timeout must not become the ticket's plan
   const made: RunArtifact[] = runError ? [] : (checked?.artifacts ?? []);
-  const safe: RunArtifact[] = hideTokenIn(planToken, made);
+  const safe: RunArtifact[] = hideSecretsIn(secrets, made);
   const saved: Saved = await saveMade(settings, safe);
   const result: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, saved.artifacts);
   if (runError) {
@@ -204,7 +217,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
 
   const shown = agent.show?.(ctx, checked.result);
   if (shown) {
-    const text: string = hideToken(planToken, shown.trimEnd());
+    const text: string = hideSecrets(secrets, shown.trimEnd());
     process.stdout.write(`${text}\n`);
   }
 
@@ -233,19 +246,21 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
   const agent = await loadSpecificAgent(settings);
 
   let outcome: Outcome;
-  let planToken: string = '';
+  let secrets: string[] = [];
   try {
-    if (settings.runCode) planToken = await fetchPlanToken(settings);
-    outcome = await work(agent, settings, startedAt, planToken);
+    secrets = readSecrets(settings);
+    const planToken: string = settings.runCode ? await fetchPlanToken(settings) : '';
+    secrets = [planToken, ...secrets];
+    outcome = await work(agent, settings, startedAt, planToken, secrets);
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
-    const details: string = hideToken(planToken, errorMessage(err));
+    const details: string = hideSecrets(secrets, errorMessage(err));
     const reason: Outcome['fallback_reason'] = err instanceof NoPlanToken ? 'no_token' : undefined;
     if (!(err instanceof Fatal)) log(`ERROR: ${details}`);
     outcome = { status: 'failed', error: message, message, summary: '', ...(reason && { fallback_reason: reason }) };
   }
 
-  outcome = hideTokenIn(planToken, outcome);
+  outcome = hideSecretsIn(secrets, outcome);
 
   // One output document, the same shape for every agent type.
   const document: OutputDocument = {
@@ -255,7 +270,7 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
     agent_type: settings.agentType,
     status: outcome.status,
     ...(!isSucceeded(outcome.status) && { error: reasonOf(outcome) }),
-    task: readIfExists(join(settings.metaDir, TASK_FILE)) ?? '',
+    task: hideSecrets(secrets, readIfExists(join(settings.metaDir, TASK_FILE)) ?? ''),
     summary: outcome.summary,
     ...(outcome.result != null && { result: outcome.result }),
     ...(outcome.usage && { usage: outcome.usage }),
