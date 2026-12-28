@@ -25,10 +25,37 @@ The same six stages happen for every run.
    sends the result back, and repeats until the task is done or the timeout hits. Every few seconds
    the engine sends forge [what the agent did](forge-api.md#the-events-of-a-run). When an AI plan
    cannot pay, the run fails and says why, and forge starts a new run on the gateway.
-6. **The work is checked and reported.** A check written for the agent type looks at what
+6. **The work is checked and reported.** When the run stopped or left work undelivered, the engine
+   first [saves that work](#a-build-that-stops). A check written for the agent type looks at what
    really exists. The engine saves what the run made (a plan, for example) in forge as
    artifacts, builds the [output document](output.md), prints it, and reports it to forge,
    which ends the run there.
+
+## A build that stops
+
+A code run works on the branch `agent/<ticket-id>`, so the ticket's next build finds it by its
+name alone.
+
+- **The model pushes early**: once the code is written, before the checks, and again at the end.
+  It keeps a status in the bodies of its commits: what is done and what is left and, when its
+  prompt gives it checks, what they found.
+- **The engine is the safety net.** When a run times out, fails or leaves work without a pull
+  request, the engine commits what is left as `chore: unfinished work of a build that stopped`
+  and pushes the branch, within 60 seconds (`SAVE_TIMEOUT`), without force and without the repository's git hooks.
+  A push that fails is a warning in the log, and the run keeps its own error. An AI plan's token
+  is not in the environment of these git commands. A merge that still has conflicts is aborted and
+  not saved, and a file that holds a secret the engine knows is left out; the log names both. When such a file is
+  part of a merge that was not committed yet, nothing uncommitted is saved.
+- **The next build continues.** For each repository, prepare starts the clone from that branch when
+  GitHub has it, and from the default branch otherwise. The run's prompt then lists the
+  earlier commits and says to compare them with the current plan and do only what is missing.
+  A fix run whose branch ends with unfinished work is told to finish or remove it.
+- **Merged or closed work does not come back.** When the branch has pull requests and none is open,
+  the build starts from the default branch on `agent/<run-id>`. If that build stops, its work is
+  pushed there, but the next build does not continue from it.
+
+A run with `BRANCH` set works on that branch and continues nothing. When the pod itself is
+killed, only what the model pushed is kept.
 
 ## The two containers
 
@@ -99,7 +126,7 @@ too. A run that fails either check stops and is reported to forge as failed.
 | System prompt | Who the agent is: its role, how to work, the output it must write, and the checks and advisors it starts as subagents | Forge, with the run's instructions: the ticket's pipeline words it. A run that gets none from forge uses `agents.<type>.systemPrompt` in your Helm values, or else `agents/<type>/system-prompt.md` in the image |
 | Skills | Step-by-step recipes for recurring jobs. The agent opens one only when the task calls for it, so it costs tokens only when used | `agents/<type>/skills/` in the image, plus `agents.<type>.skills` in your Helm values |
 | Organization context | A catalog of your repositories, generated from GitHub at the start of each plan run, plus your own architecture notes and conventions | `context` in your Helm values |
-| Run prompt | The task, plus the facts of this run: which repositories are cloned, the branch name, where to write the output, where the ticket's artifacts are. Last, the request to say in one sentence what each new step is | The task from forge (or the request); the facts from the agent type's `prompt` hook; the request from the engine |
+| Run prompt | The task, plus the facts of this run: which repositories are cloned, the branch name, the work of an earlier build it starts from, where to write the output, where the ticket's artifacts are. Last, the request to say in one sentence what each new step is | The task from forge (or the request); the facts from the agent type's `prompt` hook; the request from the engine |
 
 Each run loads only its own prompt and its own type's skills. The plan agent never sees coding skills.
 

@@ -19,5 +19,7 @@ export type {
 } from './engine/types.ts';
 export type { Permissions } from './engine/github-app.ts';
 export { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, REVIEW_PERMISSIONS, WRITE_PERMISSIONS } from './engine/github-app.ts';
+export type { ExecResult } from './engine/exec.ts';
 export type { CatalogEntry } from './engine/github.ts';
 export type { Settings } from './engine/settings.ts';
+export { BRANCH_PREFIX, UNFINISHED_TITLE } from './engine/settings.ts';

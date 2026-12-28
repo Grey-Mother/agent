@@ -16,6 +16,7 @@ import type { Settings } from './settings.ts';
 import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, postEvents, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
+import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, LlmApi, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
 
@@ -130,6 +131,13 @@ async function configureGit(settings: Settings, env: NodeJS.ProcessEnv): Promise
   }
 }
 
+// NOTE: the check could not run, or it found work that did not reach a pull request
+function isUndelivered(checked: AgentResult | null): boolean {
+  const undelivered: boolean = !checked || checked.status === 'incomplete';
+
+  return undelivered;
+}
+
 interface Outcome {
   status: OutputDocument['status'];
   error?: string;
@@ -191,6 +199,9 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
     runError = 'the agent produced no final message';
   }
 
+  // NOTE: before the check, whose calls to GitHub can take the time that is left until the pod's limit
+  if (runError) await saveWork(ctx, env, secrets);
+
   // The agent type checks what really exists. It does not rely on what the model says it did.
   let checked: AgentResult | null = null;
   let checkError = '';
@@ -199,6 +210,8 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   } catch (err) {
     checkError = err instanceof Fatal ? err.message : errorMessage(err);
   }
+
+  if (!runError && isUndelivered(checked)) await saveWork(ctx, env, secrets);
 
   const problem: OutputDocument['fallback_reason'] = planToken ? planProblemOf(run) : undefined;
   const base: Pick<Outcome, 'summary' | 'usage' | 'fallback_reason'> = { summary: run.summary, usage: run.usage, ...(problem && { fallback_reason: problem }) };

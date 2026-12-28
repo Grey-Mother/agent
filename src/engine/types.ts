@@ -1,7 +1,7 @@
 // The public shapes of the engine: what an agent type is, and what a run produces.
+import type { ExecResult, GitOptions } from './exec.ts';
 import type { Permissions } from './github-app.ts';
 import type { CatalogEntry } from './github.ts';
-import type { ExecResult } from './exec.ts';
 import type { Settings } from './settings.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
@@ -186,10 +186,14 @@ export interface RepoRecord {
   /** Folder name inside the workspace. */
   dir: string;
   access: Access;
-  /** The branch the clone started from. */
+  /** The branch the clone started from. In a continued build still the default branch, where the pull request goes. */
   base: string;
-  /** The commit the clone started from. */
+  /** The commit of `base` the clone started from. */
   baseSha: string;
+  /** The branch the clone is on: the one a write run pushes to. */
+  branch: string;
+  /** Commits of an earlier build the clone starts from, oldest first, as "<short sha> <title>". Left out when there are none. */
+  earlier?: string[];
 }
 
 export interface CloneRequest {
@@ -199,8 +203,10 @@ export interface CloneRequest {
   access: Access;
   /** Branch to start from. Default: the repository's default branch. */
   base?: string;
-  /** Create the run's branch (agent/<run-id>) in the clone. Default: true for write access. */
+  /** Create the run's branch (settings.branch) in the clone. Default: true for write access. */
   createBranch?: boolean;
+  /** The branch to work on, in place of the run's own. The clone starts from it when GitHub already has it. */
+  branch?: string;
 }
 
 /** What a hook can use in the prepare container. This is the only place tokens are minted. */
@@ -261,6 +267,16 @@ export interface RunContext {
   git(args: string[], cwd: string): Promise<ExecResult>;
   /** GET on the GitHub REST API with the run's token. */
   github(path: string): Promise<any>;
+}
+
+// NOTE: runs git in one clone, with everything but its arguments decided
+export type Git = (...args: string[]) => Promise<ExecResult>;
+
+// NOTE: how the engine saves one clone's work: where, for how long, and what must not be in it
+export interface SaveOptions extends GitOptions {
+  cwd: string;
+  signal: AbortSignal;
+  secrets: readonly string[];
 }
 
 export interface AgentResult {

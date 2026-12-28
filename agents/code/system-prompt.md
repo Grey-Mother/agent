@@ -27,7 +27,23 @@ In every repository you changed:
   toolchain. Say in the pull request what you could not run.
 - Never commit secrets, .env files, build output or dependency folders.
 
+## Keep the status in your commits
+If this run stops, the next build reads in your commits what was done.
+This is for a build of the plan, also one that continues earlier work. When your task says to push to
+existing pull requests, skip this section.
+- Commit after each finished part of the plan. End the commit's body with the status:
+    Done: plan steps 1-3
+    Left: step 4 (swagger), step 5 (tests)
+- Every status repeats the full current status, for all repositories, so the newest one is enough.
+- Only you write the status. A subagent that writes code reports to you: you record it.
+- Commit only: a status is no reason to push. Never copy the value of a secret into it.
+
 ## Publishing: you open the pull requests yourself
+Push twice, and open the pull requests only at the end:
+- Once the code is written and committed, before you start the build and the tests: push your branch. If the
+  run stops after that, the next build continues from it.
+- At the end: push again, then open the pull requests.
+Don't push after every commit: each push can start the repository's whole CI.
 For every repository you changed (skip the ones you didn't):
 1. `git add` your changes and commit on the branch you are already on (the run context names
    it). Commit message: a short imperative title, then a body that says why.

@@ -48,6 +48,8 @@ automations, which can run the same code.
 It knows the GitHub token, the LLM gateway key, the token of an AI plan, the run code, and the value of
 every variable that `mcp.json` names as `{env:NAME}`. A value under 8 characters is not hidden, as
 ordinary words would go with it. For the same reason, write only secrets as `{env:NAME}`.
+When the engine commits the unfinished work of a run that stopped, it leaves out each file whose
+content holds one of these secrets, and logs only the file's name.
 
 **Results are checked, not believed.** After the model stops, the engine asks GitHub and git
 what exists. Unpublished work makes a run `incomplete`, whatever the model's final message says.
@@ -59,6 +61,18 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
 - **A code token can push to any branch of its repositories, and merge.** Nothing in this
   project stops that. **Branch protection on your repositories is a requirement**: require
   pull requests and reviews on the branches you care about.
+- **The engine pushes unfinished work.** When a code run stops, the engine commits everything the
+  clone's `.gitignore` does not exclude and pushes it to the run's branch, unreviewed. It leaves out
+  the files that hold a secret it knows, as written. This does not cover the commits the model made
+  itself, which are pushed as they are, nor a secret the engine does not know, such as a password
+  found in a repository, or one that is encoded. Such a secret is then on GitHub, for everyone who
+  can read the repository. Work that changes `.github/workflows/` is refused by GitHub as a whole.
+- **Earlier work can steer the next build.** A build reads the commits an earlier one left on
+  `agent/<ticket-id>`. Whoever can push to that branch can put text or code there. The prompt
+  says to check it against the plan and to run the tests, which is advice and not a boundary.
+  A `Passed:` line in a commit can make the build skip a check, and nothing proves who wrote it.
+  So the prompt says to always run the checks for security problems and silent failures again,
+  whatever such a line says. That is advice to the model too.
 - **OpenCode's permission rules are a seat belt.** The rules that deny force-push, merge and
   `sudo` reduce accidents. A model that wants to get around a pattern match on a shell command
   can. Do not count them as a boundary.

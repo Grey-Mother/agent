@@ -13,7 +13,7 @@ export interface Settings {
   ticketId: string;
   // NOTE: what forge swaps for the token of the ticket creator's AI plan. Empty for a run on the LLM gateway
   runCode: string;
-  /** The branch a run pushes to: agent/<run-id>. */
+  /** The branch a run pushes to: agent/<ticket-id>, so the ticket's next build finds it, or agent/<run-id> without a ticket. */
   branch: string;
   /** Folders that hold agent types (<dir>/<type>/agent.js). Later folders win. */
   agentsDirs: string[];
@@ -68,6 +68,9 @@ export interface Settings {
   llmApi: LlmApiSetting;
   /** Seconds OpenCode may run before it is stopped. */
   timeoutSeconds: number;
+  // NOTE: has to fit between timeoutSeconds and the pod's limit
+  /** Seconds the engine may take to push the work of a run that stopped, for all repositories together. */
+  saveTimeoutSeconds: number;
 
   opencodeBin: string;
   /** System-level OpenCode config. It wins over any opencode.json inside a cloned repository. */
@@ -81,6 +84,14 @@ export const TASK_FILE: string = 'task';
 export const TICKET_FILE: string = 'ticket.json';
 export const SYSTEM_PROMPT_FILE: string = 'system-prompt.md';
 export const MODEL_FILE: string = 'model';
+
+// NOTE: the folder of every branch a run makes; the ticket's or the run's id follows
+export const BRANCH_PREFIX: string = 'agent/';
+// NOTE: the next run knows unfinished work by this title
+export const UNFINISHED_TITLE: string = 'chore: unfinished work of a build that stopped';
+export const GIT_REASON_MAX: number = 500;
+// NOTE: a repository's hooks can fail or take minutes, and a clone's config, which the model can edit, can name commands
+export const PLAIN_GIT: readonly string[] = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false'];
 
 // NOTE: the model of a run that is given none: no LLM_MODEL in its deployment, and none in forge's instructions
 export const DEFAULT_LLM_MODEL: string = 'claude-opus-5-6';
@@ -145,6 +156,9 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   const timeoutSeconds = Number(get('AGENT_TIMEOUT', '2700'));
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) fail('AGENT_TIMEOUT must be a positive number of seconds');
 
+  const saveTimeoutSeconds: number = Number(get('SAVE_TIMEOUT', '60'));
+  if (!Number.isFinite(saveTimeoutSeconds) || saveTimeoutSeconds <= 0) fail('SAVE_TIMEOUT must be a positive number of seconds');
+
   const workspace = get('WORKSPACE', '/workspace');
   const extraAgents = get('AGENT_TYPES_DIR');
   return {
@@ -152,7 +166,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     runId,
     ticketId,
     runCode,
-    branch: get('BRANCH', `agent/${runId}`),
+    branch: get('BRANCH', `${BRANCH_PREFIX}${ticketId || runId}`),
     agentsDirs: extraAgents ? [builtInAgents, ...extraAgents.split(':').filter(Boolean)] : [builtInAgents],
     workspace,
     contextDir: join(workspace, '_context'),
@@ -178,6 +192,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     llmModelOptions,
     llmApi,
     timeoutSeconds,
+    saveTimeoutSeconds,
     opencodeBin: get('OPENCODE_BIN', 'opencode'),
     opencodeSystemDir: get('OC_SYSTEM_DIR', '/etc/opencode'),
     gitAuthorName: get('GIT_AUTHOR_NAME', 'grey-mother-agent'),

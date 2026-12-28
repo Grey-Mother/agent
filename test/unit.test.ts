@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createPublicKey, createVerify } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { hideSecrets, hideSecretsIn } from '../src/engine/ai-plan.ts';
-import { credentialHelper } from '../src/engine/exec.ts';
+import { hasSecret, hideSecrets, hideSecretsIn } from '../src/engine/ai-plan.ts';
+import { credentialHelper, exec } from '../src/engine/exec.ts';
 import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
@@ -375,6 +375,22 @@ test('hideSecrets: every known secret goes, as it is and as JSON writes it, and 
   for (const { secrets, text, hidden } of cases) assert.equal(hideSecrets(secrets, text), hidden);
 });
 
+test('hasSecret: finds a known secret as it is and as JSON writes it, and ignores a short or empty value', () => {
+  const quoted: string = 'pa"ss\\word';
+  const cases: { secrets: string[]; text: string; found: boolean }[] = [
+    { secrets: ['ghs_secret'], text: 'KEY=ghs_secret', found: true },
+    { secrets: [quoted], text: JSON.stringify({ text: quoted }), found: true },
+    { secrets: ['', '1234567'], text: '1234567', found: false },
+    { secrets: ['ghs_secret'], text: 'nothing here', found: false },
+  ];
+
+  for (const { secrets, text, found } of cases) {
+    const content: Buffer = Buffer.from(text);
+    const has: boolean = hasSecret(secrets, content);
+    assert.equal(has, found);
+  }
+});
+
 test('hideSecretsIn: hides in every text of a value, names of fields too, and keeps the rest as it is', () => {
   const value: unknown = { 'ghs_secret': ['a ghs_secret', { deep: 'ghs_secret' }], count: 12345678, none: null, done: true };
   assert.deepEqual(hideSecretsIn(['ghs_secret', '12345678'], value), { '[token]': ['a [token]', { deep: '[token]' }], count: 12345678, none: null, done: true });
@@ -399,12 +415,40 @@ test('the output document is cut out of a pod log', () => {
   assert.equal(extractOutputDocument(`${log}===== AGENT OUTPUT BEGIN run=x =====\n{ "cut off"\n`), '{\n  "a": 1\n}');
 });
 
+test('exec: a signal stops the command, and exec rejects', async () => {
+  const stopped: AbortSignal = AbortSignal.abort();
+  await assert.rejects(exec('sleep', ['60'], { signal: stopped }), { name: 'AbortError' });
+
+  const soon: AbortSignal = AbortSignal.timeout(50);
+  await assert.rejects(exec('sleep', ['60'], { signal: soon }), { name: 'AbortError' });
+});
+
+test('exec: what a stopped command left running does not keep the engine from ending', () => {
+  // NOTE: a process of its own, as only one that ends shows that nothing holds it open
+  const script: string = `
+    import { exec } from './src/engine/exec.ts';
+    try {
+      await exec('sh', ['-c', 'sleep 20 & wait'], { signal: AbortSignal.timeout(300) });
+    } catch (err) {
+      console.log(err.name);
+    }
+  `;
+  const printed: string = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: join(import.meta.dirname, '..'), timeout: 10_000 }).toString();
+
+  assert.equal(printed, 'AbortError\n');
+});
+
 test('settings: defaults for github.com and for GitHub Enterprise, and input checks', () => {
   const base = { AGENT_TYPE: 'plan', RUN_ID: 'plan-1' };
   const settings = loadSettings(base);
   assert.equal(settings.githubApiUrl, 'https://api.github.com');
   assert.equal(settings.branch, 'agent/plan-1');
+  // The branch belongs to the ticket, so that its next build finds it. A deployment's own BRANCH wins.
+  assert.equal(loadSettings({ ...base, TICKET_ID: 'ticket-1' }).branch, 'agent/ticket-1');
+  assert.equal(loadSettings({ ...base, TICKET_ID: 'ticket-1', BRANCH: 'bots/one' }).branch, 'bots/one');
   assert.equal(settings.timeoutSeconds, 2700);
+  assert.equal(settings.saveTimeoutSeconds, 60);
+  assert.throws(() => loadSettings({ ...base, SAVE_TIMEOUT: '0' }), /SAVE_TIMEOUT must be a positive number of seconds/);
   // A run that is given no model uses the default; forge's instructions can still name another.
   assert.equal(settings.llmModel, 'claude-opus-5-6');
   assert.equal(loadSettings({ ...base, LLM_MODEL: 'claude-sonnet-5-5' }).llmModel, 'claude-sonnet-5-5');
