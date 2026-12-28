@@ -1,7 +1,7 @@
 // The public shapes of the engine: what an agent type is, and what a run produces.
 import type { Permissions } from './github-app.ts';
 import type { CatalogEntry } from './github.ts';
-import type { ExecResult } from './exec.ts';
+import type { ExecResult, GitOptions } from './exec.ts';
 import type { Settings } from './settings.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
@@ -271,6 +271,13 @@ export interface RunContext {
 
 // NOTE: runs git in one clone, with everything but its arguments decided
 export type Git = (...args: string[]) => Promise<ExecResult>;
+
+// NOTE: how the engine saves one clone's work: where, for how long, and what must not be in it
+export interface SaveOptions extends GitOptions {
+  cwd: string;
+  signal: AbortSignal;
+  secrets: readonly string[];
+}
 
 export interface AgentResult {
   result: unknown;

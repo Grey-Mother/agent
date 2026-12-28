@@ -891,7 +891,7 @@ describe('code: a build that stops', () => {
     assert.deepEqual(savedTitles(), [UNFINISHED, 'feat: ours']);
     assert.equal(saved, 'ours');
     assert.equal(parents.length, 1);
-    assert.match(ended.log, /WARNING: a merge in acme\/orders still had conflicts, so it was aborted and is not saved: the next build has to merge again/);
+    assert.match(ended.log, /WARNING: a merge in acme\/orders still had conflicts, so it was aborted\. The merge, and what was staged during it, is not saved: the next build has to merge again/);
   });
 
   test('conflicts that are not of a merge are not committed, and the commits are still pushed', async () => {
@@ -908,17 +908,41 @@ describe('code: a build that stops', () => {
   test('a file that holds a secret the engine knows is left out and named, and the rest is saved', async () => {
     await prepare(box.settings());
     const token: string = readFileSync(join(box.dir, 'token', 'token'), 'utf8').trim();
-    const command: string = `cd orders && printf 'KEY=sk-virtual' > 'my key.env' && printf '\\000\\377${token}' > '[dump].bin' && echo sk-virtual >> README.md && echo fine > d.txt && ln -s . loop`;
+    const command: string = `cd orders && printf 'KEY=sk-virtual' > 'my key.env' && printf '\\000\\377${token}' > '*.env' && echo fine > ab.env && echo sk-virtual >> README.md && echo fine > d.txt && ln -s . loop`;
     const ended: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'error', FAKE_COMMAND: command });
 
     const files: string[] = Helpers.gitIn(box, REMOTE, 'ls-tree', '--name-only', TICKET_BRANCH).split('\n');
     const readme: string = Helpers.gitIn(box, REMOTE, 'show', `${TICKET_BRANCH}:README.md`);
     assert.deepEqual(savedTitles(), [UNFINISHED]);
-    assert.deepEqual(files, ['README.md', 'd.txt', 'loop']);
+    assert.deepEqual(files, ['README.md', 'ab.env', 'd.txt', 'loop']);
     assert.equal(readme, '# orders');
-    assert.ok(ended.log.includes('WARNING: not saved from acme/orders, as they hold a secret of this run: README.md, [dump].bin, my key.env\n'));
+    assert.ok(ended.log.includes('WARNING: not saved from acme/orders, as they hold a secret of this run: *.env, README.md, my key.env\n'));
     assert.ok(!ended.log.includes(token));
   });
+
+  test('a merge that is resolved but not committed is not saved without its files that hold a secret', async () => {
+    await prepare(box.settings());
+    const command: string = 'cd orders && git checkout -qb other && echo theirs > README.md && git commit -qam "feat: theirs" && git checkout -q - && echo ours > a.txt && git add -A && git commit -qm "feat: ours" && git merge -q --no-ff --no-commit other && echo sk-virtual >> README.md';
+    const ended: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'error', FAKE_COMMAND: command });
+
+    assert.deepEqual(savedTitles(), ['feat: ours']);
+    assert.match(ended.log, /WARNING: could not commit the unfinished work of acme\/orders: a merge is not committed yet, and these files hold a secret of this run: README\.md/);
+  });
+
+  for (const { name, command, files } of [
+    { name: 'a deleted file', command: 'rm README.md && echo x > a.txt', files: ['a.txt'] },
+    { name: 'a nested repository', command: 'git init -q sub && git -C sub commit -q --allow-empty -m "feat: sub" && echo x > a.txt', files: ['README.md', 'a.txt', 'sub'] },
+  ]) {
+    test(`${name} does not stop the save`, async () => {
+      await prepare(box.settings());
+      const ended: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'error', FAKE_COMMAND: `cd orders && ${command}` });
+
+      const saved: string[] = Helpers.gitIn(box, REMOTE, 'ls-tree', '--name-only', TICKET_BRANCH).split('\n');
+      assert.deepEqual(savedTitles(), [UNFINISHED]);
+      assert.deepEqual(saved, files);
+      assert.doesNotMatch(ended.log, /could not commit/);
+    });
+  }
 
   test('when every file left holds a secret, there is no commit and no branch', async () => {
     await prepare(box.settings());

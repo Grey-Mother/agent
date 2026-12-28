@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { hideSecrets, hideSecretsIn } from '../src/engine/ai-plan.ts';
+import { hasSecret, hideSecrets, hideSecretsIn } from '../src/engine/ai-plan.ts';
 import { credentialHelper, exec } from '../src/engine/exec.ts';
 import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
@@ -373,6 +373,22 @@ test('hideSecrets: every known secret goes, as it is and as JSON writes it, and 
     { secrets: [quoted], text: `${quoted} ${JSON.stringify({ text: quoted })}`, hidden: '[token] {"text":"[token]"}' },
   ];
   for (const { secrets, text, hidden } of cases) assert.equal(hideSecrets(secrets, text), hidden);
+});
+
+test('hasSecret: finds a known secret as it is and as JSON writes it, and ignores a short or empty value', () => {
+  const quoted: string = 'pa"ss\\word';
+  const cases: { secrets: string[]; text: string; found: boolean }[] = [
+    { secrets: ['ghs_secret'], text: 'KEY=ghs_secret', found: true },
+    { secrets: [quoted], text: JSON.stringify({ text: quoted }), found: true },
+    { secrets: ['', '1234567'], text: '1234567', found: false },
+    { secrets: ['ghs_secret'], text: 'nothing here', found: false },
+  ];
+
+  for (const { secrets, text, found } of cases) {
+    const content: Buffer = Buffer.from(text);
+    const has: boolean = hasSecret(secrets, content);
+    assert.equal(has, found);
+  }
 });
 
 test('hideSecretsIn: hides in every text of a value, names of fields too, and keeps the rest as it is', () => {

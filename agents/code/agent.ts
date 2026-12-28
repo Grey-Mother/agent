@@ -311,6 +311,18 @@ async function cloneToFix(ctx: PrepareContext, tokenFile: string, pr: OpenPullRe
   return cloned;
 }
 
+async function cloneFixes(ctx: PrepareContext, tokenFile: string, open: OpenPullRequest[]): Promise<void> {
+  const cloned: OpenPullRequest[] = [];
+  for (const pr of open) {
+    const toFix: OpenPullRequest = await cloneToFix(ctx, tokenFile, pr);
+    cloned.push(toFix);
+  }
+
+  // NOTE: what the agent container reads back: fix mode is prepare's decision, not the model's
+  const saved: string = JSON.stringify(cloned);
+  ctx.writeMeta(FIX_FILE, saved);
+}
+
 const hasUnfinished = ({ unfinished = false }: OpenPullRequest): boolean => unfinished;
 
 // NOTE: what a fix run is told about a run before it that stopped; empty when no branch ends with such work
@@ -416,15 +428,7 @@ const code: AgentType = {
     // One write token for exactly the repositories to change. The agent container gets this one.
     ctx.log(`minting a write token for: ${write.map((t) => nameOf(t.repository)).join(' ')}`);
     const tokenFile = await ctx.writeRunToken(await ctx.mintToken(WRITE_PERMISSIONS, write.map((t) => nameOf(t.repository))));
-    const cloned: OpenPullRequest[] = [];
-    for (const pr of open) {
-      const toFix: OpenPullRequest = await cloneToFix(ctx, tokenFile, pr);
-      cloned.push(toFix);
-    }
-
-    // What the agent container reads back: fix mode is prepare's decision, not the model's.
-    const saved: string = JSON.stringify(cloned);
-    ctx.writeMeta(FIX_FILE, saved);
+    await cloneFixes(ctx, tokenFile, open);
     if (!fix) {
       // NOTE: every branch is decided before the first clone, so a GitHub that does not answer stops the run early
       const requests: CloneRequest[] = await Promise.all(write.map((target) => buildRequest(ctx, tokenFile, target)));

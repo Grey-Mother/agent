@@ -1,19 +1,13 @@
 // NOTE: the safety net for a build that stops: it does not depend on the model, and the ticket's next build continues from what it pushed
 import { GIT_REASON_MAX, PLAIN_GIT, UNFINISHED_TITLE } from './settings.ts';
-import type { Git, RepoRecord, RunContext } from './types.ts';
-import type { ExecResult, GitOptions } from './exec.ts';
+import type { Git, RepoRecord, RunContext, SaveOptions } from './types.ts';
 import { lstat, readFile, readlink } from 'fs/promises';
+import type { ExecResult } from './exec.ts';
 import { hasSecret } from './ai-plan.ts';
 import { gitTry } from './exec.ts';
 import type { Stats } from 'fs';
 import { rmSync } from 'fs';
 import { join } from 'path';
-
-interface SaveOptions extends GitOptions {
-  cwd: string;
-  signal: AbortSignal;
-  secrets: readonly string[];
-}
 
 function isOk({ code }: ExecResult): boolean {
   const ok: boolean = code === 0;
@@ -62,13 +56,14 @@ async function abortConflicts(ctx: RunContext, repository: string, git: Git): Pr
   if (!unmerged) return;
 
   await read(git, 'merge', '--abort');
-  ctx.log(`WARNING: a merge in ${repository} still had conflicts, so it was aborted and is not saved: the next build has to merge again`);
+  ctx.log(`WARNING: a merge in ${repository} still had conflicts, so it was aborted. The merge, and what was staged during it, is not saved: the next build has to merge again`);
 }
 
 // NOTE: a link is saved as the path it points to, and a folder in git's list is a nested repository, saved as a commit id
 async function contentOf(file: string, signal: AbortSignal): Promise<Buffer> {
+  const empty: Buffer = Buffer.alloc(0);
   const stats: Stats = await lstat(file);
-  if (stats.isDirectory()) return Buffer.alloc(0);
+  if (stats.isDirectory()) return empty;
   const content: Buffer = stats.isSymbolicLink() ? await readlink(file, 'buffer') : await readFile(file, { signal });
 
   return content;
@@ -92,6 +87,13 @@ function hasFiles(files: string[]): boolean {
   return some;
 }
 
+// NOTE: a merge without some of its files would still count as finished, and what they lack would never be merged again
+async function assertNoMerge(git: Git, names: string): Promise<void> {
+  const merge: ExecResult = await git('rev-parse', '--quiet', '--verify', 'MERGE_HEAD');
+  if (isBroken(merge)) throw failureOf('rev-parse', merge);
+  if (isOk(merge)) throw new Error(`a merge is not committed yet, and these files hold a secret of this run: ${names}`);
+}
+
 // NOTE: takes the files that hold a secret the engine knows out of the commit, and returns their names; they stay in the clone
 async function leaveOutSecrets(ctx: RunContext, repository: string, git: Git, options: SaveOptions): Promise<string[]> {
   const staged: ExecResult = await git('diff', '--cached', '--name-only', '--no-renames', '--diff-filter=d', '-z');
@@ -100,8 +102,9 @@ async function leaveOutSecrets(ctx: RunContext, repository: string, git: Git, op
   const found: string[] = await filesWithSecrets(files, options);
   if (!hasFiles(found)) return found;
 
-  await read(git, '--literal-pathspecs', 'reset', '--quiet', '--', ...found);
   const names: string = found.join(', ');
+  await assertNoMerge(git, names);
+  await read(git, '--literal-pathspecs', 'reset', '--quiet', '--', ...found);
   ctx.log(`WARNING: not saved from ${repository}, as they hold a secret of this run: ${names}`);
 
   return found;
