@@ -10,6 +10,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import { dirname, join } from 'node:path';
 import { loadSpecificAgent } from './agent-type.ts';
 import { git } from './exec.ts';
+import type { GitOptions } from './exec.ts';
 import { appLogin, mintToken, revokeToken } from './github-app.ts';
 import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
@@ -19,7 +20,7 @@ import type { Settings } from './settings.ts';
 import { checkForge, fetchArtifactContent, fetchInstructions, forgeEnabled, isTicketPullRequest, reportEnded } from './forge-api.ts';
 import type { ArtifactReference, InstructionsTicket, RunInstructions } from './forge-api.ts';
 import { writeTicketArtifacts } from './ticket-artifacts.ts';
-import type { ArtifactContent, CloneRequest, OutputDocument, PrepareContext, RepoRecord, RunStart, RunTicket, TicketPullRequest } from './types.ts';
+import type { Access, ArtifactContent, CloneRequest, OutputDocument, PrepareContext, RepoRecord, RunStart, RunTicket, TicketPullRequest } from './types.ts';
 
 // NOTE: what the previous run's output document stands in for, without forge
 type StandIn = Pick<RunStart, 'ticket' | 'artifacts'>;
@@ -269,6 +270,69 @@ async function revoke(settings: Settings, token: string): Promise<void> {
   }
 }
 
+function isWrite(access: Access): boolean {
+  const write: boolean = access === 'write';
+
+  return write;
+}
+
+function isYes(answer: string): boolean {
+  const yes: boolean = answer === 'true';
+
+  return yes;
+}
+
+/**
+ * Whether the clone's depth cut off the commit where the branch left the base. The branch's own
+ * commits then run on to the end of the history. Asking git merge-base is not enough: a branch
+ * that merged the base later has a common commit, and commits of the base would still count as its own.
+ */
+async function isHistoryCut(cwd: string, range: string): Promise<boolean> {
+  const shallow: string = await git(['rev-parse', '--is-shallow-repository'], { cwd });
+  const ends: string = await git(['rev-list', '--max-parents=0', range], { cwd });
+  const cut: boolean = isYes(shallow) && ends !== '';
+
+  return cut;
+}
+
+// NOTE: the commits GitHub's branch has on top of the base, oldest first; empty when GitHub does not have the branch
+async function fetchEarlierWork(branch: string, { base, baseSha }: Pick<RepoRecord, 'base' | 'baseSha'>, remote: GitOptions & { cwd: string }): Promise<string[]> {
+  const { cwd }: { cwd: string } = remote;
+  const head: string = await git(['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], remote);
+  if (!head) return [];
+
+  await git(['fetch', '--quiet', 'origin', branch], remote);
+  const range: string = `${baseSha}..origin/${branch}`;
+  const cut: boolean = await isHistoryCut(cwd, range);
+  if (cut) await git(['fetch', '--quiet', '--unshallow', 'origin', base, branch], remote);
+
+  const titles: string = await git(['log', '--reverse', '--format=%h %s', range], { cwd });
+  const earlier: string[] = titles.split('\n').filter(Boolean);
+
+  return earlier;
+}
+
+function hasCommits(commits: string[]): boolean {
+  const some: boolean = commits.length > 0;
+
+  return some;
+}
+
+// NOTE: puts the clone on the branch the run works on, and says which commits of an earlier build are on it
+async function checkOutBranch(settings: Settings, request: CloneRequest, from: Pick<RepoRecord, 'base' | 'baseSha'>, remote: GitOptions & { cwd: string }): Promise<Pick<RepoRecord, 'branch' | 'earlier'>> {
+  const { access, createBranch = isWrite(access), branch = settings.branch }: CloneRequest = request;
+  if (!createBranch) return { branch: from.base };
+
+  const earlier: string[] = request.branch ? await fetchEarlierWork(branch, from, remote) : [];
+  const continued: boolean = hasCommits(earlier);
+  const start: string = continued ? `origin/${branch}` : from.baseSha;
+  await git(['checkout', '--quiet', '--no-track', '-b', branch, start], { cwd: remote.cwd });
+  if (continued) log(`${request.repository} continues from ${branch}: ${earlier.length} commit(s) of an earlier build`);
+  const checkedOut: Pick<RepoRecord, 'branch' | 'earlier'> = { branch, ...(continued && { earlier }) };
+
+  return checkedOut;
+}
+
 function createContext(settings: Settings, owner: string, task: string, ticket: RunTicket): PrepareContext {
   const appFile = (name: string): string => join(settings.githubAppDir, name);
   const tokenDir = dirname(settings.githubTokenFile);
@@ -288,8 +352,8 @@ function createContext(settings: Settings, owner: string, task: string, ticket: 
     const baseSha = await git(['rev-parse', 'HEAD'], { cwd: target });
     // --depth made the clone single-branch; let fetch and push track any branch.
     await git(['remote', 'set-branches', 'origin', '*'], { cwd: target });
-    if (request.createBranch ?? request.access === 'write') await git(['checkout', '--quiet', '-b', settings.branch], { cwd: target });
-    const record: RepoRecord = { repository: request.repository, dir, access: request.access, base, baseSha };
+    const checkedOut: Pick<RepoRecord, 'branch' | 'earlier'> = await checkOutBranch(settings, request, { base, baseSha }, { ...auth, cwd: target });
+    const record: RepoRecord = { repository: request.repository, dir, access: request.access, base, baseSha, ...checkedOut };
     writeFileSync(join(settings.metaDir, 'repos.json'), JSON.stringify([...readRepos(settings.metaDir), record], null, 2));
     return record;
   };

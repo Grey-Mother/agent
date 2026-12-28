@@ -13,7 +13,7 @@ export interface Settings {
   ticketId: string;
   // NOTE: what forge swaps for the token of the ticket creator's AI plan. Empty for a run on the LLM gateway
   runCode: string;
-  /** The branch a run pushes to: agent/<run-id>. */
+  /** The branch a run pushes to: agent/<ticket-id>, so the ticket's next build finds it, or agent/<run-id> without a ticket. */
   branch: string;
   /** Folders that hold agent types (<dir>/<type>/agent.js). Later folders win. */
   agentsDirs: string[];
@@ -152,7 +152,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     runId,
     ticketId,
     runCode,
-    branch: get('BRANCH', `agent/${runId}`),
+    branch: get('BRANCH', `agent/${ticketId || runId}`),
     agentsDirs: extraAgents ? [builtInAgents, ...extraAgents.split(':').filter(Boolean)] : [builtInAgents],
     workspace,
     contextDir: join(workspace, '_context'),

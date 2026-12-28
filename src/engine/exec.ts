@@ -11,17 +11,24 @@ export interface ExecResult {
 export interface ExecOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  /** Stops the command when it aborts; exec then rejects. */
+  signal?: AbortSignal;
 }
 
-/** Runs a command without a shell and collects its output. Never throws on a non-zero exit. */
+/** Runs a command without a shell and collects its output. Never throws on a non-zero exit. Rejects when it cannot start or `signal` aborts. */
 export function exec(command: string, args: string[], options: ExecOptions = {}): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env, signal: options.signal, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
     child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-    child.on('error', reject);
+    child.on('error', (err) => {
+      // NOTE: a process the stopped command started can hold these open, which would keep the container from ending
+      child.stdout.destroy();
+      child.stderr.destroy();
+      reject(err);
+    });
     child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
   });
 }
@@ -52,7 +59,7 @@ export function gitTry(args: string[], options: GitOptions = {}): Promise<ExecRe
     options.tokenFile && options.host
       ? ['-c', 'credential.helper=', '-c', `credential.helper=${credentialHelper(options.host, options.tokenFile)}`]
       : [];
-  return exec('git', [...prefix, ...args], { cwd: options.cwd, env: { ...(options.env ?? process.env), GIT_TERMINAL_PROMPT: '0' } });
+  return exec('git', [...prefix, ...args], { cwd: options.cwd, env: { ...(options.env ?? process.env), GIT_TERMINAL_PROMPT: '0' }, signal: options.signal });
 }
 
 /** Runs git and returns trimmed stdout. Fails the run when git fails. */

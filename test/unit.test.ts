@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { hideSecrets, hideSecretsIn } from '../src/engine/ai-plan.ts';
-import { credentialHelper } from '../src/engine/exec.ts';
+import { credentialHelper, exec } from '../src/engine/exec.ts';
 import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
@@ -399,11 +399,22 @@ test('the output document is cut out of a pod log', () => {
   assert.equal(extractOutputDocument(`${log}===== AGENT OUTPUT BEGIN run=x =====\n{ "cut off"\n`), '{\n  "a": 1\n}');
 });
 
+test('exec: a signal stops the command, and exec rejects', async () => {
+  const stopped: AbortSignal = AbortSignal.abort();
+  await assert.rejects(exec('sleep', ['60'], { signal: stopped }), { name: 'AbortError' });
+
+  const soon: AbortSignal = AbortSignal.timeout(50);
+  await assert.rejects(exec('sleep', ['60'], { signal: soon }), { name: 'AbortError' });
+});
+
 test('settings: defaults for github.com and for GitHub Enterprise, and input checks', () => {
   const base = { AGENT_TYPE: 'plan', RUN_ID: 'plan-1' };
   const settings = loadSettings(base);
   assert.equal(settings.githubApiUrl, 'https://api.github.com');
   assert.equal(settings.branch, 'agent/plan-1');
+  // The branch belongs to the ticket, so that its next build finds it. A deployment's own BRANCH wins.
+  assert.equal(loadSettings({ ...base, TICKET_ID: 'ticket-1' }).branch, 'agent/ticket-1');
+  assert.equal(loadSettings({ ...base, TICKET_ID: 'ticket-1', BRANCH: 'bots/one' }).branch, 'bots/one');
   assert.equal(settings.timeoutSeconds, 2700);
   // A run that is given no model uses the default; forge's instructions can still name another.
   assert.equal(settings.llmModel, 'claude-opus-5-6');
