@@ -411,7 +411,11 @@ test('exec: what a stopped command left running does not keep the engine from en
   // NOTE: a process of its own, as only one that ends shows that nothing holds it open
   const script: string = `
     import { exec } from './src/engine/exec.ts';
-    await exec('sh', ['-c', 'sleep 20 & wait'], { signal: AbortSignal.timeout(300) }).catch((err) => console.log(err.name));
+    try {
+      await exec('sh', ['-c', 'sleep 20 & wait'], { signal: AbortSignal.timeout(300) });
+    } catch (err) {
+      console.log(err.name);
+    }
   `;
   const printed: string = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: join(import.meta.dirname, '..'), timeout: 10_000 }).toString();
 

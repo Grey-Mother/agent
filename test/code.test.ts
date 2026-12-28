@@ -47,7 +47,7 @@ const planOutput = (result: Record<string, unknown>): unknown => ({
 
 before(async () => {
   github = await Helpers.mockServer(Helpers.githubAppRoutes, (request) => {
-    const [, repository] = PULLS_PATH.exec(request.path) ?? [];
+    const [, repository]: (string | undefined)[] = PULLS_PATH.exec(request.path) ?? [];
     if (repository && pullsAnswer) return pullsAnswer;
     if (repository) {
       const head: string | null = new URL(request.path, 'http://github').searchParams.get('head');

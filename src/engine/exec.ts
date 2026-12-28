@@ -1,7 +1,7 @@
 // Running git and other commands.
+import type { ChildProcessByStdio } from 'child_process';
 import { spawn } from 'node:child_process';
-import type { ChildProcessByStdio } from 'node:child_process';
-import type { Readable } from 'node:stream';
+import type { Readable } from 'stream';
 import { fail } from './log.ts';
 
 export interface ExecResult {

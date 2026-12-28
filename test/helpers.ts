@@ -266,7 +266,7 @@ export async function runFake(box: Sandbox, fake: Record<string, string>): Promi
       const settings: Settings = box.settings();
       await run(settings);
     } catch {
-      // A run that did not succeed is rejected; its document says why.
+      // NOTE: a run that did not succeed is rejected; its document says why
     }
   });
 
