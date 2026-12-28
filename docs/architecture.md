@@ -48,6 +48,7 @@ name alone.
 - **The next build continues.** For each repository, prepare starts the clone from that branch when
   GitHub has it, and from the default branch otherwise. The run's prompt then lists the
   earlier commits and says to compare them with the current plan and do only what is missing.
+  A fix run whose branch ends with unfinished work is told to finish or remove it.
 - **Merged or closed work does not come back.** When the branch has pull requests and none is open,
   the build starts from the default branch on `agent/<run-id>`. If that build stops, its work is
   pushed there, but the next build does not continue from it.

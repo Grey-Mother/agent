@@ -535,6 +535,7 @@ describe('code: a build whose ticket has a branch', () => {
       /5\. If origin\/<base> has newer commits, merge it in .* Do not rebase/,
       /6\. Earlier work is not proven: always run the tests/,
       /git diff <commit> HEAD works and is empty/,
+      /It never covers a check that looks\n {5}for security problems or silent failures: always run those again, whatever a "Passed:" line says/,
       /7\. It counts as a repository you changed .* also when you add no commit/,
     ]) {
       assert.match(prompt, rule);
@@ -963,6 +964,25 @@ describe('code: a build that stops', () => {
     assert.deepEqual(savedTitles(FIX_BRANCH), [UNFINISHED, 'Add order status', 'feat: earlier run']);
     assert.deepEqual(branchesOf(REMOTE).toSorted(), [FIX_BRANCH, 'main'].toSorted());
   });
+
+  for (const { name, titles, told } of [
+    { name: 'ends with unfinished work: the fix run is told to finish or remove it', titles: ['feat: earlier run', UNFINISHED], told: true },
+    { name: 'has a later commit on top of unfinished work: the fix run is told nothing', titles: [UNFINISHED, 'feat: finished'], told: false },
+  ]) {
+    test(`a pull request's branch that ${name}`, async () => {
+      const commits: EarlierCommit[] = titles.map((title, index) => ({ title, file: `${index}.txt` }));
+      instructions = fixInstructions([ticketPr12]);
+      pullRequest12 = openPullRequest12;
+      box = codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: Helpers.TICKET_ID });
+      Helpers.pushCommits(box, 'orders', FIX_BRANCH, commits);
+      await prepare(box.settings());
+      const { prompt }: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok' });
+
+      const text: RegExp = /- UNFINISHED WORK in orders\/: an earlier run stopped, .*\n.*finish or remove that work, also when no review asks for it\./;
+      assert.match(prompt, /FIX MODE/);
+      assert.equal(text.test(prompt), told);
+    });
+  }
 });
 
 test('code: the agent\'s own prompt says when to push, when to open pull requests and how to keep the status', () => {

@@ -63,6 +63,8 @@ interface ListedPullRequest {
 // NOTE: a pull request this run fixes: open on GitHub, with the branch the run pushes to
 interface OpenPullRequest extends ListedPullRequest {
   branch: string;
+  // NOTE: the last commit is what the engine saved of a run that stopped
+  unfinished?: boolean;
 }
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -83,7 +85,8 @@ const CONTINUE_LINES: readonly string[] = [
   '  6. Earlier work is not proven: always run the tests, on the whole diff. Run every check that has no valid pass, also on',
   '     the whole diff. A pass in the status is valid only when the code is unchanged since the commit the check',
   '     read: when you are about to start the checks, git diff <commit> HEAD works and is empty, in every repository',
-  '     the check read. This rule wins over an instruction to start all the checks.',
+  '     the check read. This rule wins over an instruction to start all the checks. It never covers a check that looks',
+  '     for security problems or silent failures: always run those again, whatever a "Passed:" line says.',
   '  7. It counts as a repository you changed when it differs from origin/<base>, also when you add no commit. If the',
   '     branch has an open pull request (gh pr list --head <branch> --state open), push to it and update it. Do not',
   '     open a second one. Otherwise open one.',
@@ -283,11 +286,42 @@ const writeRepos = (ctx: RunContext): RepoRecord[] => ctx.repos.filter((record) 
 
 const isContinued = ({ earlier = [] }: RepoRecord): boolean => earlier.length > 0;
 
-function isUnfinished(commit: string): boolean {
-  const title: string = commit.slice(commit.indexOf(' ') + 1);
+function isUnfinishedTitle(title: string): boolean {
   const unfinished: boolean = title === UNFINISHED_TITLE;
 
   return unfinished;
+}
+
+function isUnfinished(commit: string): boolean {
+  const title: string = commit.slice(commit.indexOf(' ') + 1);
+  const unfinished: boolean = isUnfinishedTitle(title);
+
+  return unfinished;
+}
+
+// NOTE: clones the pull request's branch itself: its commits are where a fix run starts
+async function cloneToFix(ctx: PrepareContext, tokenFile: string, pr: OpenPullRequest): Promise<OpenPullRequest> {
+  ctx.log(`fix mode: ${pr.url}, pushing to ${pr.branch}`);
+  const { dir }: RepoRecord = await ctx.cloneRepo({ tokenFile, repository: pr.repository, access: 'write', base: pr.branch, createBranch: false });
+  const cwd: string = `${ctx.settings.workspace}/${dir}`;
+  const title: string = await ctx.git(['log', '-1', '--format=%s'], { cwd });
+  const unfinished: boolean = isUnfinishedTitle(title);
+  const cloned: OpenPullRequest = { ...pr, ...(unfinished && { unfinished }) };
+
+  return cloned;
+}
+
+const hasUnfinished = ({ unfinished = false }: OpenPullRequest): boolean => unfinished;
+
+// NOTE: what a fix run is told about a run before it that stopped; empty when no branch ends with such work
+function unfinishedLines(ctx: RunContext): string[] {
+  const stopped: OpenPullRequest[] = fixedPullRequests(ctx).filter(hasUnfinished);
+  const lines: string[] = stopped.flatMap(({ repository }) => [
+    `- UNFINISHED WORK in ${nameOf(repository)}/: an earlier run stopped, and the last commit of this branch is what the engine saved`,
+    '  of it. Read it first (git show HEAD), and finish or remove that work, also when no review asks for it.',
+  ]);
+
+  return lines;
 }
 
 function earlierLines({ dir, earlier = [] }: RepoRecord): string[] {
@@ -378,17 +412,19 @@ const code: AgentType = {
     // In fix mode only the repositories with an open pull request are changed; the rest are for reference.
     const write = fix ? listed.filter((t) => open.some((pr) => pr.repository === t.repository)) : listed;
     const read = [...listed.filter((t) => !write.includes(t)), ...reference];
-    // What the agent container reads back: fix mode is prepare's decision, not the model's.
-    ctx.writeMeta(FIX_FILE, JSON.stringify(open));
 
     // One write token for exactly the repositories to change. The agent container gets this one.
     ctx.log(`minting a write token for: ${write.map((t) => nameOf(t.repository)).join(' ')}`);
     const tokenFile = await ctx.writeRunToken(await ctx.mintToken(WRITE_PERMISSIONS, write.map((t) => nameOf(t.repository))));
+    const cloned: OpenPullRequest[] = [];
     for (const pr of open) {
-      // Fix mode checks out the pull request's branch itself: its commits are where the run starts.
-      ctx.log(`fix mode: ${pr.url}, pushing to ${pr.branch}`);
-      await ctx.cloneRepo({ tokenFile, repository: pr.repository, access: 'write', base: pr.branch, createBranch: false });
+      const toFix: OpenPullRequest = await cloneToFix(ctx, tokenFile, pr);
+      cloned.push(toFix);
     }
+
+    // What the agent container reads back: fix mode is prepare's decision, not the model's.
+    const saved: string = JSON.stringify(cloned);
+    ctx.writeMeta(FIX_FILE, saved);
     if (!fix) {
       // NOTE: every branch is decided before the first clone, so a GitHub that does not answer stops the run early
       const requests: CloneRequest[] = await Promise.all(write.map((target) => buildRequest(ctx, tokenFile, target)));
@@ -460,6 +496,7 @@ const code: AgentType = {
         '     you did not change it. The next review checks it.',
         '       gh pr comment <url> --body-file /tmp/fixes.md',
         `- Push only to ${branches}.`,
+        ...unfinishedLines(ctx),
       );
     } else {
       lines.push(
