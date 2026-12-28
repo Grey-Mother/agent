@@ -147,7 +147,7 @@ createServer((req, res) => {
       return send(res, 201, { run_id: runId });
     }
 
-    const match = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)(\/instructions)?$/.exec(url.pathname);
+    const match = /^\/v1\/tickets\/([^/]+)\/runs\/([^/]+)(\/instructions|\/events)?$/.exec(url.pathname);
     if (!match) return send(res, 404, { description: 'not found' });
     const ticketId = decodeURIComponent(match[1]);
     const runId = decodeURIComponent(match[2]);
@@ -155,7 +155,14 @@ createServer((req, res) => {
     const run = found.runs.get(runId);
     if (!run) return send(res, 404, { description: 'no such run' });
 
-    if (req.method === 'GET' && match[3]) {
+    // What the agent did, every few seconds while it works. Forge keeps it for people to read; here it is only printed.
+    if (req.method === 'POST' && match[3] === '/events') {
+      for (const event of body?.events ?? []) console.log(`  ${event.seq} ${event.type}: ${event.text}`);
+      res.writeHead(204);
+      return res.end();
+    }
+
+    if (req.method === 'GET' && match[3] === '/instructions') {
       // A run that has ended has no instructions, so a pod that starts late does not repeat the work.
       if (ENDED.includes(run.status)) return send(res, 404, { description: `Run '${runId}' has ended` });
       if (!found.task) return send(res, 404, { description: 'the ticket has no task' });

@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSettings } from '../src/engine/settings.ts';
 import type { Settings } from '../src/engine/settings.ts';
+import type { RunEvent, RunEventType } from '../src/engine/types.ts';
 
 export interface Recorded {
   method: string;
@@ -23,6 +24,10 @@ export interface Recorded {
 export interface MockServer {
   url: string;
   requests: Recorded[];
+  // NOTE: the batches of events a run sent, apart from `requests`: when they come depends on time, and most tests compare the exact calls
+  events: Recorded[];
+  // NOTE: what the server answers to such a batch; NO_ANSWER leaves the request open
+  eventsStatus: number;
   close(): Promise<void>;
 }
 
@@ -31,16 +36,37 @@ export interface Answer {
   body?: unknown;
 }
 
+// NOTE: what a person sees of an event
+export type Shown = [RunEventType, string];
+
+export function shownIn(events: RunEvent[]): Shown[] {
+  const shown: Shown[] = events.map(({ type, text }) => [type, text]);
+
+  return shown;
+}
+
+export const NO_ANSWER: number = 0;
+// NOTE: how forge answers a batch it saved
+const EVENTS_SAVED: number = 204;
+const EVENTS_PATH: RegExp = /^\/v1\/tickets\/[^/]+\/runs\/[^/]+\/events$/;
+
 export type Route = (request: Recorded) => Answer | undefined;
 
 /** An HTTP server that records every request and answers with the first route that returns something. */
 export async function mockServer(...routes: Route[]): Promise<MockServer> {
   const requests: Recorded[] = [];
+  const events: Recorded[] = [];
   const server = createServer((req, res) => {
     let raw = '';
     req.on('data', (chunk) => (raw += chunk));
     req.on('end', () => {
       const recorded: Recorded = { method: req.method ?? '', path: req.url ?? '', headers: req.headers, body: raw ? JSON.parse(raw) : undefined };
+      if (recorded.method === 'POST' && EVENTS_PATH.test(recorded.path)) {
+        events.push(recorded);
+        if (mock.eventsStatus !== NO_ANSWER) res.writeHead(mock.eventsStatus).end();
+
+        return;
+      }
       requests.push(recorded);
       let answer: ReturnType<Route>;
       for (const route of routes) {
@@ -53,11 +79,20 @@ export async function mockServer(...routes: Route[]): Promise<MockServer> {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
-  return {
+  const mock: MockServer = {
     url: `http://127.0.0.1:${port}`,
     requests,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    events,
+    eventsStatus: EVENTS_SAVED,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve());
+        // NOTE: a request left open on purpose would keep the server, and the test, waiting
+        if (mock.eventsStatus === NO_ANSWER) server.closeAllConnections();
+      }),
   };
+
+  return mock;
 }
 
 /** The login GitHub shows for what the test App posts. */

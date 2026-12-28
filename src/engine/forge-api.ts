@@ -4,6 +4,7 @@
 //   GET   /v1/artifacts/{artifactId}                        the content of an artifact of the ticket
 //   POST  /v1/artifacts                                     save something the run made, with its content
 //   GET   /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/claude  the token of the AI plan, for a run with a run code
+//   POST  /v1/tickets/{ticketId}/runs/{runId}/events        what the agent did, every few seconds while it works
 //   PATCH /v1/tickets/{ticketId}/runs/{runId}               {"status": "running"}, then the output document,
 //                                                           whose result.artifacts forge attaches to the ticket
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
@@ -11,7 +12,7 @@
 import { Fatal, fail, log } from './log.ts';
 import { isListOf, isRecord, isSucceeded, isText } from './output.ts';
 import { MODEL } from './settings.ts';
-import type { OutputDocument, RunArtifact, RunStatus, TicketPullRequest } from './types.ts';
+import type { OutputDocument, RunArtifact, RunEvent, RunStatus, TicketPullRequest } from './types.ts';
 import type { Settings } from './settings.ts';
 
 // NOTE: an artifact of the ticket as the instructions list it, without its content
@@ -60,6 +61,8 @@ export interface ForgeRun {
 const ATTEMPTS = 3;
 // NOTE: the report that ends a run carries an hour of work, so it is tried for about half a minute before the run gives up
 const REPORT_ATTEMPTS: number = 8;
+// NOTE: short, as the end of a run may wait for the last two of these
+const EVENTS_TIMEOUT_MS: number = 5_000;
 const ARTIFACTS_PATH: string = '/v1/artifacts';
 // NOTE: forge's limits: a ticket holds 20 artifacts, and an artifact's content is at most 1 MB
 const MAX_TICKET_ARTIFACTS: number = 20;
@@ -374,6 +377,23 @@ export async function reportRunning(settings: Settings): Promise<void> {
   const reason: string = run?.error ? ` (${run.error})` : '';
 
   if (run && !isRunning(run)) fail(`forge has the run as ${run.status}${reason}, not as running: the work does not start`);
+}
+
+/**
+ * One attempt to send a batch of events. Unlike every other call it never fails the run and logs
+ * nothing: RunEvents decides what a status or a lost connection means.
+ */
+export async function postEvents(settings: Settings, events: RunEvent[]): Promise<number> {
+  const res: Response = await fetch(`${settings.forgeApiUrl}${runPath(settings)}/events`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'X-Request-Id': settings.runId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ events }),
+    signal: AbortSignal.timeout(EVENTS_TIMEOUT_MS),
+  });
+  // NOTE: a body nobody reads would keep the connection, and with it the process, open
+  await res.body?.cancel();
+
+  return res.status;
 }
 
 function resultOf(document: OutputDocument): Record<string, unknown> {

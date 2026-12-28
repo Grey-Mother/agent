@@ -52,6 +52,17 @@ switch (scenario) {
     writeFileSync('_output/plan.md', '## Goal\nAdd an order status endpoint.\n');
     writeFileSync('_output/plan.json', process.env.FAKE_PLAN_JSON);
     break;
+  case 'busy':
+    // A plan run that says what it does, with a call that works, one that fails and a command that does. FAKE_SAID is in every text.
+    emit({ type: 'text', part: { text: `Reading the code first. ${process.env.FAKE_SAID}` } });
+    emit({ type: 'tool_use', part: { tool: 'read', state: { status: 'completed', input: { path: `${process.cwd()}/orders/app.ts` }, output: 'CONTENT-OF-A-FILE' } } });
+    emit({ type: 'tool_use', part: { tool: 'edit', state: { status: 'error', input: { path: 'orders/app.ts', oldString: 'CONTENT-OF-A-FILE' }, error: `no match in CONTENT-OF-A-FILE ${process.env.FAKE_SAID}` } } });
+    emit({ type: 'tool_use', part: { tool: 'shell', state: { status: 'completed', input: { command: `npm test -- ${process.env.FAKE_SAID}` }, output: 'OUTPUT-OF-A-COMMAND', metadata: { metadata: { exit: 1 } } } } });
+    emit({ type: 'step_finish', part: { reason: 'tool-calls' } });
+    mkdirSync('_output', { recursive: true });
+    writeFileSync('_output/plan.md', '## Goal\nAdd an order status endpoint.\n');
+    writeFileSync('_output/plan.json', process.env.FAKE_PLAN_JSON);
+    break;
   case 'plan-cut-short':
     // The plan is half written when the model fails.
     mkdirSync('_output', { recursive: true });
@@ -82,6 +93,13 @@ switch (scenario) {
   case 'error':
     emit({ type: 'error', error: { message: 'model overloaded' } });
     process.exit(1);
+    break;
+  case 'no-final-message':
+    // The agent said what it does between its steps, and then stopped without a last word.
+    emit({ type: 'text', part: { text: 'Reading the code first.' } });
+    emit({ type: 'step_finish', part: { reason: 'tool-calls' } });
+    emit({ type: 'step_finish', part: { reason: 'stop' } });
+    process.exit(0);
     break;
   case 'hang':
     await new Promise((resolve) => setTimeout(resolve, 60_000));

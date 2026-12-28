@@ -41,8 +41,13 @@ in the memory and the environment of the engine's child, OpenCode, and of the Cl
 OpenCode runs commands through `shell/bash`, which removes the token first, and the engine's own git
 commands never get it, as the model can make git run a command. OpenCode's tool `execute`
 runs the model's code inside OpenCode itself, so a run on a plan does not have it, nor the tools for
-automations, which can run the same code. The engine replaces the token with `[token]` in what
-OpenCode prints, in what the run saves in forge, and in its log and report.
+automations, which can run the same code.
+
+**Known secrets are hidden in what leaves the pod.** The engine replaces each secret it knows with
+`[token]` in what OpenCode prints, in the pod log, in the events and artifacts it sends forge and in its report.
+It knows the GitHub token, the LLM gateway key, the token of an AI plan, the run code, and the value of
+every variable that `mcp.json` names as `{env:NAME}`. A value under 8 characters is not hidden, as
+ordinary words would go with it. For the same reason, write only secrets as `{env:NAME}`.
 
 **Results are checked, not believed.** After the model stops, the engine asks GitHub and git
 what exists. Unpublished work makes a run `incomplete`, whatever the model's final message says.
@@ -97,10 +102,15 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   Prefer remote servers. Run a local one only from a package you trust, pinned to a version.
 - **Why a tool call failed is printed in the pod log.** The first 300 characters of the error
   text, for every tool and not only MCP ones, and with them what OpenCode logged about an MCP
-  server that did not connect. Only an AI plan's token is hidden: an error that quotes another secret puts it in
-  the log, so give the pod logs of the agents' namespace the same care as its Secrets.
+  server that did not connect. Only the secrets the engine knows are hidden, and only as they are
+  written: an error that quotes a password found in a repository, or a token in base64, puts it in the
+  log. So give the pod logs of the agents' namespace the same care as its Secrets.
+- **The events of a run can hold what a command's first line holds.** The engine sends forge the
+  agent's sentences, the files it names and the first line of each command, and never the content of a
+  file or a command's output. But a command can carry a password or a piece of text in its first line,
+  and only the secrets the engine knows are hidden. Everyone who can sign in to forge can read them.
 - **The agent container can call forge.** It has to, to report on its run, and forge asks for
-  no credential on those calls. A steered agent could report on another run, or call anything
+  no credential on those calls. A steered agent could report on another run, add lines to its log, or call anything
   else forge serves on that port. Do not expose forge outside the cluster, and keep other pods
   away from it with a network policy of its own.
 - **A review is an opinion.** The review agent only comments, and its verdict is advice. Keep a

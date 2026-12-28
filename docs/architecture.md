@@ -22,7 +22,8 @@ The same six stages happen for every run.
    and reports the run as `running` to forge. A run with a run code swaps it for the token
    of the ticket creator's AI plan instead, and never calls the gateway.
 5. **OpenCode does the work.** It asks the model what to do, runs the tool the model picked,
-   sends the result back, and repeats until the task is done or the timeout hits. When an AI plan
+   sends the result back, and repeats until the task is done or the timeout hits. Every few seconds
+   the engine sends forge [what the agent did](forge-api.md#the-events-of-a-run). When an AI plan
    cannot pay, the run fails and says why, and forge starts a new run on the gateway.
 6. **The work is checked and reported.** A check written for the agent type looks at what
    really exists. The engine saves what the run made (a plan, for example) in forge as
@@ -98,7 +99,7 @@ too. A run that fails either check stops and is reported to forge as failed.
 | System prompt | Who the agent is: its role, how to work, the output it must write, and the checks and advisors it starts as subagents | Forge, with the run's instructions: the ticket's pipeline words it. A run that gets none from forge uses `agents.<type>.systemPrompt` in your Helm values, or else `agents/<type>/system-prompt.md` in the image |
 | Skills | Step-by-step recipes for recurring jobs. The agent opens one only when the task calls for it, so it costs tokens only when used | `agents/<type>/skills/` in the image, plus `agents.<type>.skills` in your Helm values |
 | Organization context | A catalog of your repositories, generated from GitHub at the start of each plan run, plus your own architecture notes and conventions | `context` in your Helm values |
-| Run prompt | The task, plus the facts of this run: which repositories are cloned, the branch name, where to write the output, where the ticket's artifacts are | The task from forge (or the request); the facts from the agent type's `prompt` hook |
+| Run prompt | The task, plus the facts of this run: which repositories are cloned, the branch name, where to write the output, where the ticket's artifacts are. Last, the request to say in one sentence what each new step is | The task from forge (or the request); the facts from the agent type's `prompt` hook; the request from the engine |
 
 Each run loads only its own prompt and its own type's skills. The plan agent never sees coding skills.
 

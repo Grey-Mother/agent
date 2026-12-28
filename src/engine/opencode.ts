@@ -5,12 +5,12 @@ import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, 
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { hideToken } from './ai-plan.ts';
+import { hideSecrets } from './ai-plan.ts';
 import { fail, log } from './log.ts';
-import { isRecord } from './output.ts';
+import { isRecord, isText } from './output.ts';
 import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import type { LlmApi, LlmApiSetting, McpCount, PermissionRule, RouteCheck, RouteState, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
+import type { LlmApi, LlmApiSetting, McpCount, PermissionRule, ReportEvent, RouteCheck, RouteState, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
 const PROVIDER = 'gateway';
@@ -64,6 +64,14 @@ const MCP_LOG_FIELDS = ['server', 'status', 'status.status', 'status.error', 'er
 const MCP_WARNINGS_MAX = 20;
 const LOG_TEXT_MAX = 300;
 const NO_REASON = 'no reason given';
+/** The input field that says what a call of this tool is about. Any other tool, an MCP one too, is shown by its name alone. */
+const TARGET_FIELDS: Readonly<Record<string, string>> = { read: 'path', edit: 'path', write: 'path', grep: 'path', glob: 'pattern', shell: 'command', subagent: 'agent', skill: 'id' };
+const COMMAND_MAX = 120;
+// NOTE: exit code 1 of these only means "no": nothing found, or not the same
+const ANSWERING_COMMANDS: readonly string[] = ['grep', 'rg', 'diff', 'test', '['];
+const ANSWER_NO = 1;
+/** Why a step ended that is followed by another one, once its tool calls are done. */
+const MORE_STEPS = 'tool-calls';
 /** What stands between a server's name and its tool: in a tool's name, and inside a Code Mode script. */
 const TOOL_SEPARATOR = '_';
 const SCRIPT_SEPARATOR = '.';
@@ -313,10 +321,25 @@ function parseMcpServers(file: string, text: string): Record<string, unknown> {
   return parsed;
 }
 
+/** The names of the environment variables the text of mcp.json asks for, once each. */
+function variablesIn(text: string): string[] {
+  const names: Set<string> = new Set([...text.matchAll(ENV_PLACEHOLDER)].map((match) => match[1] ?? ''));
+
+  return [...names];
+}
+
+/** The values the MCP servers of this agent type take from the environment: their tokens. */
+export function mcpSecrets(settings: Settings, env: NodeJS.ProcessEnv): string[] {
+  const file: string = join(settings.configDir, MCP_FILE);
+  if (!existsSync(file)) return [];
+  const values: string[] = variablesIn(readFileSync(file, 'utf8')).map((name) => env[name] ?? '');
+
+  return values;
+}
+
 /** OpenCode turns an {env:NAME} that is not set into an empty string, so the log names those. */
 function warnUnsetVariables(text: string, env: NodeJS.ProcessEnv): void {
-  const names: Set<string> = new Set([...text.matchAll(ENV_PLACEHOLDER)].map((match) => match[1] ?? ''));
-  for (const name of names) {
+  for (const name of variablesIn(text)) {
     if (!env[name]) log(`warning: the MCP servers use the environment variable ${name}, which is not set`);
   }
 }
@@ -448,6 +471,10 @@ function isFailedCall(call: ScriptCall): boolean {
   return call?.status === 'error';
 }
 
+function isFollowed(reason: unknown): boolean {
+  return reason === MORE_STEPS;
+}
+
 function isSubagent(tool: string): boolean {
   return tool === 'subagent';
 }
@@ -478,6 +505,48 @@ function describeCount(name: string, count: McpCount): string {
   return text;
 }
 
+function isShell(tool: string): boolean {
+  return tool === 'shell';
+}
+
+function isNo(exit: number): boolean {
+  return exit === ANSWER_NO;
+}
+
+function isAnswer(program: string, exit: number): boolean {
+  return isNo(exit) && ANSWERING_COMMANDS.includes(program);
+}
+
+/** The exit code of a shell command that failed, or 0. OpenCode calls such a command "completed". */
+function failedExit(tool: string, state?: ToolState): number {
+  const exit: number = state?.metadata?.metadata?.exit ?? 0;
+  if (!isShell(tool) || !exit) return 0;
+  const command: string = isRecord(state?.input) ? String(state.input.command ?? '') : '';
+  const program: string = command.trim().split(/\s/)[0] ?? '';
+  const code: number = isAnswer(program, exit) ? 0 : exit;
+
+  return code;
+}
+
+// NOTE: the first line only: the lines after it can be the content of a file (a heredoc)
+function firstLine(command: string): string {
+  const line: string = (command.trim().split('\n')[0] ?? '').slice(0, COMMAND_MAX);
+
+  return line;
+}
+
+// NOTE: from named fields only, as the rest of a call's input can be the content of a file
+function targetOf(tool: string, input: unknown, workspace: string): string {
+  const field: string = Object.hasOwn(TARGET_FIELDS, tool) ? (TARGET_FIELDS[tool] ?? '') : '';
+  const value: unknown = isRecord(input) ? input[field] : undefined;
+  if (!isText(value)) return '';
+  if (isShell(tool)) return firstLine(value);
+  const folder: string = `${workspace}/`;
+  const target: string = value.startsWith(folder) ? value.slice(folder.length) : value;
+
+  return target;
+}
+
 function isMcpWarning(line: string): boolean {
   const warning: boolean = /level=(WARN|ERROR)/.test(line) && /mcp/i.test(line);
 
@@ -503,13 +572,13 @@ function describeLogLine(line: string): string {
  * that did not connect, a token it refused, an entry OpenCode skipped, a call that failed.
  * Without these a run with a broken server looks like a run that never called it.
  */
-export function mcpWarnings(settings: Settings, since: string, planToken: string): string[] {
+export function mcpWarnings(settings: Settings, since: string, secrets: readonly string[]): string[] {
   const file: string = join(settings.home, ...OPENCODE_LOG);
   if (!existsSync(file)) return [`OpenCode's log is not at ${file}, so what went wrong with an MCP server is not shown`];
   // NOTE: a run on a developer's machine keeps its home folder, and with it the log of earlier runs
   const fromThisRun = (line: string): boolean => (/^timestamp=(\S+)/.exec(line)?.[1] ?? '') >= since;
-  // NOTE: hidden in the whole log, as a line is cut short and could keep half of the token
-  const text: string = hideToken(planToken, readFileSync(file, 'utf8'));
+  // NOTE: hidden in the whole log, as a line is cut short and could keep half of a secret
+  const text: string = hideSecrets(secrets, readFileSync(file, 'utf8'));
   const lines: string[] = text.split('\n').filter(isMcpWarning).filter(fromThisRun).map(describeLogLine);
   const warnings: string[] = [...new Set(lines)].slice(0, MCP_WARNINGS_MAX);
 
@@ -517,9 +586,9 @@ export function mcpWarnings(settings: Settings, since: string, planToken: string
 }
 
 /** Says in the pod log how often each MCP server was called, and what went wrong with one. */
-export function logMcp(settings: Settings, summary: string, since: string, planToken: string): void {
+export function logMcp(settings: Settings, summary: string, since: string, secrets: readonly string[]): void {
   log(`MCP calls: ${summary}`);
-  const warnings: string[] = mcpWarnings(settings, since, planToken);
+  const warnings: string[] = mcpWarnings(settings, since, secrets);
   for (const warning of warnings) log(`MCP warning: ${warning}`);
 }
 
@@ -529,9 +598,16 @@ export class EventSummary {
   lastError = '';
   private readonly usage: Usage;
   private readonly mcpCalls: Map<string, McpCount>;
+  private readonly report: ReportEvent;
+  private readonly workspace: string;
   private subagents = 0;
+  private stepHasText = false;
+  private lastStepHadText = false;
 
-  constructor(model: string, mcpServers: string[] = []) {
+  /** `report` gets what people may see of the run; paths in it are relative to `workspace`. */
+  constructor(model: string, mcpServers: string[] = [], report: ReportEvent = () => undefined, workspace: string = '') {
+    this.report = report;
+    this.workspace = workspace;
     this.mcpCalls = new Map(mcpServers.map((name) => [name, { calls: 0, failed: 0 }]));
     this.usage = { model, steps: 0, input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost: 0, errors: 0 };
   }
@@ -549,6 +625,8 @@ export class EventSummary {
       case 'text': {
         const text = String(part.text ?? '');
         if (text) this.summary = text;
+        if (text.trim()) this.stepHasText = true;
+        this.report('step', text);
         return `[model] ${text.replace(/\n/g, '\n        ')}`;
       }
       case 'tool_use':
@@ -562,17 +640,32 @@ export class EventSummary {
         this.usage.cache_read_tokens += Number(tokens.cache?.read ?? 0);
         this.usage.cache_write_tokens += Number(tokens.cache?.write ?? 0);
         this.usage.cost += Number(part.cost ?? 0);
+        this.endStep(part.reason);
         return null;
       }
       case 'error': {
         this.usage.errors += 1;
         const error = event.error;
         this.lastError = String(error?.message ?? (typeof error === 'string' ? error : JSON.stringify(error ?? event)));
+        this.report('error', this.lastError);
         return `[error] ${JSON.stringify(event).slice(0, 500)}`;
       }
       default:
         return null;
     }
+  }
+
+  private endStep(reason: unknown): void {
+    if (this.stepHasText && !isFollowed(reason)) this.lastStepHadText = true;
+    this.stepHasText = false;
+  }
+
+  /**
+   * Whether the agent said something at its end, and not only between two steps. An agent that
+   * waits for its subagents ends a step like the last one, and may do so more than once.
+   */
+  get hasFinalMessage(): boolean {
+    return this.lastStepHadText || this.stepHasText;
   }
 
   /** Counts a tool call and returns its line for the log. A failed call says why. */
@@ -581,12 +674,23 @@ export class EventSummary {
     const error: string = toolError(part.state);
     const failed: boolean = Boolean(error);
     this.countCall(tool, part.state, failed);
+    this.reportCall(tool, part.state, failed);
     const trace: string = `[tool]  ${tool} ${JSON.stringify(part.state?.input ?? {}).slice(0, 200)}`;
     if (!failed) return trace;
     const reason: string = error.replace(/\s+/g, ' ').slice(0, LOG_TEXT_MAX);
     const failure: string = `${trace} FAILED: ${reason}`;
 
     return failure;
+  }
+
+  // NOTE: a failed call without its reason, which can quote a file or a command's output; the pod log has it
+  private reportCall(tool: string, state: ToolState | undefined, failed: boolean): void {
+    const target: string = targetOf(tool, state?.input, this.workspace);
+    const call: string = target ? `${tool} ${target}` : tool;
+    const exit: number = failedExit(tool, state);
+    if (failed) this.report('error', `${call} (failed)`);
+    else if (exit) this.report('error', `${call} (exit code ${exit})`);
+    else this.report('tool', call);
   }
 
   /** Counts a call of an MCP tool: a tool of its own, or one or more inside a Code Mode script. */
@@ -635,6 +739,8 @@ export interface OpenCodeRun {
   exitCode: number;
   timedOut: boolean;
   summary: string;
+  /** False when the agent stopped without a last word: summary is then text it wrote between two steps, or empty. */
+  hasFinalMessage: boolean;
   lastError: string;
   usage: Usage;
   /** How often each MCP server was called, in words. Empty when the run has none. */
@@ -667,9 +773,9 @@ export function childEnv(settings: Settings, githubToken: string, planToken: str
 }
 
 /** Runs OpenCode headless on the prompt, inside the workspace, until it exits or the timeout hits. */
-export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string): Promise<OpenCodeRun> {
+export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent): Promise<OpenCodeRun> {
   mkdirSync(settings.outDir, { recursive: true });
-  const events = new EventSummary(settings.llmModel, mcpServers);
+  const events = new EventSummary(settings.llmModel, mcpServers, report, settings.workspace);
   const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
   const stderrFile: string = join(settings.outDir, 'opencode.log');
   const stderrFd = openSync(stderrFile, 'w');
@@ -696,7 +802,7 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
 
     const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream });
     lines.on('line', (printed) => {
-      const line: string = hideToken(planToken, printed);
+      const line: string = hideSecrets(secrets, printed);
       eventsFile.write(`${line}\n`);
       const trace = events.add(line);
       if (trace) process.stdout.write(`${trace}\n`);
@@ -707,7 +813,7 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
       if (killTimer) clearTimeout(killTimer);
       closeSync(stderrFd);
       // NOTE: hidden only now: a pipe for stderr would keep the run open until every leftover process lets go of it
-      if (planToken) writeFileSync(stderrFile, hideToken(planToken, readFileSync(stderrFile, 'utf8')));
+      writeFileSync(stderrFile, hideSecrets(secrets, readFileSync(stderrFile, 'utf8')));
     };
     child.on('error', (err) => {
       cleanup();
@@ -716,7 +822,7 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
     child.on('close', (code, killedBy) => {
       cleanup();
       eventsFile.end(() => {
-        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut, summary: events.summary, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
+        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut, summary: events.summary, hasFinalMessage: events.hasFinalMessage, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
       });
     });
   });

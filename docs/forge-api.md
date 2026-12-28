@@ -33,7 +33,8 @@ remembering to make them.
 | 4 | `POST /v1/artifacts` | agent | After the result was checked, once for each thing the run made, such as the plan |
 | 5 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | Last. Its `status` is `succeeded`, `incomplete` or `failed` |
 
-A run with a run code makes one more: see [On a person's AI plan](#on-a-persons-ai-plan).
+A run with a run code makes one more: see [On a person's AI plan](#on-a-persons-ai-plan). And while
+OpenCode works, the run sends forge what the agent does: see [The events of a run](#the-events-of-a-run).
 
 Every call carries the header `X-Request-Id` with the run's ID. Forge requires it on all of
 these routes, and it lets all the calls of one run be followed in forge's logs. The artifact
@@ -92,6 +93,37 @@ code stops working once the run is `running`.
   then requests a new run on the gateway.
 - **Any other answer without a token** fails the run as usual. A network error or a 5xx is tried 3 times
   first.
+
+## The events of a run
+
+While OpenCode works, the engine sends forge short events, so people can follow the run:
+
+```
+POST /v1/tickets/{ticketId}/runs/{runId}/events
+{ "events": [
+  { "seq": 1, "time": "2026-12-28T14:02:10.000Z", "type": "step", "text": "Reading how forge stores model settings" },
+  { "seq": 2, "time": "2026-12-28T14:02:14.000Z", "type": "tool", "text": "read src/helpers/env.ts" },
+  { "seq": 3, "time": "2026-12-28T14:14:02.000Z", "type": "error", "text": "shell pnpm test (exit code 1)" }
+] }                                                                                                  -> 204
+```
+
+| `type` | What it is |
+|---|---|
+| `step` | A sentence by the agent: what it does next and why. The end of every run's prompt asks for one before each new step of the work. The final message is one too |
+| `tool` | One tool call: the tool's name, then a file, a search pattern, or the first line of a command |
+| `error` | A call that failed, a command that ended with an exit code, or an error of the run. When a run does not succeed, its reason is the last event |
+
+- **What is never sent:** the content of a file, the output of a command, the model's reasoning, and why
+  a call failed, as that can quote either. The reason of a failed call is in the pod log. Known secrets
+  are hidden first ([security.md](security.md)).
+- **When.** Every 5 seconds, and only when there is something new. What is left goes out while the run
+  sends its last report, so forge must take events for a short time after a run ended.
+- **`seq`** counts up in the run, and is the idempotency key: a batch whose answer was lost is sent again.
+  A run has at most 5000 events, a batch at most 500, and a text at most 300 characters.
+- **It never slows down or fails a run.** Each request is one attempt of at most 5 seconds. While forge
+  is down the newest 500 events are kept and older ones are dropped. After a 4xx answer, for example from
+  a forge without this route, the run sends no more. The pod log has one line about the first failure.
+- What subagents do is not in the events, as OpenCode does not print it.
 
 ## Repositories: the plan run names them
 
@@ -208,11 +240,11 @@ until forge times it out:
   the LLM gateway check fails.
 - **No report at all.** A pod that is killed (out of memory, node lost, the Job's deadline)
   reports nothing. Whoever creates the Jobs must watch them for that case.
-- **The same report twice.** The client retries up to 3 times on a network error or a 5xx
+- **The same report twice.** The client retries every numbered call up to 3 times on a network error or a 5xx
   answer, and the report that ends a run up to 8 times over about half a minute: it carries the
   work of a whole run. Treat the run ID as the idempotency key: answer a repeated status, and any report on a
   run that has already ended, with 200 and change nothing.
-- **A 4xx answer is final.** On calls 1 to 3 it stops the run before any model is called. On
+- **A 4xx answer is final.** It ends the sending of events, and nothing else. On calls 1 to 3 it stops the run before any model is called. On
   call 4 the run ends as `failed`. On call 5 the run exits with an error; the output document is
   still in the pod log. See [The report that ends a run](#the-report-that-ends-a-run) for the
   two refusals that are followed by one more report.
