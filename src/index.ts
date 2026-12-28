@@ -23,3 +23,4 @@ export { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, REVIEW_PERMISSIONS, WR
 export type { ExecResult } from './engine/exec.ts';
 export type { CatalogEntry } from './engine/github.ts';
 export type { Settings } from './engine/settings.ts';
+export { BRANCH_PREFIX } from './engine/settings.ts';

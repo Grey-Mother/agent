@@ -269,6 +269,9 @@ export interface RunContext {
   github(path: string): Promise<any>;
 }
 
+// NOTE: runs git in one clone, with everything but its arguments decided
+export type Git = (...args: string[]) => Promise<ExecResult>;
+
 export interface AgentResult {
   result: unknown;
   /** Default: succeeded. Use incomplete when the work is only partly delivered. */

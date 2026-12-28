@@ -41,7 +41,7 @@ name alone.
   prompt gives it checks, what they found.
 - **The engine is the safety net.** When a run times out, fails or leaves work without a pull
   request, the engine commits what is left as `chore: unfinished work of a build that stopped`
-  and pushes the branch, within 60 seconds, without force and without the repository's git hooks.
+  and pushes the branch, within 60 seconds (`SAVE_TIMEOUT`), without force and without the repository's git hooks.
   A push that fails is a warning in the log, and the run keeps its own error. An AI plan's token
   is not in the environment of these git commands.
 - **The next build continues.** For each repository, prepare starts the clone from that branch when

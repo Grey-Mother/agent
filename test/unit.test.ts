@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createPublicKey, createVerify } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -407,6 +407,17 @@ test('exec: a signal stops the command, and exec rejects', async () => {
   await assert.rejects(exec('sleep', ['60'], { signal: soon }), { name: 'AbortError' });
 });
 
+test('exec: what a stopped command left running does not keep the engine from ending', () => {
+  // NOTE: a process of its own, as only one that ends shows that nothing holds it open
+  const script: string = `
+    import { exec } from './src/engine/exec.ts';
+    await exec('sh', ['-c', 'sleep 20 & wait'], { signal: AbortSignal.timeout(300) }).catch((err) => console.log(err.name));
+  `;
+  const printed: string = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: join(import.meta.dirname, '..'), timeout: 10_000 }).toString();
+
+  assert.equal(printed, 'AbortError\n');
+});
+
 test('settings: defaults for github.com and for GitHub Enterprise, and input checks', () => {
   const base = { AGENT_TYPE: 'plan', RUN_ID: 'plan-1' };
   const settings = loadSettings(base);
@@ -416,6 +427,8 @@ test('settings: defaults for github.com and for GitHub Enterprise, and input che
   assert.equal(loadSettings({ ...base, TICKET_ID: 'ticket-1' }).branch, 'agent/ticket-1');
   assert.equal(loadSettings({ ...base, TICKET_ID: 'ticket-1', BRANCH: 'bots/one' }).branch, 'bots/one');
   assert.equal(settings.timeoutSeconds, 2700);
+  assert.equal(settings.saveTimeoutSeconds, 60);
+  assert.throws(() => loadSettings({ ...base, SAVE_TIMEOUT: '0' }), /SAVE_TIMEOUT must be a positive number of seconds/);
   // A run that is given no model uses the default; forge's instructions can still name another.
   assert.equal(settings.llmModel, 'claude-opus-5-6');
   assert.equal(loadSettings({ ...base, LLM_MODEL: 'claude-sonnet-5-5' }).llmModel, 'claude-sonnet-5-5');

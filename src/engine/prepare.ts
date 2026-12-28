@@ -276,6 +276,12 @@ function isWrite(access: Access): boolean {
   return write;
 }
 
+function isEmpty(text: string): boolean {
+  const empty: boolean = text === '';
+
+  return empty;
+}
+
 function isYes(answer: string): boolean {
   const yes: boolean = answer === 'true';
 
@@ -290,7 +296,7 @@ function isYes(answer: string): boolean {
 async function isHistoryCut(cwd: string, range: string): Promise<boolean> {
   const shallow: string = await git(['rev-parse', '--is-shallow-repository'], { cwd });
   const ends: string = await git(['rev-list', '--max-parents=0', range], { cwd });
-  const cut: boolean = isYes(shallow) && ends !== '';
+  const cut: boolean = isYes(shallow) && !isEmpty(ends);
 
   return cut;
 }

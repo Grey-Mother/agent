@@ -11,7 +11,7 @@
 //                  agent/<ticket-id>. This run starts from it in each repository that has it.
 //   Output:        result = { branch, pull_requests: [{ repository, number, url }], unpublished: [...] }
 //                  NOTE: forge refuses a report whose pull request has any other field.
-import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, UNFINISHED_TITLE, WRITE_PERMISSIONS } from '../../src/index.ts';
+import { BRANCH_PREFIX, PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, UNFINISHED_TITLE, WRITE_PERMISSIONS } from '../../src/index.ts';
 import type { AgentType, CloneRequest, ExecResult, PrepareContext, RepoRecord, RunContext, Settings, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
 
 // NOTE: a pull request as the run reports it; forge's contract fixes these three fields
@@ -226,9 +226,18 @@ function isOpenState(state: string): boolean {
 
 // NOTE: false when the deployment set the branch (BRANCH) or the run has no ticket: nothing is continued then
 function isOnTicketBranch({ branch, ticketId }: Settings): boolean {
-  const onTicketBranch: boolean = ticketId !== '' && branch === `agent/${ticketId}`;
+  const onTicketBranch: boolean = branch === `${BRANCH_PREFIX}${ticketId}`;
 
   return onTicketBranch;
+}
+
+// NOTE: GitHub lists the newest first
+function pullsPath(repository: string, branch: string, count: number): string {
+  const [owner]: string[] = repository.split('/');
+  const head: string = encodeURIComponent(`${owner}:${branch}`);
+  const path: string = `/repos/${repository}/pulls?head=${head}&state=all&per_page=${count}`;
+
+  return path;
 }
 
 /**
@@ -237,15 +246,14 @@ function isOnTicketBranch({ branch, ticketId }: Settings): boolean {
  */
 async function ticketBranch(ctx: PrepareContext, tokenFile: string, repository: string): Promise<string> {
   const { branch, runId }: Settings = ctx.settings;
-  const [owner]: string[] = repository.split('/');
-  const head: string = encodeURIComponent(`${owner}:${branch}`);
-  const listed: unknown = await ctx.github(tokenFile, `/repos/${repository}/pulls?head=${head}&state=all&per_page=100`);
+  const path: string = pullsPath(repository, branch, 100);
+  const listed: unknown = await ctx.github(tokenFile, path);
   if (!Array.isArray(listed)) return ctx.fail(`GitHub did not list the pull requests of ${branch} in ${repository}`);
 
   const own: BranchPullRequest[] = listed.filter((pr) => pr?.head?.ref === branch);
   if (!own.length || own.some((pr) => isOpenState(pr.state))) return branch;
 
-  const fresh: string = `agent/${runId}`;
+  const fresh: string = `${BRANCH_PREFIX}${runId}`;
   ctx.log(`${repository}: the pull request of ${branch} is merged or closed, so this build starts from the default branch on ${fresh}`);
 
   return fresh;
@@ -312,10 +320,24 @@ function buildLine({ dir, repository, branch, base, earlier }: RepoRecord): stri
   return line;
 }
 
+function isSameTree({ code }: ExecResult): boolean {
+  const same: boolean = code === 0;
+
+  return same;
+}
+
+// NOTE: exit code 1 says the trees differ; above it, git itself failed
+function isBroken({ code }: ExecResult): boolean {
+  const broken: boolean = code > 1;
+
+  return broken;
+}
+
 // NOTE: compared with the default branch, as a continued build starts from commits of its own. An error counts as work
-async function hasWork(ctx: RunContext, { baseSha }: RepoRecord, dir: string): Promise<boolean> {
+async function hasWork(ctx: RunContext, { repository, baseSha }: RepoRecord, dir: string): Promise<boolean> {
   const diff: ExecResult = await ctx.git(['diff', '--quiet', `${baseSha}...HEAD`], dir);
-  const work: boolean = diff.code !== 0;
+  if (isBroken(diff)) ctx.log(`WARNING: could not compare ${repository} with its default branch, so it counts as changed: ${diff.stderr.trim()}`);
+  const work: boolean = !isSameTree(diff);
 
   return work;
 }
@@ -332,8 +354,8 @@ function latestPlan(ctx: RunContext): TicketArtifact | undefined {
 // NOTE: the pull request of the run's branch as GitHub has it, not as the model reported it
 async function pullRequestFor(ctx: RunContext, record: RepoRecord): Promise<PullRequestOnGitHub | null> {
   const { repository } = record;
-  const owner = repository.split('/')[0] as string;
-  const list = await ctx.github(`/repos/${repository}/pulls?head=${encodeURIComponent(`${owner}:${record.branch}`)}&state=all&per_page=1`);
+  const path: string = pullsPath(repository, record.branch, 1);
+  const list: unknown = await ctx.github(path);
   const pr = Array.isArray(list) ? list[0] : undefined;
   if (!pr) return null;
   const found: PullRequestOnGitHub = {
@@ -402,7 +424,7 @@ const code: AgentType = {
     const fix = isFix(ctx);
     const plan = latestPlan(ctx);
     // One branch per repository; they are the same unless an earlier pull request made one of them differ.
-    const branches = [...new Set(writeRepos(ctx).map((r) => r.branch))].join(', ');
+    const branches: string = [...new Set(writeRepos(ctx).map((r) => r.branch))].join(', ');
     const lines = ['Run context (automated, no human is watching):', `- You are in ${workspace}. Run id: ${runId}. The repositories for this task are cloned here:`];
     for (const r of ctx.repos) {
       lines.push(
@@ -459,7 +481,7 @@ const code: AgentType = {
     const fix = isFix(ctx);
     const changed = writeRepos(ctx);
     // NOTE: the first repository's: after a merged or closed pull request another repository can be on another branch
-    const branch = changed[0]?.branch ?? ctx.settings.branch;
+    const branch: string = changed[0]?.branch ?? ctx.settings.branch;
     const pullRequests: PullRequest[] = [];
     const unpublished: CodeResult['unpublished'] = [];
 

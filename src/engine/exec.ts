@@ -1,5 +1,7 @@
 // Running git and other commands.
 import { spawn } from 'node:child_process';
+import type { ChildProcessByStdio } from 'node:child_process';
+import type { Readable } from 'node:stream';
 import { fail } from './log.ts';
 
 export interface ExecResult {
@@ -18,7 +20,7 @@ export interface ExecOptions {
 /** Runs a command without a shell and collects its output. Never throws on a non-zero exit. Rejects when it cannot start or `signal` aborts. */
 export function exec(command: string, args: string[], options: ExecOptions = {}): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env, signal: options.signal, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child: ChildProcessByStdio<null, Readable, Readable> = spawn(command, args, { cwd: options.cwd, env: options.env, signal: options.signal, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
@@ -29,6 +31,7 @@ export function exec(command: string, args: string[], options: ExecOptions = {})
       child.stderr.destroy();
       reject(err);
     });
+
     child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
   });
 }

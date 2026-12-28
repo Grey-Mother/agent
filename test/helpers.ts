@@ -214,6 +214,16 @@ export function gitIn(box: Sandbox, folder: string, ...args: string[]): string {
   return output;
 }
 
+// NOTE: what the tests' GitHub knows of a pull request
+export interface PullRequestOnGitHub {
+  number: number;
+  html_url: string;
+  state: string;
+  draft: boolean;
+  merged_at: string | null;
+  head: { ref: string; sha: string };
+}
+
 // NOTE: a commit of an earlier build: one without a file is empty, as the one that saves check results
 export interface EarlierCommit {
   title: string;
@@ -230,18 +240,18 @@ export function pushCommits(box: Sandbox, name: string, branch: string, commits:
     gitIn(box, seed, 'add', '-A');
     gitIn(box, seed, 'commit', '--quiet', '--allow-empty', '-m', title, '-m', body);
   }
+
   gitIn(box, seed, 'push', '--quiet', remote, `HEAD:refs/heads/${branch}`);
   const sha: string = gitIn(box, seed, 'rev-parse', 'HEAD');
 
   return sha;
 }
 
-/** What a run ended with: its output document, its log, the prompt the model got, and the message it was rejected with, or ''. */
+/** What a run ended with: its output document, its log, and the prompt the model got. */
 export interface Ended {
   document: OutputDocument;
   log: string;
   prompt: string;
-  error: string;
 }
 
 /** Runs the agent container on the fake OpenCode, with `fake` as its FAKE_ variables, which are gone afterwards. */
@@ -249,15 +259,14 @@ export async function runFake(box: Sandbox, fake: Record<string, string>): Promi
   const record: string = join(box.dir, 'opencode-call.json');
   const before: NodeJS.ProcessEnv = { ...process.env };
   const variables: Record<string, string> = { OPENCODE_CONFIG: join(box.dir, 'etc-opencode', 'opencode.json'), FAKE_OPENCODE_RECORD: record, ...fake };
-  let error: string = '';
   Object.assign(process.env, variables);
 
   const log: string = await captureLog(async () => {
     try {
       const settings: Settings = box.settings();
       await run(settings);
-    } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+    } catch {
+      // A run that did not succeed is rejected; its document says why.
     }
   });
 
@@ -268,7 +277,7 @@ export async function runFake(box: Sandbox, fake: Record<string, string>): Promi
 
   const document: OutputDocument = JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8'));
   const { prompt }: { prompt: string } = JSON.parse(readFileSync(record, 'utf8'));
-  const ended: Ended = { document, log, prompt, error };
+  const ended: Ended = { document, log, prompt };
 
   return ended;
 }
