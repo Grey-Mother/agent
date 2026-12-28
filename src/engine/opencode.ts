@@ -4,15 +4,42 @@ import { spawn } from 'node:child_process';
 import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { hideToken } from './ai-plan.ts';
 import { fail, log } from './log.ts';
 import { isRecord } from './output.ts';
 import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import type { McpCount, PermissionRule, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
+import type { LlmApi, LlmApiSetting, McpCount, PermissionRule, RouteCheck, RouteState, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
 const PROVIDER = 'gateway';
+/** OpenCode's package for each API of the gateway. Only the Anthropic one sends the model's reasoning back to it on the next turn. */
+const PACKAGES: Record<LlmApi, string> = {
+  openai: '@opencode/ai/providers/openai-compatible',
+  anthropic: '@opencode/ai/providers/anthropic',
+};
+/** The headers OpenCode's Anthropic package sends, so the check of the route asks the gateway the same way. */
+const ANTHROPIC_VERSION = '2023-06-01';
+const ROUTE_CHECK_TIMEOUT_MS = 15_000;
+// NOTE: a gateway that restarts answers again within seconds, and one such answer must not decide the API of a whole run
+const ROUTE_CHECK_ATTEMPTS = 3;
+const ROUTE_CHECK_RETRY_MS = 2_000;
+// NOTE: a gateway that serves the Anthropic Messages API knows the route and refuses a request without a body, with an error in Anthropic's shape
+const REFUSED_STATUSES: readonly number[] = [400, 422];
+// NOTE: answers that say the route is not there or the key is not taken on it, which another try would not change
+const MISSING_STATUSES: readonly number[] = [401, 403, 404, 405, 501];
+// NOTE: answers of a gateway that is busy or restarting, like every other 5xx
+const BUSY_STATUSES: readonly number[] = [408, 425, 429];
+const SERVER_ERROR = 500;
+const ERROR_ENVELOPE = 'error';
+/** What the check of the route found, in words, for the log. */
+const ROUTE_FINDINGS: Record<RouteState, string> = {
+  served: 'the gateway serves the Anthropic Messages API',
+  missing: 'the gateway does not serve the Anthropic Messages API',
+  unclear: 'the gateway did not answer as one that serves the Anthropic Messages API',
+  unavailable: 'the gateway gave no answer that says whether it serves the Anthropic Messages API',
+};
 /** OpenCode's built-in provider that starts Claude Code, for a run on an AI plan. */
 const PLAN_PROVIDER = 'claude-agent';
 // NOTE: an ANTHROPIC_ variable would make Claude Code pay another way or send the token elsewhere
@@ -104,13 +131,157 @@ export function installPromptAndSkills(settings: Settings, typeDir: string): str
 /** Matches anywhere in the name: gateways add prefixes, for example bedrock/us.anthropic.claude-opus-5-5. */
 const isClaude = (model: string): boolean => /claude/i.test(model);
 
+const isAuto = (setting: LlmApiSetting): boolean => setting === 'auto';
+const isOpenAi = (setting: LlmApiSetting): boolean => setting === 'openai';
+const isAnthropic = (api: LlmApi): boolean => api === 'anthropic';
+
+/** Where the gateway serves the Anthropic Messages API when it does: OpenCode adds /messages to the base URL. */
+const messagesUrl = (settings: Settings): string => `${settings.llmBaseUrl}/messages`;
+
+const isServed = (state: RouteState): boolean => state === 'served';
+const isUnclear = (state: RouteState): boolean => state === 'unclear';
+const isUnavailable = (state: RouteState): boolean => state === 'unavailable';
+const isErrorEnvelope = (type: unknown): boolean => type === ERROR_ENVELOPE;
+const isServerError = (status: number): boolean => status >= SERVER_ERROR;
+const isFilled = (value: unknown): boolean => isRecord(value) && Object.keys(value).length > 0;
+
+// NOTE: an error as the Anthropic Messages API words it; any other 400 can be a gateway's answer to a route it does not have
+function isAnthropicError(text: string): boolean {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return false;
+  }
+
+  if (!isRecord(body) || !isRecord(body.error)) return false;
+  const shaped: boolean = isErrorEnvelope(body.type) && typeof body.error.type === 'string';
+
+  return shaped;
+}
+
+function routeState(status: number, text: string): RouteState {
+  if (REFUSED_STATUSES.includes(status) && isAnthropicError(text)) return 'served';
+  if (MISSING_STATUSES.includes(status)) return 'missing';
+  if (BUSY_STATUSES.includes(status) || isServerError(status)) return 'unavailable';
+
+  return 'unclear';
+}
+
 /**
- * Returns the options of the run's model entry, with prompt caching on for Claude models. Claude
- * caches only what a request marks with cache_control, and OpenCode cannot detect Claude behind an
- * OpenAI-compatible gateway. Values from LLM_MODEL_OPTIONS take precedence.
+ * Asks the gateway once whether it serves the Anthropic Messages API, with a request without a
+ * body: it reaches no model and costs nothing.
  */
-export function modelOptions(settings: Settings): Record<string, unknown> {
+async function askMessagesRoute(settings: Settings): Promise<RouteCheck> {
+  try {
+    const res: Response = await fetch(messagesUrl(settings), {
+      method: 'POST',
+      headers: { 'x-api-key': settings.llmApiKey, 'anthropic-version': ANTHROPIC_VERSION, 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(ROUTE_CHECK_TIMEOUT_MS),
+    });
+    const text: string = await res.text();
+    const answered: RouteCheck = { state: routeState(res.status, text), answer: `it answered ${res.status}` };
+
+    return answered;
+  } catch (err) {
+    const unreachable: RouteCheck = { state: 'unavailable', answer: `it is not reachable: ${(err as Error).message}` };
+
+    return unreachable;
+  }
+}
+
+/**
+ * The check of the route: asks again, after a wait that grows, while the gateway gives no answer
+ * that says whether it serves the route. `retryMs` is the first wait.
+ */
+export async function checkMessagesRoute(settings: Settings, retryMs: number = ROUTE_CHECK_RETRY_MS): Promise<RouteCheck> {
+  let check: RouteCheck = await askMessagesRoute(settings);
+  for (let attempt = 1; attempt < ROUTE_CHECK_ATTEMPTS && isUnavailable(check.state); attempt += 1) {
+    await sleep(retryMs * attempt);
+    check = await askMessagesRoute(settings);
+  }
+
+  if (!isUnavailable(check.state)) return check;
+  const exhausted: RouteCheck = { ...check, answer: `${check.answer}, in ${ROUTE_CHECK_ATTEMPTS} tries` };
+
+  return exhausted;
+}
+
+// NOTE: `body` holds request fields as one API spells them, so options written before a run could change API stay with the one they were written for
+function hasRequestFields(options: Record<string, unknown>): boolean {
+  const variants: unknown[] = Array.isArray(options.variants) ? options.variants : [];
+  const inVariant: boolean = variants.some((variant) => isRecord(variant) && isFilled(variant.body));
+  const found: boolean = isFilled(options.body) || inVariant;
+
+  return found;
+}
+
+/** auto takes the Anthropic Messages API only from a gateway that showed it serves it. */
+function autoApi(url: string, check: RouteCheck): LlmApi {
+  if (isServed(check.state)) {
+    log(`LLM API: Anthropic Messages (${url})`);
+
+    return 'anthropic';
+  }
+
+  log(`LLM API: OpenAI-compatible, as ${ROUTE_FINDINGS[check.state]} at ${url}: ${check.answer}`);
+
+  return 'openai';
+}
+
+/** LLM_API=anthropic is the deployment's word, so only a gateway that cannot serve the route, or does not answer, stops the run. */
+function namedApi(url: string, check: RouteCheck): LlmApi {
+  if (isServed(check.state)) log(`LLM API: Anthropic Messages (${url})`);
+  else if (isUnclear(check.state)) log(`LLM API: Anthropic Messages (${url}), as LLM_API says, though ${ROUTE_FINDINGS[check.state]}: ${check.answer}`);
+  else return fail(`LLM_API is anthropic, but ${ROUTE_FINDINGS[check.state]} at ${url}: ${check.answer}`);
+
+  return 'anthropic';
+}
+
+/**
+ * The API of the gateway this run uses. The Anthropic Messages API gives the model its own
+ * reasoning back on the next turn, which the OpenAI-compatible one does not: without it a Claude
+ * model reasons again from the start between tool calls. OpenCode retries a route the gateway
+ * does not have silently until the timeout, so the route is checked first. `retryMs` is the
+ * first wait of that check.
+ */
+export async function chooseApi(settings: Settings, retryMs: number = ROUTE_CHECK_RETRY_MS): Promise<LlmApi> {
+  const { llmApi, llmModel, llmModelOptions }: Settings = settings;
+  if (isOpenAi(llmApi)) return 'openai';
+  if (isAuto(llmApi) && !isClaude(llmModel)) return 'openai';
+  if (isAuto(llmApi) && hasRequestFields(llmModelOptions)) {
+    log('LLM API: OpenAI-compatible, as LLM_MODEL_OPTIONS holds request fields (body), which are written for one API: set LLM_API to anthropic when they are for the Anthropic Messages API');
+
+    return 'openai';
+  }
+
+  const url: string = messagesUrl(settings);
+  const check: RouteCheck = await checkMessagesRoute(settings, retryMs);
+  const api: LlmApi = isAuto(llmApi) ? autoApi(url, check) : namedApi(url, check);
+
+  return api;
+}
+
+// NOTE: OpenCode's Anthropic package names the reasoning level `effort` and ignores `reasoningEffort`, so one setting works for both APIs
+function withEffort(options: Record<string, unknown>): Record<string, unknown> {
+  const given: unknown = options.settings;
+  if (!isRecord(given) || given.reasoningEffort === undefined) return options;
+  const { reasoningEffort, ...others }: Record<string, unknown> = given;
+  const renamed: Record<string, unknown> = { ...options, settings: { effort: reasoningEffort, ...others } };
+
+  return renamed;
+}
+
+/**
+ * Returns the options of the run's model entry. Values from LLM_MODEL_OPTIONS take precedence.
+ * On the OpenAI-compatible API, prompt caching is turned on for Claude models: Claude caches only
+ * what a request marks with cache_control, and OpenCode cannot detect Claude behind such a
+ * gateway. On the Anthropic Messages API OpenCode marks the requests itself.
+ */
+export function modelOptions(settings: Settings, api: LlmApi = 'openai'): Record<string, unknown> {
   const options = settings.llmModelOptions;
+  if (isAnthropic(api)) return withEffort(options);
   if (!isClaude(settings.llmModel)) return options;
   const compatibility = (options.compatibility ?? {}) as Record<string, unknown>;
   return { ...options, compatibility: { cacheFormat: 'anthropic', ...compatibility } };
@@ -201,10 +372,10 @@ function onPlan(settings: Settings, config: OpenCodeConfig): OpenCodeConfig {
 
 /**
  * Writes OpenCode's config: updates off (user level), provider, MCP servers and permissions
- * (system level). `env` is the environment OpenCode will run with. Returns the names of the
- * MCP servers.
+ * (system level). `env` is the environment OpenCode will run with, `api` the API of the gateway
+ * (chooseApi). Returns the names of the MCP servers.
  */
-export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string): string[] {
+export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string, api: LlmApi = 'openai'): string[] {
   mkdirSync(userConfigDir(settings), { recursive: true });
   mkdirSync(settings.opencodeSystemDir, { recursive: true });
   writeFileSync(join(userConfigDir(settings), 'opencode.json'), JSON.stringify({ $schema: 'https://opencode.ai/config.json', update: 'disable' }, null, 2));
@@ -218,9 +389,9 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
     providers: {
       [PROVIDER]: {
         name: 'LLM gateway',
-        package: '@opencode/ai/providers/openai-compatible',
+        package: PACKAGES[api],
         settings: { baseURL: '{env:LLM_BASE_URL}', apiKey: '{env:LLM_API_KEY}' },
-        models: { [settings.llmModel]: modelOptions(settings) },
+        models: { [settings.llmModel]: modelOptions(settings, api) },
       },
     },
     permissions: [...baseRules(settings), ...typeRules],

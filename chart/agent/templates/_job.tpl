@@ -147,6 +147,10 @@ spec:
             - { name: GIT_AUTHOR_EMAIL, value: {{ .Values.github.authorEmail | quote }} }
             - { name: LLM_BASE_URL, value: {{ .Values.llm.baseUrl | quote }} }
             - { name: LLM_MODEL, value: "__MODEL__" }
+            {{- if not (has .Values.llm.api (list "auto" "openai" "anthropic")) }}
+            {{- fail (printf "llm.api: '%v' is not one of auto, openai, anthropic" .Values.llm.api) }}
+            {{- end }}
+            - { name: LLM_API, value: {{ .Values.llm.api | quote }} }
             {{- if .Values.llm.modelOptions }}
             - { name: LLM_MODEL_OPTIONS, value: {{ .Values.llm.modelOptions | toJson | quote }} }
             {{- end }}

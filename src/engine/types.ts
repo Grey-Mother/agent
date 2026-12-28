@@ -135,6 +135,24 @@ export interface ToolPart {
   state?: ToolState;
 }
 
+/** The API of the LLM gateway a run talks to. */
+export type LlmApi = 'openai' | 'anthropic';
+
+/** What a deployment asks for: one of the two, or auto to let the run choose by its model. */
+export type LlmApiSetting = 'auto' | LlmApi;
+
+/**
+ * What the gateway's answer to the check of the Anthropic Messages route says: it serves the
+ * route, it does not, the answer shows neither, or it gave none that a later try could not change.
+ */
+export type RouteState = 'served' | 'missing' | 'unclear' | 'unavailable';
+
+export interface RouteCheck {
+  state: RouteState;
+  /** What the gateway answered, in words, for the log. */
+  answer: string;
+}
+
 /** How often one MCP server was called in a run. */
 export interface McpCount {
   calls: number;

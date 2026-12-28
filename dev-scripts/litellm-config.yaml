@@ -1,6 +1,10 @@
 # LiteLLM config for local development only (see dev-scripts/litellm.sh). Not used by the image or the chart.
 # Each model_name is a name the agent may ask for in LLM_MODEL. Add the models you want to try.
 model_list:
+  - model_name: claude-opus-5-6
+    litellm_params:
+      model: anthropic/claude-opus-5-6
+      api_key: os.environ/ANTHROPIC_API_KEY
   - model_name: claude-opus-5-5
     litellm_params:
       model: anthropic/claude-opus-5-5

@@ -9,14 +9,14 @@ import { hideToken, hideTokenIn, planProblemOf } from './ai-plan.ts';
 import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
-import { cacheWarning, childEnv, installPromptAndSkills, logMcp, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
+import { cacheWarning, childEnv, chooseApi, installPromptAndSkills, logMcp, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
-import type { AgentResult, AgentType, OutputDocument, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
+import type { AgentResult, AgentType, LlmApi, OutputDocument, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
 
 function readIfExists(file: string): string | null {
   return existsSync(file) ? readFileSync(file, 'utf8') : null;
@@ -140,7 +140,10 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
 
   await configureGit(settings, env);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken);
+  // NOTE: a run on an AI plan does not use the gateway, so there is no route to check
+  let api: LlmApi = 'openai';
+  if (!planToken) api = await chooseApi(settings);
+  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, api);
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.

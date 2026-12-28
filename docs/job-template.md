@@ -31,7 +31,7 @@ scripts/create-job.sh plan --task "..." --org acme     # a chart with several or
 |---|---|---|
 | `__RUN_ID__` | A unique ID for the run. It becomes the Job's name and the suffix of the branch `agent/<run-id>`. With forge it is the ID forge gave the run | `^[a-z0-9][a-z0-9-]{0,62}$`; a lowercase UUID fits. The launcher uses `<type>-<UTC date>-<UTC time>-<4 hex>`, for example `code-20261205-101500-a3f2` |
 | `__AGENT_TYPE__` | `plan`, `code`, `review`, or a type you added | `^[a-z][a-z0-9-]*$` |
-| `__MODEL__` | A model name the LLM gateway offers. The ConfigMap's key `default-model` holds the chart's `llm.defaultModel`, which is `claude-opus-5-5` unless you changed it | `^[A-Za-z0-9][A-Za-z0-9._:/@-]*$` |
+| `__MODEL__` | A model name the LLM gateway offers. The ConfigMap's key `default-model` holds the chart's `llm.defaultModel`, which is `claude-opus-5-6` unless you changed it | `^[A-Za-z0-9][A-Za-z0-9._:/@-]*$` |
 | `__TICKET_ID__` | The ticket the run belongs to, as forge knows it: the ticket's UUID. Empty for a run without one | `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`, or empty |
 | `__RUN_CODE__` | The `run_code` of forge's request for the run, which the pod swaps for the token of an AI plan ([forge-api.md](forge-api.md#on-a-persons-ai-plan)). Empty for a run on the LLM gateway, and so for every run started by hand | `^([0-9a-f]{64})?$` |
 | `__GITHUB_ORG__` | Only in the template of a chart with several GitHub organizations (`github.organizations`): the login, in lower case, of the organization the run's ticket belongs to. With forge it is the `organization` of the run request | `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`. Never empty: a template that has the placeholder cannot start a run without an organization |

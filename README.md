@@ -108,7 +108,7 @@ kubectl -n grey-mother create secret generic litellm-agent-key \
 helm install agent oci://ghcr.io/grey-mother/charts/agent \
   --namespace grey-mother \
   --set llm.baseUrl=http://litellm.litellm.svc:4000/v1 \
-  --set llm.defaultModel=claude-opus-5-5
+  --set llm.defaultModel=claude-opus-5-6
 ```
 
 The chart installs no running workload. It publishes the Job template, your prompt overrides
@@ -122,13 +122,32 @@ chart from your clone:
 docker build -t <your-registry>/agent:dev . && docker push <your-registry>/agent:dev
 helm install agent ./chart/agent --namespace grey-mother \
   --set image.repository=<your-registry>/agent --set image.tag=dev \
-  --set llm.defaultModel=claude-opus-5-5
+  --set llm.defaultModel=claude-opus-5-6
 ```
 
+A run on a Claude model (a name with "claude" in it) talks to the gateway over the Anthropic
+Messages API, `<baseUrl>/messages`, when the gateway serves it, as LiteLLM does. Claude then gets
+its own reasoning back on the next turn. Over the OpenAI-compatible API it does not, and reasons
+again from the start between tool calls. A run checks the route when it starts and says which
+API it uses, and why, on the `LLM API` line of its log. Every other model uses the
+OpenAI-compatible API. `llm.api` sets one of the two for all runs: use `openai` if your gateway,
+or the provider behind it, refuses a request over the Anthropic Messages API
+(see [chart/agent/values.yaml](chart/agent/values.yaml)).
+
 Prompt caching is on by default for models with "claude" in their name. If your gateway offers
-Claude under another name, turn it on with `llm.modelOptions` (see
+Claude under another name, turn it on with `llm.modelOptions`, or set `llm.api: anthropic` (see
 [chart/agent/values.yaml](chart/agent/values.yaml)). To check that it works, look at
 `cache_read_tokens` in a run's usage.
+
+Two more settings of `llm.modelOptions` decide how long a run takes, and neither has a good
+default behind a gateway:
+
+- **The model's context size** (`limit`). OpenCode assumes 200,000 tokens for a gateway model.
+  Near that size it replaces the conversation with a summary, and the agent reads the same files
+  again. Set the model's real size when it is larger.
+- **The reasoning level** (`settings.reasoningEffort`, for both APIs). OpenCode sends none, so the
+  model's own default applies. When a run's log stands still for minutes between two tool calls,
+  the model is reasoning: `reasoning_tokens` in the run's usage says how much.
 
 If your gateway is not LiteLLM in the namespace `litellm`, set `networkPolicy.llm` so agent pods
 may reach it.
@@ -172,7 +191,7 @@ nothing to install. Finished runs are kept for 24 hours:
 | Connect an MCP server (extra tools for the agent) | Set `agents.<type>.mcpServers.<name>`, and pass its token from a Secret with `run.agent.extraEnv`. See the comments in [values.yaml](chart/agent/values.yaml). After the run, the `MCP calls:` line in the pod log says how often the agent used each server, and an `MCP warning:` line what went wrong with one | No |
 | Give agents your architecture notes and conventions | Set `context.<name>.md` | No |
 | Work in more than one GitHub organization | Set `github.organizations` and create a GitHub App Secret per organization. See [Several GitHub organizations](#several-github-organizations) | No |
-| Use another model | The default is `claude-opus-5-5`. With forge: set the `model` in forge's pipeline file, which wins. Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
+| Use another model | The default is `claude-opus-5-6`. With forge: set the `model` in forge's pipeline file, which wins. Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
 | Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent/tags:<version>` and set `image.repository` and `image.tag` | Yes |
 | Add an agent type | Add `agents/<type>/` ([docs/agent-types.md](docs/agent-types.md)) | Yes |
 
