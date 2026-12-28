@@ -146,6 +146,24 @@ test('EventSummary keeps the final message and adds up usage', () => {
   assert.deepEqual(events.totals(), { model: 'm', steps: 2, input_tokens: 15, output_tokens: 3, reasoning_tokens: 1, cache_read_tokens: 4, cache_write_tokens: 3, cost: 0.75, errors: 1 });
 });
 
+test('EventSummary knows a final message from a sentence between two steps', () => {
+  const text = (value: string): object => ({ type: 'text', part: { text: value } });
+  const finish = (reason: string): object => ({ type: 'step_finish', part: { reason } });
+  const cases: { name: string; events: object[]; expected: boolean }[] = [
+    { name: 'nothing at all', events: [], expected: false },
+    { name: 'a sentence, then its tool calls', events: [text('Reading the code.'), finish('tool-calls'), finish('stop')], expected: false },
+    { name: 'an empty last text', events: [text('Reading the code.'), finish('tool-calls'), text(' \n'), finish('stop')], expected: false },
+    { name: 'a last text', events: [text('Reading the code.'), finish('tool-calls'), text('All done.'), finish('stop')], expected: true },
+    { name: 'a last text whose step never finished', events: [finish('tool-calls'), text('All done.')], expected: true },
+    { name: 'a pause for subagents before the last text', events: [text('Waiting for the checks.'), finish('stop'), text('Fixing.'), finish('tool-calls'), text('All done.'), finish('stop')], expected: true },
+  ];
+  for (const { name, events, expected } of cases) {
+    const summary = new EventSummary('m');
+    for (const event of events) summary.add(JSON.stringify(event));
+    assert.equal(summary.hasFinalMessage, expected, name);
+  }
+});
+
 test('Claude models get prompt caching without being asked, other models do not, and LLM_MODEL_OPTIONS wins', () => {
   const optionsOf = (model: string, options?: unknown): Record<string, unknown> =>
     modelOptions(loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', LLM_MODEL: model, ...(options !== undefined && { LLM_MODEL_OPTIONS: JSON.stringify(options) }) }));

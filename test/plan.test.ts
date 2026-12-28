@@ -357,6 +357,8 @@ test('plan: the run saves its plan as an artifact, and its report names the plan
   assert.deepEqual(call.argv.slice(0, 10), ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', 'gateway/test-model', '--title', RUN_ID]);
   assert.match(call.prompt, /^Add an order status endpoint\.\n\n---\nRun context/);
   assert.match(call.prompt, /git clone --depth 1 https:\/\/github\.com\/acme\/<name>\.git/);
+  // The request to say what it does is the end of the prompt, and not in the instructions its subagents read too.
+  assert.match(call.prompt, /\S\n\n## Say what you are doing\nPeople follow this run through short lines that you write\. [^\n]+ or your final message\.$/);
   assert.equal(call.env.LLM_API_KEY, 'sk-virtual');
   assert.match(call.env.GH_TOKEN, /^ghs_test_/);
 
@@ -422,6 +424,13 @@ test('plan: an OpenCode error fails the run with its message', async () => {
   const document = JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8'));
   assert.equal(document.status, 'failed');
   assert.equal(document.ticket_id, null);
+});
+
+test('plan: a run that said what it did but has no final message fails', async () => {
+  const box = planSandbox({ FORGE_API_URL: '', TICKET_ID: '' });
+  await prepare(box.settings());
+  process.env.FAKE_OPENCODE_SCENARIO = 'no-final-message';
+  await assert.rejects(run(box.settings()), { message: 'the agent produced no final message' });
 });
 
 test('plan: the timeout stops OpenCode', async () => {

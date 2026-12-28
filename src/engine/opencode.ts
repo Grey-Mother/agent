@@ -64,6 +64,8 @@ const MCP_LOG_FIELDS = ['server', 'status', 'status.status', 'status.error', 'er
 const MCP_WARNINGS_MAX = 20;
 const LOG_TEXT_MAX = 300;
 const NO_REASON = 'no reason given';
+/** Why a step ended that is followed by another one, once its tool calls are done. */
+const MORE_STEPS = 'tool-calls';
 /** What stands between a server's name and its tool: in a tool's name, and inside a Code Mode script. */
 const TOOL_SEPARATOR = '_';
 const SCRIPT_SEPARATOR = '.';
@@ -463,6 +465,10 @@ function isFailedCall(call: ScriptCall): boolean {
   return call?.status === 'error';
 }
 
+function isFollowed(reason: unknown): boolean {
+  return reason === MORE_STEPS;
+}
+
 function isSubagent(tool: string): boolean {
   return tool === 'subagent';
 }
@@ -545,6 +551,8 @@ export class EventSummary {
   private readonly usage: Usage;
   private readonly mcpCalls: Map<string, McpCount>;
   private subagents = 0;
+  private stepHasText = false;
+  private lastStepHadText = false;
 
   constructor(model: string, mcpServers: string[] = []) {
     this.mcpCalls = new Map(mcpServers.map((name) => [name, { calls: 0, failed: 0 }]));
@@ -564,6 +572,7 @@ export class EventSummary {
       case 'text': {
         const text = String(part.text ?? '');
         if (text) this.summary = text;
+        if (text.trim()) this.stepHasText = true;
         return `[model] ${text.replace(/\n/g, '\n        ')}`;
       }
       case 'tool_use':
@@ -577,6 +586,7 @@ export class EventSummary {
         this.usage.cache_read_tokens += Number(tokens.cache?.read ?? 0);
         this.usage.cache_write_tokens += Number(tokens.cache?.write ?? 0);
         this.usage.cost += Number(part.cost ?? 0);
+        this.endStep(part.reason);
         return null;
       }
       case 'error': {
@@ -588,6 +598,19 @@ export class EventSummary {
       default:
         return null;
     }
+  }
+
+  private endStep(reason: unknown): void {
+    if (this.stepHasText && !isFollowed(reason)) this.lastStepHadText = true;
+    this.stepHasText = false;
+  }
+
+  /**
+   * Whether the agent said something at its end, and not only between two steps. An agent that
+   * waits for its subagents ends a step like the last one, and may do so more than once.
+   */
+  get hasFinalMessage(): boolean {
+    return this.lastStepHadText || this.stepHasText;
   }
 
   /** Counts a tool call and returns its line for the log. A failed call says why. */
@@ -650,6 +673,8 @@ export interface OpenCodeRun {
   exitCode: number;
   timedOut: boolean;
   summary: string;
+  /** False when the agent stopped without a last word: summary is then text it wrote between two steps, or empty. */
+  hasFinalMessage: boolean;
   lastError: string;
   usage: Usage;
   /** How often each MCP server was called, in words. Empty when the run has none. */
@@ -731,7 +756,7 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
     child.on('close', (code, killedBy) => {
       cleanup();
       eventsFile.end(() => {
-        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut, summary: events.summary, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
+        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut, summary: events.summary, hasFinalMessage: events.hasFinalMessage, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
       });
     });
   });

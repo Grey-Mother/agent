@@ -83,6 +83,13 @@ switch (scenario) {
     emit({ type: 'error', error: { message: 'model overloaded' } });
     process.exit(1);
     break;
+  case 'no-final-message':
+    // The agent said what it does between its steps, and then stopped without a last word.
+    emit({ type: 'text', part: { text: 'Reading the code first.' } });
+    emit({ type: 'step_finish', part: { reason: 'tool-calls' } });
+    emit({ type: 'step_finish', part: { reason: 'stop' } });
+    process.exit(0);
+    break;
   case 'hang':
     await new Promise((resolve) => setTimeout(resolve, 60_000));
     break;

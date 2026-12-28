@@ -15,6 +15,7 @@ import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
+import { NARRATION } from './run-events.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, LlmApi, OutputDocument, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
 
@@ -159,11 +160,11 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, api);
   log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
 
-  // The prompt: the task, then the facts of this run. Standing rules live in the system prompt.
+  // The prompt: the task, the facts of this run, and the request to say what it does. Standing rules live in the system prompt.
   const note: string = artifactsNote(ctx.ticket.artifacts);
   const facts: string = agent.prompt(ctx);
   const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
-  const prompt: string = `${ctx.task}\n\n---\n${context}`;
+  const prompt: string = `${ctx.task}\n\n---\n${context.trimEnd()}\n\n${NARRATION}`;
 
   if (!planToken) await preflight(settings);
   if (forgeEnabled(settings)) await reportRunning(settings);
@@ -186,7 +187,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
     runError = `opencode exited with code ${run.exitCode}${run.lastError ? `: ${run.lastError}` : ''}`;
   } else if (run.lastError) {
     runError = `opencode reported an error: ${run.lastError}`;
-  } else if (!run.summary.trim()) {
+  } else if (!run.hasFinalMessage) {
     runError = 'the agent produced no final message';
   }
 
