@@ -7,10 +7,12 @@
 //                  Fix mode: the ticket has pull requests that are still open on GitHub, so an earlier
 //                  code run opened them and this run was asked for changes. It pushes to their
 //                  branches and fixes what their reviews ask for instead of opening new ones.
+//                  Continued build: an earlier build of the ticket stopped, and its work is on the branch
+//                  agent/<ticket-id>. This run starts from it in each repository that has it.
 //   Output:        result = { branch, pull_requests: [{ repository, number, url }], unpublished: [...] }
 //                  NOTE: forge refuses a report whose pull request has any other field.
-import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, WRITE_PERMISSIONS } from '../../src/index.ts';
-import type { AgentType, PrepareContext, RepoRecord, RunContext, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
+import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, UNFINISHED_TITLE, WRITE_PERMISSIONS } from '../../src/index.ts';
+import type { AgentType, CloneRequest, ExecResult, PrepareContext, RepoRecord, RunContext, Settings, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
 
 // NOTE: a pull request as the run reports it; forge's contract fixes these three fields
 export interface PullRequest {
@@ -67,6 +69,25 @@ const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 // NOTE: prepare's decision on fix mode, where the agent container reads it and the model cannot change it
 const FIX_FILE: string = 'fix-pull-requests.json';
+// NOTE: for a build that starts from earlier work, after the lines that list it
+const CONTINUE_LINES: readonly string[] = [
+  '- Do not start over. In each repository with earlier work (<base> is the branch its pull request goes into):',
+  '  1. Read the status the earlier build left in its commits: git log origin/<base>..HEAD. The newest commit with a',
+  '     "Done:" line has the full status. If several repositories have one, the newest of them all counts.',
+  '     Work committed after it is not in it. If there is no status, compare the diff with the plan and run every check.',
+  '  2. Read the diff (git diff origin/<base>...HEAD) and compare it with the plan. "Done" is a claim: check it',
+  '     against the diff and the plan. Keep what is right, and do only what is missing.',
+  '  3. The plan may have changed since: the current plan wins. Remove what it no longer asks for.',
+  '  4. Fix the status\'s open findings first, without waiting for the checks to find them again. Then do what is left.',
+  '  5. If origin/<base> has newer commits, merge it in before you test. Do not rebase: force push is not allowed.',
+  '  6. Earlier work is not proven: always run the tests, on the whole diff. Run every check that has no valid pass, also on',
+  '     the whole diff. A pass in the status is valid only when the code is unchanged since the commit the check',
+  '     read: when you are about to start the checks, git diff <commit> HEAD works and is empty, in every repository',
+  '     the check read. This rule wins over an instruction to start all the checks.',
+  '  7. It counts as a repository you changed when it differs from origin/<base>, also when you add no commit. If the',
+  '     branch has an open pull request (gh pr list --head <branch> --state open), push to it and update it. Do not',
+  '     open a second one. Otherwise open one.',
+];
 
 const nameOf = (repository: string): string => repository.split('/')[1] as string;
 const sameRepository = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -191,6 +212,52 @@ async function openPullRequests(ctx: PrepareContext, listed: ListedPullRequest[]
   return open;
 }
 
+// NOTE: what the choice of a build's branch reads of a pull request
+interface BranchPullRequest {
+  state: string;
+  head: { ref: string };
+}
+
+function isOpenState(state: string): boolean {
+  const open: boolean = state === 'open';
+
+  return open;
+}
+
+// NOTE: false when the deployment set the branch (BRANCH) or the run has no ticket: nothing is continued then
+function isOnTicketBranch({ branch, ticketId }: Settings): boolean {
+  const onTicketBranch: boolean = ticketId !== '' && branch === `agent/${ticketId}`;
+
+  return onTicketBranch;
+}
+
+/**
+ * The branch a build of a ticket works on: the ticket's own, or agent/<run-id> when the ticket's
+ * has pull requests and none is open. That work was merged or turned down, and must not come back.
+ */
+async function ticketBranch(ctx: PrepareContext, tokenFile: string, repository: string): Promise<string> {
+  const { branch, runId }: Settings = ctx.settings;
+  const [owner]: string[] = repository.split('/');
+  const head: string = encodeURIComponent(`${owner}:${branch}`);
+  const listed: unknown = await ctx.github(tokenFile, `/repos/${repository}/pulls?head=${head}&state=all&per_page=100`);
+  if (!Array.isArray(listed)) return ctx.fail(`GitHub did not list the pull requests of ${branch} in ${repository}`);
+
+  const own: BranchPullRequest[] = listed.filter((pr) => pr?.head?.ref === branch);
+  if (!own.length || own.some((pr) => isOpenState(pr.state))) return branch;
+
+  const fresh: string = `agent/${runId}`;
+  ctx.log(`${repository}: the pull request of ${branch} is merged or closed, so this build starts from the default branch on ${fresh}`);
+
+  return fresh;
+}
+
+async function buildRequest(ctx: PrepareContext, tokenFile: string, { repository, base }: Target): Promise<CloneRequest> {
+  const branch: string = isOnTicketBranch(ctx.settings) ? await ticketBranch(ctx, tokenFile, repository) : '';
+  const request: CloneRequest = { tokenFile, repository, access: 'write', ...(base && { base }), ...(branch && { branch }) };
+
+  return request;
+}
+
 const hasOpen = (open: OpenPullRequest[]): boolean => open.length > 0;
 
 // NOTE: the pull requests prepare found open on GitHub; empty for a first build
@@ -206,8 +273,52 @@ const isFix = (ctx: RunContext): boolean => hasOpen(fixedPullRequests(ctx));
 /** The repositories this run changes. */
 const writeRepos = (ctx: RunContext): RepoRecord[] => ctx.repos.filter((record) => record.access === 'write');
 
-/** The branch this run pushes to: the pull request's own in fix mode (the clone started from it), else agent/<run-id>. */
-const branchOf = (ctx: RunContext, record: RepoRecord): string => (isFix(ctx) ? record.base : ctx.settings.branch);
+const isContinued = ({ earlier = [] }: RepoRecord): boolean => earlier.length > 0;
+
+function isUnfinished(commit: string): boolean {
+  const title: string = commit.slice(commit.indexOf(' ') + 1);
+  const unfinished: boolean = title === UNFINISHED_TITLE;
+
+  return unfinished;
+}
+
+function earlierLines({ dir, earlier = [] }: RepoRecord): string[] {
+  const last: string = earlier.at(-1) ?? '';
+  const lines: string[] = [
+    `- EARLIER WORK in ${dir}/: an earlier build of this ticket stopped before it finished, and its work is on this branch:`,
+    ...earlier.map((commit) => `    ${commit}`),
+    ...(isUnfinished(last) ? ['  The last commit is unfinished work: the engine saved what was not committed when the build stopped.'] : []),
+  ];
+
+  return lines;
+}
+
+// NOTE: what a build is told about the work it starts from; empty for a first build
+function continueLines(ctx: RunContext): string[] {
+  const continued: RepoRecord[] = ctx.repos.filter(isContinued);
+  if (!continued.length) return [];
+  const lines: string[] = [...continued.flatMap(earlierLines), ...CONTINUE_LINES];
+
+  return lines;
+}
+
+function buildLine({ dir, repository, branch, base, earlier }: RepoRecord): string {
+  const where: string = earlier
+    ? `${branch}, with the work of an earlier build. Its pull request goes into ${base}.`
+    : `${branch} (created from ${base}). Open a pull request into ${base}.`;
+
+  const line: string = `    ${dir}/   ${repository}   CHANGE IT: you are on branch ${where}`;
+
+  return line;
+}
+
+// NOTE: compared with the default branch, as a continued build starts from commits of its own. An error counts as work
+async function hasWork(ctx: RunContext, { baseSha }: RepoRecord, dir: string): Promise<boolean> {
+  const diff: ExecResult = await ctx.git(['diff', '--quiet', `${baseSha}...HEAD`], dir);
+  const work: boolean = diff.code !== 0;
+
+  return work;
+}
 
 const isPlan = (artifact: TicketArtifact): boolean => artifact.type === 'plan';
 
@@ -222,7 +333,7 @@ function latestPlan(ctx: RunContext): TicketArtifact | undefined {
 async function pullRequestFor(ctx: RunContext, record: RepoRecord): Promise<PullRequestOnGitHub | null> {
   const { repository } = record;
   const owner = repository.split('/')[0] as string;
-  const list = await ctx.github(`/repos/${repository}/pulls?head=${encodeURIComponent(`${owner}:${branchOf(ctx, record)}`)}&state=all&per_page=1`);
+  const list = await ctx.github(`/repos/${repository}/pulls?head=${encodeURIComponent(`${owner}:${record.branch}`)}&state=all&per_page=1`);
   const pr = Array.isArray(list) ? list[0] : undefined;
   if (!pr) return null;
   const found: PullRequestOnGitHub = {
@@ -257,7 +368,9 @@ const code: AgentType = {
       await ctx.cloneRepo({ tokenFile, repository: pr.repository, access: 'write', base: pr.branch, createBranch: false });
     }
     if (!fix) {
-      for (const target of write) await ctx.cloneRepo({ tokenFile, repository: target.repository, access: 'write', base: target.base ?? undefined });
+      // NOTE: every branch is decided before the first clone, so a GitHub that does not answer stops the run early
+      const requests: CloneRequest[] = await Promise.all(write.map((target) => buildRequest(ctx, tokenFile, target)));
+      for (const request of requests) await ctx.cloneRepo(request);
     }
 
     // A read-only token for the reference repositories. It never reaches the agent container.
@@ -288,16 +401,16 @@ const code: AgentType = {
     const { workspace, runId } = ctx.settings;
     const fix = isFix(ctx);
     const plan = latestPlan(ctx);
-    // Fix mode has one branch per pull request; they are the same when one earlier run opened them all.
-    const branches = [...new Set(writeRepos(ctx).map((r) => branchOf(ctx, r)))].join(', ');
+    // One branch per repository; they are the same unless an earlier pull request made one of them differ.
+    const branches = [...new Set(writeRepos(ctx).map((r) => r.branch))].join(', ');
     const lines = ['Run context (automated, no human is watching):', `- You are in ${workspace}. Run id: ${runId}. The repositories for this task are cloned here:`];
     for (const r of ctx.repos) {
       lines.push(
         r.access !== 'write'
           ? `    ${r.dir}/   ${r.repository}   READ ONLY: for reference. You cannot push to it.`
           : fix
-            ? `    ${r.dir}/   ${r.repository}   CHANGE IT: you are on branch ${branchOf(ctx, r)}, the branch of its open pull request.`
-            : `    ${r.dir}/   ${r.repository}   CHANGE IT: you are on branch ${branchOf(ctx, r)} (created from ${r.base}). Open a pull request into ${r.base}.`,
+            ? `    ${r.dir}/   ${r.repository}   CHANGE IT: you are on branch ${r.branch}, the branch of its open pull request.`
+            : buildLine(r),
       );
     }
     if (plan) {
@@ -306,7 +419,7 @@ const code: AgentType = {
         '  Follow it. If the code shows the plan is wrong somewhere, do what is right and explain it in the pull request.',
       );
     }
-    lines.push('- Each repository may have its own AGENTS.md, CONTRIBUTING.md or README. Follow them.');
+    lines.push('- Each repository may have its own AGENTS.md, CONTRIBUTING.md or README. Follow them.', ...continueLines(ctx));
     if (fix) {
       lines.push(
         '- FIX MODE. An earlier run implemented the plan and opened the pull requests; since then their checks (CI)',
@@ -328,8 +441,9 @@ const code: AgentType = {
       );
     } else {
       lines.push(
-        `- You publish your own work: commit, push branch ${branches} and open a DRAFT pull request in every`,
-        `  repository you changed, as your instructions describe. Push only to ${branches}.`,
+        '- You publish your own work, as your instructions describe: commit, and push the branch you are on once the',
+        '  code is written, before you start the checks. At the end push again, and only then open a DRAFT pull request',
+        `  in every repository you changed. Push only to ${branches}.`,
       );
     }
     lines.push(
@@ -344,8 +458,8 @@ const code: AgentType = {
     const { workspace } = ctx.settings;
     const fix = isFix(ctx);
     const changed = writeRepos(ctx);
-    // NOTE: in fix mode, the branch of the pull requests: one earlier run opened them all from the same one
-    const branch = changed[0] ? branchOf(ctx, changed[0]) : ctx.settings.branch;
+    // NOTE: the first repository's: after a merged or closed pull request another repository can be on another branch
+    const branch = changed[0]?.branch ?? ctx.settings.branch;
     const pullRequests: PullRequest[] = [];
     const unpublished: CodeResult['unpublished'] = [];
 
@@ -355,10 +469,11 @@ const code: AgentType = {
       const pr = found?.pr;
       const dirty = (await ctx.git(['status', '--porcelain'], dir)).stdout.trim() !== '';
       const head = (await ctx.git(['rev-parse', 'HEAD'], dir)).stdout.trim();
+      const work: boolean = await hasWork(ctx, r, dir);
       let problem = '';
       if (dirty) {
         problem = 'has changes that were not committed';
-      } else if (!found && head !== r.baseSha) {
+      } else if (!found && work) {
         problem = 'has commits but no pull request';
       } else if (found && found.headSha !== head) {
         // "Pushed" is what GitHub has at the pull request's head. Asking the clone's remote

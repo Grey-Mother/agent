@@ -85,6 +85,19 @@ switch (scenario) {
       git('orders', 'push', '--quiet', 'origin', process.env.FAKE_BRANCH);
     }
     break;
+  case 'code-status-only':
+    git('orders', 'commit', '--allow-empty', '-m', 'chore: check results, round 1');
+    break;
+  case 'code-hang':
+    // Stopped in the middle: a commit, a changed and a new file that are not committed, and the lock of a git that was killed.
+    writeFileSync('orders/status.txt', 'new endpoint\n');
+    git('orders', 'add', '-A');
+    git('orders', 'commit', '-m', 'Add order status');
+    writeFileSync('orders/status.txt', 'new endpoint, changed\n');
+    writeFileSync('orders/new.txt', 'not added yet\n');
+    writeFileSync('orders/.git/index.lock', '');
+    await new Promise((resolve) => setTimeout(resolve, 60_000));
+    break;
   case 'review':
     mkdirSync('_output', { recursive: true });
     // The repository's field is `repo` in forge's reviewer prompt and `repository` in the image's own.

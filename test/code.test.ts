@@ -1,28 +1,42 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, beforeEach, describe, mock, test } from 'node:test';
 import { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, WRITE_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { createRemote, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
-import type { MockServer, Sandbox } from './helpers.ts';
+import { TICKET_ID, captureLog, createRemote, forgeInstructions, forgeReportAnswer, gitIn, githubAppRoutes, llmRoutes, mockServer, pushCommits, runFake, sandbox } from './helpers.ts';
+import type { EarlierCommit, Ended, MockServer, Sandbox } from './helpers.ts';
 
 let github: MockServer;
 let llm: MockServer;
 let forge: MockServer;
-/** What GitHub answers when asked for the pull request of the run's branch. */
-let pullRequests: () => unknown[] = () => [];
+/** The pull requests GitHub has. Asked for those of one branch, it answers only that branch's. */
+let pullRequests: () => PullRequestOnGitHub[] = () => [];
+/** The status GitHub answers with when asked for the pull requests of a branch. */
+let pullRequestsStatus = 200;
 /** What GitHub says about pull request 12 of acme/orders, which fix mode asks for its branch. */
 let pullRequest12: unknown = {};
 /** What forge answers when asked for the instructions of a code run. */
 let instructions: unknown = null;
+const PULLS_PATH = /^\/repos\/(acme\/(?:orders|types))\/pulls\?/;
 const BRANCH = 'agent/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e';
+/** The branch of every build of the tests' ticket. */
+const TICKET_BRANCH = `agent/${TICKET_ID}`;
 const RUN_PATH = '/v1/tickets/35c396a1-bff2-46c2-9354-3b5216996597/runs/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e';
 const TASK = 'Add an order status endpoint.';
 const PLAN_TOKEN = 'sk-ant-oat01-made-up-for-tests';
 const pr12 = { number: 12, html_url: 'https://github.com/acme/orders/pull/12', title: '[agent] Order status', draft: true, state: 'open', merged_at: null };
+
+interface PullRequestOnGitHub {
+  number: number;
+  html_url: string;
+  state: string;
+  draft: boolean;
+  merged_at: string | null;
+  head: { ref: string; sha: string };
+}
 
 /** The commit a branch of the bare repository acme/<name> points at: what GitHub would have. */
 function remoteSha(box: Sandbox, name: string, branch: string): string {
@@ -41,7 +55,13 @@ const planOutput = (result: Record<string, unknown>): unknown => ({
 
 before(async () => {
   github = await mockServer(githubAppRoutes, (request) => {
-    if (request.path.startsWith('/repos/acme/orders/pulls?')) return { body: pullRequests() };
+    const [, repository] = PULLS_PATH.exec(request.path) ?? [];
+    if (repository) {
+      const head = new URL(request.path, 'http://github').searchParams.get('head');
+      const found = pullRequests().filter((pr) => pr.html_url.includes(`/${repository}/`) && head === `acme:${pr.head.ref}`);
+
+      return { status: pullRequestsStatus, body: found };
+    }
     if (request.path === '/repos/acme/orders/pulls/12') return { body: pullRequest12 };
     return undefined;
   });
@@ -63,6 +83,7 @@ function codeSandbox(plan: unknown, extra: Record<string, string> = {}): Sandbox
   createRemote(box, 'types');
   if (plan) writeFileSync(join(box.dir, 'input', 'input.json'), JSON.stringify(plan));
   github.requests.length = 0;
+  pullRequests = () => [];
   return box;
 }
 
@@ -154,7 +175,7 @@ test('code: a pushed branch with a pull request on GitHub is a success', async (
   process.env.FAKE_OPENCODE_SCENARIO = 'code';
   process.env.FAKE_BRANCH = BRANCH;
   process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
-  pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', BRANCH) } }];
+  pullRequests = () => [{ ...pr12, head: { ref: BRANCH, sha: remoteSha(box, 'orders', BRANCH) } }];
   github.requests.length = 0;
 
   const document = await run(box.settings());
@@ -188,8 +209,8 @@ test('code: with forge, the report that ends the run fits forge\'s contract', as
   await prepare(box.settings());
   instructions = null;
   process.env.FAKE_OPENCODE_SCENARIO = 'code';
-  process.env.FAKE_BRANCH = BRANCH;
-  pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', BRANCH) } }];
+  process.env.FAKE_BRANCH = TICKET_BRANCH;
+  pullRequests = () => [{ ...pr12, head: { ref: TICKET_BRANCH, sha: remoteSha(box, 'orders', TICKET_BRANCH) } }];
   forge.requests.length = 0;
 
   // The test's forge refuses a report with 400 as forge does, and the run would then fail.
@@ -210,7 +231,7 @@ test('code: "pushed" is what GitHub has at the pull request\'s head, not what th
   // The model commits, does not push, and points "origin" at a repository of its own that has the commit.
   process.env.FAKE_OPENCODE_SCENARIO = 'code-fake-remote';
   process.env.FAKE_BRANCH = BRANCH;
-  pullRequests = () => [{ ...pr12, head: { sha: baseSha } }];
+  pullRequests = () => [{ ...pr12, head: { ref: BRANCH, sha: baseSha } }];
 
   await assert.rejects(run(box.settings()), /incomplete: work left unpublished: acme\/orders has commits that were not pushed/);
 
@@ -320,7 +341,7 @@ test('code: fix mode pushes to the pull request\'s branch and answers the review
   process.env.FAKE_OPENCODE_SCENARIO = 'code';
   process.env.FAKE_BRANCH = FIX_BRANCH;
   process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
-  pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', FIX_BRANCH) } }];
+  pullRequests = () => [{ ...pr12, head: { ref: FIX_BRANCH, sha: remoteSha(box, 'orders', FIX_BRANCH) } }];
   github.requests.length = 0;
 
   instructions = null;
@@ -353,7 +374,7 @@ test('code: without fix mode, gh api stays denied', async () => {
   process.env.FAKE_OPENCODE_SCENARIO = 'code';
   process.env.FAKE_BRANCH = BRANCH;
   process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
-  pullRequests = () => [{ ...pr12, head: { sha: remoteSha(box, 'orders', BRANCH) } }];
+  pullRequests = () => [{ ...pr12, head: { ref: BRANCH, sha: remoteSha(box, 'orders', BRANCH) } }];
   await run(box.settings());
   const { prompt } = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
   assert.doesNotMatch(prompt, /Changes requested at code review/);
@@ -404,7 +425,7 @@ test('code: a pull request closed or merged on GitHub is not fixed: the run is a
     await prepare(box.settings());
     const repos = JSON.parse(readFileSync(join(box.dir, 'meta', 'repos.json'), 'utf8'));
     assert.deepEqual(repos.map((r: any) => [r.repository, r.access, r.base]), [['acme/orders', 'write', 'main']]);
-    assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: join(box.dir, 'workspace', 'orders') }).toString().trim(), BRANCH);
+    assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: join(box.dir, 'workspace', 'orders') }).toString().trim(), TICKET_BRANCH);
     assert.equal(readFileSync(join(box.dir, 'meta', 'fix-pull-requests.json'), 'utf8'), '[]');
   }
 });
@@ -415,5 +436,442 @@ test('code: a ticket whose pull requests are all merged gets a first build, not 
   await prepare(box.settings());
   const repos = JSON.parse(readFileSync(join(box.dir, 'meta', 'repos.json'), 'utf8'));
   assert.deepEqual(repos.map((r: any) => [r.repository, r.access, r.base]), [['acme/orders', 'write', 'main']]);
-  assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: join(box.dir, 'workspace', 'orders') }).toString().trim(), BRANCH);
+  assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: join(box.dir, 'workspace', 'orders') }).toString().trim(), TICKET_BRANCH);
+});
+
+describe('code: a build whose ticket has a branch', () => {
+  const CLONE = 'workspace/orders';
+  const UNFINISHED = 'chore: unfinished work of a build that stopped';
+  const WORK: EarlierCommit = { title: 'feat: add order status', body: 'Done: plan steps 1-3\nLeft: step 4 (swagger)', file: 'status.txt' };
+  const both = { repositories: ['acme/orders', 'acme/types'] };
+  let box: Sandbox;
+  let base: string;
+
+  function reposOf(): any[] {
+    const file: string = join(box.dir, 'meta', 'repos.json');
+    const text: string = readFileSync(file, 'utf8');
+    const repos: any[] = JSON.parse(text);
+
+    return repos;
+  }
+
+  /** The pull request of the ticket's branch, at its last commit on GitHub. */
+  function ticketPullRequest(change: Partial<PullRequestOnGitHub> = {}): PullRequestOnGitHub {
+    const sha: string = remoteSha(box, 'orders', TICKET_BRANCH);
+    const pr: PullRequestOnGitHub = { ...pr12, head: { ref: TICKET_BRANCH, sha }, ...change };
+
+    return pr;
+  }
+
+  beforeEach(() => {
+    box = codeSandbox(planOutput(both), { TICKET_ID });
+    base = remoteSha(box, 'orders', 'main');
+  });
+
+  test('a first build starts from the default branch and is told nothing about earlier work', async () => {
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok' });
+
+    assert.deepEqual(reposOf(), [
+      { repository: 'acme/orders', dir: 'orders', access: 'write', base: 'main', baseSha: base, branch: TICKET_BRANCH },
+      { repository: 'acme/types', dir: 'types', access: 'write', base: 'main', baseSha: remoteSha(box, 'types', 'main'), branch: TICKET_BRANCH },
+    ]);
+    assert.doesNotMatch(ended.prompt, /EARLIER WORK|Do not start over|earlier build/);
+    assert.match(ended.prompt, /push the branch you are on once the\n {2}code is written, before you start the checks\. At the end push again, and only then open a DRAFT pull request/);
+  });
+
+  test('a run with BRANCH set asks GitHub nothing and continues nothing', async () => {
+    pushCommits(box, 'orders', 'bots/one', [WORK]);
+    box.env.BRANCH = 'bots/one';
+    await prepare(box.settings());
+
+    const asked: string[] = github.requests.map(({ path }) => path).filter((path) => path.includes('/pulls'));
+    const head: string = gitIn(box, CLONE, 'rev-parse', 'HEAD');
+    assert.deepEqual(asked, []);
+    assert.equal(head, base);
+  });
+
+  test('one of two repositories has the branch: that one continues, and the other starts from the default branch', async () => {
+    const earlier: string = pushCommits(box, 'orders', TICKET_BRANCH, [WORK, { title: UNFINISHED, file: 'new.txt' }]);
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok' });
+
+    const [orders, types]: any[] = reposOf();
+    const head: string = gitIn(box, CLONE, 'rev-parse', 'HEAD');
+    const current: string = gitIn(box, CLONE, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const listed: string[] = gitIn(box, 'remotes/acme/orders.git', 'log', '--reverse', '--format=%h %s', `main..${TICKET_BRANCH}`).split('\n');
+    assert.equal(head, earlier);
+    assert.equal(current, TICKET_BRANCH);
+    assert.deepEqual(orders, { repository: 'acme/orders', dir: 'orders', access: 'write', base: 'main', baseSha: base, branch: TICKET_BRANCH, earlier: listed });
+    assert.ok(!('earlier' in types));
+
+    const { prompt }: Ended = ended;
+    assert.ok(prompt.includes(`orders/   acme/orders   CHANGE IT: you are on branch ${TICKET_BRANCH}, with the work of an earlier build. Its pull request goes into main.`));
+    assert.ok(prompt.includes(`types/   acme/types   CHANGE IT: you are on branch ${TICKET_BRANCH} (created from main). Open a pull request into main.`));
+    assert.ok(prompt.includes(`- EARLIER WORK in orders/: an earlier build of this ticket stopped before it finished, and its work is on this branch:\n    ${listed.join('\n    ')}\n  The last commit is unfinished work`));
+    assert.doesNotMatch(prompt, /EARLIER WORK in types/);
+    // The list has titles only: the model reads the status in the bodies itself.
+    assert.doesNotMatch(prompt, /plan steps 1-3/);
+    for (const rule of [
+      /Do not start over/,
+      /1\. Read the status .* git log origin\/<base>\.\.HEAD/,
+      /If there is no status, compare the diff with the plan and run every check/,
+      /2\. Read the diff \(git diff origin\/<base>\.\.\.HEAD\) and compare it with the plan\. "Done" is a claim/,
+      /3\. The plan may have changed since: the current plan wins/,
+      /4\. Fix the status's open findings first/,
+      /5\. If origin\/<base> has newer commits, merge it in .* Do not rebase/,
+      /6\. Earlier work is not proven: always run the tests/,
+      /git diff <commit> HEAD works and is empty/,
+      /7\. It counts as a repository you changed .* also when you add no commit/,
+    ]) {
+      assert.match(prompt, rule);
+    }
+  });
+
+  test('the last commit is called unfinished work only when the engine made it', async () => {
+    pushCommits(box, 'orders', TICKET_BRANCH, [{ title: UNFINISHED, file: 'new.txt' }, WORK]);
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok' });
+
+    assert.match(ended.prompt, /EARLIER WORK in orders/);
+    assert.doesNotMatch(ended.prompt, /The last commit is unfinished work/);
+  });
+
+  test('a branch without a commit of its own is no earlier work', async () => {
+    gitIn(box, 'remotes/acme/orders.git', 'branch', TICKET_BRANCH, 'main');
+    pushCommits(box, 'orders', 'main', [{ title: 'chore: main moved', file: 'moved.txt' }]);
+    await prepare(box.settings());
+
+    const [orders]: any[] = reposOf();
+    const head: string = gitIn(box, CLONE, 'rev-parse', 'HEAD');
+    assert.ok(!('earlier' in orders));
+    assert.equal(head, remoteSha(box, 'orders', 'main'));
+  });
+
+  test('a branch older than the depth of the clone still has its common commit and only its own commits', async () => {
+    const moved: EarlierCommit[] = Array.from({ length: 60 }, (_, i) => ({ title: `chore: main ${i}` }));
+    gitIn(box, 'seed-orders', 'checkout', '--quiet', '-b', 'work');
+    pushCommits(box, 'orders', TICKET_BRANCH, [WORK]);
+    gitIn(box, 'seed-orders', 'checkout', '--quiet', 'main');
+    pushCommits(box, 'orders', 'main', moved);
+    await prepare(box.settings());
+
+    const fork: string = gitIn(box, CLONE, 'merge-base', 'origin/main', 'HEAD');
+    const [{ earlier }]: any[] = reposOf();
+    assert.equal(fork, base);
+    assert.deepEqual(earlier.map((commit: string) => commit.replace(/^\S+ /, '')), [WORK.title]);
+  });
+
+  test('a branch that merged the default branch after an old fork point lists none of the default branch\'s commits', async () => {
+    const moved: EarlierCommit[] = Array.from({ length: 60 }, (_, i) => ({ title: `chore: main ${i}` }));
+    pushCommits(box, 'orders', 'main', moved.slice(0, 5));
+    gitIn(box, 'seed-orders', 'checkout', '--quiet', '-b', 'work');
+    pushCommits(box, 'orders', TICKET_BRANCH, [WORK]);
+    gitIn(box, 'seed-orders', 'checkout', '--quiet', 'main');
+    pushCommits(box, 'orders', 'main', moved);
+    gitIn(box, 'seed-orders', 'checkout', '--quiet', 'work');
+    gitIn(box, 'seed-orders', 'merge', '--quiet', '-m', 'chore: merge main', 'main');
+    pushCommits(box, 'orders', TICKET_BRANCH, []);
+    await prepare(box.settings());
+
+    const [{ earlier }]: any[] = reposOf();
+    assert.deepEqual(earlier.map((commit: string) => commit.replace(/^\S+ /, '')), [WORK.title, 'chore: merge main']);
+  });
+
+  test('no new commit: the earlier work without a pull request is incomplete, and with one it is a success', async () => {
+    pushCommits(box, 'orders', TICKET_BRANCH, [WORK]);
+    await prepare(box.settings());
+
+    const without: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok' });
+    pullRequests = () => [ticketPullRequest()];
+    const withOne: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok' });
+
+    assert.equal(without.document.status, 'incomplete');
+    assert.equal(without.document.error, 'work left unpublished: acme/orders has commits but no pull request');
+    assert.equal(withOne.document.status, 'succeeded');
+    assert.deepEqual(withOne.document.result, {
+      branch: TICKET_BRANCH,
+      pull_requests: [{ repository: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' }],
+      unpublished: [],
+    });
+  });
+
+  test('only empty commits are no changes, in a first build and in a continued one', async () => {
+    await prepare(box.settings());
+    const first: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-status-only' });
+
+    box = codeSandbox(planOutput(both), { TICKET_ID });
+    pushCommits(box, 'orders', TICKET_BRANCH, [{ title: 'chore: check results, round 1' }]);
+    await prepare(box.settings());
+    const continued: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-status-only' });
+
+    for (const { document, log } of [first, continued]) {
+      assert.equal(document.status, 'succeeded');
+      assert.match(log, /done: no changes/);
+    }
+  });
+
+  test('an empty commit next to a real change is work', async () => {
+    pushCommits(box, 'orders', TICKET_BRANCH, [WORK]);
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-status-only' });
+
+    assert.equal(ended.document.status, 'incomplete');
+  });
+
+  test('a plan that dropped everything the earlier build did leaves no changes', async () => {
+    pushCommits(box, 'orders', TICKET_BRANCH, [WORK]);
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok', FAKE_COMMAND: 'git -C orders revert --no-edit HEAD' });
+
+    assert.equal(gitIn(box, CLONE, 'rev-list', '--count', 'origin/main..HEAD'), '2');
+    assert.equal(ended.document.status, 'succeeded');
+    assert.match(ended.log, /done: no changes/);
+  });
+
+  for (const { name, deleted, change } of [
+    { name: 'merged', deleted: false, change: { state: 'closed', merged_at: '2026-12-17T11:00:00Z' } },
+    { name: 'closed', deleted: false, change: { state: 'closed' } },
+    { name: 'merged with its branch deleted', deleted: true, change: { state: 'closed', merged_at: '2026-12-17T11:00:00Z' } },
+  ]) {
+    test(`a pull request that is ${name}: the build starts from the default branch on the run's branch`, async () => {
+      pushCommits(box, 'orders', TICKET_BRANCH, [WORK]);
+      const ended: PullRequestOnGitHub = ticketPullRequest(change);
+      pullRequests = () => [ended];
+      if (deleted) gitIn(box, 'remotes/acme/orders.git', 'branch', '-D', TICKET_BRANCH);
+
+      const log: string = await captureLog(() => prepare(box.settings()));
+      const { prompt }: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok' });
+
+      const repos: any[] = reposOf();
+      assert.deepEqual(repos.map(({ dir, branch, base: from }) => ({ dir, branch, from })), [
+        { dir: 'orders', branch: BRANCH, from: 'main' },
+        { dir: 'types', branch: TICKET_BRANCH, from: 'main' },
+      ]);
+      assert.ok(!existsSync(join(box.dir, CLONE, 'status.txt')));
+      assert.doesNotMatch(prompt, /EARLIER WORK/);
+      assert.ok(prompt.includes(`Push only to ${BRANCH}, ${TICKET_BRANCH}.`));
+      assert.ok(log.includes(`acme/orders: the pull request of ${TICKET_BRANCH} is merged or closed, so this build starts from the default branch on ${BRANCH}`));
+    });
+  }
+
+  test('an open pull request next to a closed one: the build continues on the ticket\'s branch', async () => {
+    const earlier: string = pushCommits(box, 'orders', TICKET_BRANCH, [WORK]);
+    pullRequests = () => [ticketPullRequest(), ticketPullRequest({ number: 11, state: 'closed' })];
+    await prepare(box.settings());
+
+    const [orders]: any[] = reposOf();
+    const head: string = gitIn(box, CLONE, 'rev-parse', 'HEAD');
+    assert.equal(orders.branch, TICKET_BRANCH);
+    assert.equal(head, earlier);
+  });
+
+  test('a GitHub that does not say which pull requests there are stops prepare before any clone', async () => {
+    pullRequestsStatus = 502;
+    try {
+      await assert.rejects(prepare(box.settings()), /GitHub API error 502 on GET \/repos\/acme\/(orders|types)\/pulls/);
+    } finally {
+      pullRequestsStatus = 200;
+    }
+
+    assert.deepEqual(readdirSync(join(box.dir, 'workspace')).filter((name) => !name.startsWith('_')), []);
+  });
+});
+
+describe('code: a build that stops', () => {
+  const UNFINISHED = 'chore: unfinished work of a build that stopped';
+  const REMOTE = 'remotes/acme/orders.git';
+  const TIMED_OUT = 'the agent timed out after 2s';
+  let box: Sandbox;
+
+  /** The titles on the ticket's branch on GitHub that main does not have, newest first. */
+  function savedTitles(branch: string = TICKET_BRANCH, remote: string = REMOTE): string[] {
+    const titles: string[] = gitIn(box, remote, 'log', '--format=%s', `main..${branch}`).split('\n');
+
+    return titles;
+  }
+
+  function branchesOf(remote: string): string[] {
+    const names: string[] = gitIn(box, remote, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
+
+    return names;
+  }
+
+  function writeHook(folder: string, name: string, script: string): void {
+    const file: string = join(box.dir, folder, name);
+    writeFileSync(file, `#!/bin/sh\n${script}\n`);
+    chmodSync(file, 0o755);
+  }
+
+  beforeEach(() => {
+    box = codeSandbox(planOutput({ repositories: ['acme/orders', 'acme/types'] }), { TICKET_ID, AGENT_TIMEOUT: '2' });
+  });
+
+  test('a timeout: its commits and what was not committed are on the ticket\'s branch, and the next build starts there', async () => {
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-hang' });
+
+    assert.equal(ended.document.status, 'failed');
+    assert.equal(ended.document.error, TIMED_OUT);
+    assert.deepEqual(savedTitles(), [UNFINISHED, 'Add order status']);
+    assert.equal(gitIn(box, REMOTE, 'show', `${TICKET_BRANCH}:status.txt`), 'new endpoint, changed');
+    assert.equal(gitIn(box, REMOTE, 'show', `${TICKET_BRANCH}:new.txt`), 'not added yet');
+    assert.match(gitIn(box, REMOTE, 'log', '-1', '--format=%b', TICKET_BRANCH), /^Run 7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e stopped/);
+    assert.ok(ended.log.includes(`saved the work of acme/orders on ${TICKET_BRANCH}`));
+    // Nothing was done in the other repository, so no branch appears there.
+    assert.deepEqual(branchesOf('remotes/acme/types.git'), ['main']);
+
+    // The next build is a new pod: a new workspace, and a token of its own.
+    for (const volume of ['workspace', 'token']) rmSync(join(box.dir, volume), { recursive: true });
+    await prepare(box.settings());
+    const next: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok' });
+    assert.match(next.prompt, /EARLIER WORK in orders\/.*\n {4}\w+ Add order status\n {4}\w+ chore: unfinished work of a build that stopped\n {2}The last commit is unfinished work/);
+  });
+
+  test('every repository with work is saved', async () => {
+    await prepare(box.settings());
+    await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-hang', FAKE_COMMAND: 'echo new > types/status.ts' });
+
+    assert.deepEqual(savedTitles(), [UNFINISHED, 'Add order status']);
+    assert.deepEqual(savedTitles(TICKET_BRANCH, 'remotes/acme/types.git'), [UNFINISHED]);
+  });
+
+  test('a model error after a commit: the commit is saved, and the error is the model\'s', async () => {
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'error', FAKE_COMMAND: 'cd orders && echo x > a.txt && git add -A && git commit -qm "feat: a"' });
+
+    assert.equal(ended.document.error, 'opencode exited with code 1: model overloaded');
+    assert.deepEqual(savedTitles(), ['feat: a']);
+  });
+
+  test('commits without a pull request: the branch is saved, and the run is incomplete as before', async () => {
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-unpushed' });
+
+    assert.equal(ended.document.status, 'incomplete');
+    assert.equal(ended.document.error, 'work left unpublished: acme/orders has commits but no pull request');
+    assert.deepEqual(savedTitles(), ['Add order status']);
+  });
+
+  test('a check that fails: the branch is saved, and the error is the check\'s', async () => {
+    await prepare(box.settings());
+    pullRequestsStatus = 502;
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-unpushed' }).finally(() => (pullRequestsStatus = 200));
+
+    assert.equal(ended.document.status, 'failed');
+    assert.match(ended.document.error ?? '', /^GitHub API error 502/);
+    assert.deepEqual(savedTitles(), ['Add order status']);
+  });
+
+  test('a success is not saved by the engine', async () => {
+    await prepare(box.settings());
+    pullRequests = () => [{ ...pr12, head: { ref: TICKET_BRANCH, sha: remoteSha(box, 'orders', TICKET_BRANCH) } }];
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code', FAKE_BRANCH: TICKET_BRANCH });
+
+    assert.equal(ended.document.status, 'succeeded');
+    assert.doesNotMatch(ended.log, /saved the work of/);
+  });
+
+  test('a failed run that changed nothing makes no branch on GitHub', async () => {
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'error' });
+
+    assert.equal(ended.document.status, 'failed');
+    assert.deepEqual(branchesOf(REMOTE), ['main']);
+  });
+
+  test('hooks of the repository that fail do not stop the save', async () => {
+    await prepare(box.settings());
+    // The model's own commits run the hooks, so they appear only after its commit.
+    const hooks: string = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'pre-push'].map((name) => `printf '#!/bin/sh\\nexit 1\\n' > .git/hooks/${name}; chmod +x .git/hooks/${name}`).join('; ');
+    const command: string = `cd orders && echo x > a.txt && git add -A && git commit -qm "feat: a" && mkdir -p .git/hooks && ${hooks}; echo y > b.txt`;
+    await runFake(box, { FAKE_OPENCODE_SCENARIO: 'error', FAKE_COMMAND: command });
+
+    assert.deepEqual(savedTitles(), [UNFINISHED, 'feat: a']);
+  });
+
+  test('a status in an empty commit the model did not push is saved with its whole body', async () => {
+    await prepare(box.settings());
+    const body: string = 'Done: plan steps 1-3\nLeft: step 4\nChecked: orders 1a2b3c4\nOpen:\n- standards, orders/a.ts:1: no type. Fix: add it.';
+    const status: string = join(box.dir, 'status.md');
+    writeFileSync(status, `chore: check results, round 1\n\n${body}\n`);
+    await runFake(box, { FAKE_OPENCODE_SCENARIO: 'hang', FAKE_COMMAND: `cd orders && echo x > a.txt && git add -A && git commit -qm "feat: a" && git commit -q --allow-empty -F ${status}` });
+
+    assert.deepEqual(savedTitles(), ['chore: check results, round 1', 'feat: a']);
+    assert.equal(gitIn(box, REMOTE, 'log', '-1', '--format=%b', TICKET_BRANCH), body);
+  });
+
+  test('a push GitHub refuses is in the log with its reason, and the run keeps its own error', async () => {
+    await prepare(box.settings());
+    writeHook(join(REMOTE, 'hooks'), 'pre-receive', 'echo "refusing to allow a GitHub App to create or update workflow" >&2; exit 1');
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-hang' });
+
+    assert.equal(ended.document.error, TIMED_OUT);
+    assert.match(ended.log, /WARNING: could not push the unfinished work of acme\/orders: git push failed \(exit 1\): remote: refusing to allow a GitHub App to create or update workflow/);
+    assert.deepEqual(branchesOf(REMOTE), ['main']);
+  });
+
+  test('commits another build pushed meanwhile stay: the push is refused, never forced', async () => {
+    await prepare(box.settings());
+    const other: string = pushCommits(box, 'orders', TICKET_BRANCH, [{ title: 'feat: another build', file: 'other.txt' }]);
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-hang' });
+
+    assert.equal(ended.document.error, TIMED_OUT);
+    assert.match(ended.log, /WARNING: could not push the unfinished work of acme\/orders: .*rejected/s);
+    assert.equal(remoteSha(box, 'orders', TICKET_BRANCH), other);
+  });
+
+  test('a clone on another branch: its uncommitted changes are named as not saved, and the run\'s branch is still pushed', async () => {
+    await prepare(box.settings());
+    const command: string = 'cd orders && echo x > a.txt && git add -A && git commit -qm "feat: a" && git checkout -q --detach && echo y > b.txt';
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'error', FAKE_COMMAND: command });
+
+    assert.ok(ended.log.includes(`WARNING: the clone of acme/orders is not on ${TICKET_BRANCH}, so its uncommitted changes`));
+    assert.deepEqual(savedTitles(), ['feat: a']);
+  });
+
+  test('a commit that fails is in the log, and what was committed is still pushed', async () => {
+    await prepare(box.settings());
+    const command: string = 'cd orders && echo x > a.txt && git add -A && git commit -qm "feat: a" && echo y > b.txt && git config filter.broken.clean false && git config filter.broken.required true && echo "b.txt filter=broken" > .git/info/attributes';
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'error', FAKE_COMMAND: `mkdir -p orders/.git/info; ${command}` });
+
+    assert.match(ended.log, /WARNING: could not commit the unfinished work of acme\/orders: git add failed/);
+    assert.deepEqual(savedTitles(), ['feat: a']);
+  });
+
+  test('a save that takes too long is given up, and the run keeps its own error', async () => {
+    await prepare(box.settings());
+    const timeout: typeof AbortSignal.timeout = AbortSignal.timeout.bind(AbortSignal);
+    // Only the save has a limit of 60 seconds; the engine's other calls keep theirs.
+    mock.method(AbortSignal, 'timeout', (ms: number) => (ms === 60_000 ? AbortSignal.abort() : timeout(ms)));
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-hang' }).finally(() => mock.restoreAll());
+
+    assert.equal(ended.document.error, TIMED_OUT);
+    assert.match(ended.log, /WARNING: could not push the unfinished work of acme\/orders: it took longer than 60s/);
+    assert.deepEqual(branchesOf(REMOTE), ['main']);
+  });
+
+  test('a fix run that times out pushes to the pull request\'s branch', async () => {
+    instructions = fixInstructions([ticketPr12]);
+    pullRequest12 = openPullRequest12;
+    box = codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID, AGENT_TIMEOUT: '2' });
+    pushCommits(box, 'orders', FIX_BRANCH, [{ title: 'feat: earlier run', file: 'earlier.txt' }]);
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'code-hang' });
+
+    assert.equal(ended.document.error, TIMED_OUT);
+    assert.deepEqual(savedTitles(FIX_BRANCH), [UNFINISHED, 'Add order status', 'feat: earlier run']);
+    assert.deepEqual(branchesOf(REMOTE).toSorted(), [FIX_BRANCH, 'main'].toSorted());
+  });
+});
+
+test('code: the agent\'s own prompt says when to push, when to open pull requests and how to keep the status', () => {
+  const file: string = join(import.meta.dirname, '../agents/code/system-prompt.md');
+  const prompt: string = readFileSync(file, 'utf8');
+
+  assert.match(prompt, /Push twice, and open the pull requests only at the end:\n- Once the code is written and committed, before you start the build and the tests: push your branch\./);
+  assert.match(prompt, /Don't push after every commit/);
+  assert.match(prompt, /- Commit after each finished part of the plan\. .*\n {4}Done: .*\n {4}Left: /);
+  // Only forge's prompt has checks, so only that one says how to save their results.
+  assert.doesNotMatch(prompt, /--allow-empty|Passed:/);
 });

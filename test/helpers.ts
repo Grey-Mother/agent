@@ -10,9 +10,10 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
 import type { Settings } from '../src/engine/settings.ts';
-import type { RunEvent, RunEventType } from '../src/engine/types.ts';
+import type { OutputDocument, RunEvent, RunEventType } from '../src/engine/types.ts';
 
 export interface Recorded {
   method: string;
@@ -193,6 +194,83 @@ export function createRemote(box: Sandbox, name: string): string {
   mkdirSync(join(box.dir, 'remotes', 'acme'), { recursive: true });
   git(box.dir, 'clone', '--quiet', '--bare', seed, join(box.dir, 'remotes', 'acme', `${name}.git`));
   return git(seed, 'rev-parse', 'HEAD');
+}
+
+/** Runs git in a folder of the sandbox and returns its trimmed output. */
+export function gitIn(box: Sandbox, folder: string, ...args: string[]): string {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: join(box.dir, 'home'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 't',
+    GIT_AUTHOR_EMAIL: 't@example.com',
+    GIT_COMMITTER_NAME: 't',
+    GIT_COMMITTER_EMAIL: 't@example.com',
+  };
+
+  const cwd: string = join(box.dir, folder);
+  const output: string = execFileSync('git', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+
+  return output;
+}
+
+// NOTE: a commit of an earlier build: one without a file is empty, as the one that saves check results
+export interface EarlierCommit {
+  title: string;
+  body?: string;
+  file?: string;
+}
+
+/** Commits on top of what seed-<name> has checked out, and pushes that to a branch of the bare repository. Returns the last commit's sha. */
+export function pushCommits(box: Sandbox, name: string, branch: string, commits: EarlierCommit[]): string {
+  const seed: string = `seed-${name}`;
+  const remote: string = join(box.dir, 'remotes', 'acme', `${name}.git`);
+  for (const { title, body = '', file } of commits) {
+    if (file) writeFileSync(join(box.dir, seed, file), `${title}\n`);
+    gitIn(box, seed, 'add', '-A');
+    gitIn(box, seed, 'commit', '--quiet', '--allow-empty', '-m', title, '-m', body);
+  }
+  gitIn(box, seed, 'push', '--quiet', remote, `HEAD:refs/heads/${branch}`);
+  const sha: string = gitIn(box, seed, 'rev-parse', 'HEAD');
+
+  return sha;
+}
+
+/** What a run ended with: its output document, its log, the prompt the model got, and the message it was rejected with, or ''. */
+export interface Ended {
+  document: OutputDocument;
+  log: string;
+  prompt: string;
+  error: string;
+}
+
+/** Runs the agent container on the fake OpenCode, with `fake` as its FAKE_ variables, which are gone afterwards. */
+export async function runFake(box: Sandbox, fake: Record<string, string>): Promise<Ended> {
+  const record: string = join(box.dir, 'opencode-call.json');
+  const before: NodeJS.ProcessEnv = { ...process.env };
+  const variables: Record<string, string> = { OPENCODE_CONFIG: join(box.dir, 'etc-opencode', 'opencode.json'), FAKE_OPENCODE_RECORD: record, ...fake };
+  let error: string = '';
+  Object.assign(process.env, variables);
+
+  const log: string = await captureLog(async () => {
+    try {
+      const settings: Settings = box.settings();
+      await run(settings);
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  for (const name of Object.keys(variables)) {
+    if (before[name] === undefined) delete process.env[name];
+    else process.env[name] = before[name];
+  }
+
+  const document: OutputDocument = JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8'));
+  const { prompt }: { prompt: string } = JSON.parse(readFileSync(record, 'utf8'));
+  const ended: Ended = { document, log, prompt, error };
+
+  return ended;
 }
 
 /** Adds a commit to the bare repository as refs/pull/<number>/head, the way GitHub exposes a pull request. */
