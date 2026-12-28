@@ -1,14 +1,15 @@
 import { captureLog, filesWith, forgeReportAnswer, llmRoutes, mockServer, NO_ANSWER, RUN_IDS, sandbox, shownIn, TICKET_ID } from './helpers.ts';
 import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 import type { OutputDocument, RunEvent, SendEvents } from '../src/engine/types.ts';
-import { setImmediate as nextTurn } from 'timers/promises';
 import type { MockServer, Sandbox, Shown } from './helpers.ts';
-import { postEvents } from '../src/engine/forge-api.ts';
+import { setImmediate as nextTurn } from 'timers/promises';
 import { EventSummary } from '../src/engine/opencode.ts';
+import { postEvents } from '../src/engine/forge-api.ts';
 import { RunEvents } from '../src/engine/run-events.ts';
 import { hideSecrets } from '../src/engine/ai-plan.ts';
 import { setTimeout as sleep } from 'timers/promises';
 import { run } from '../src/engine/run.ts';
+import type { Mock } from 'node:test';
 import { writeFileSync } from 'fs';
 import assert from 'assert/strict';
 import { join } from 'path';
@@ -293,7 +294,7 @@ describe('A run and its events', () => {
     forge = await mockServer((request) => {
       if (request.path === '/v1/artifacts') return { status: 201, body: { id: 'artifact-saved' } };
       if (request.path === RUN_PATH) {
-        const answered = forgeReportAnswer(request);
+        const answered: ReturnType<typeof forgeReportAnswer> = forgeReportAnswer(request);
 
         return answered;
       }
@@ -388,7 +389,7 @@ describe('A run and its events', () => {
 
   it('gives up a batch forge does not answer after 5 seconds', async () => {
     const giveUp: AbortController = new AbortController();
-    const timeout = mock.method(AbortSignal, 'timeout', () => giveUp.signal);
+    const timeout: Mock<typeof AbortSignal.timeout> = mock.method(AbortSignal, 'timeout', () => giveUp.signal);
     forge.eventsStatus = NO_ANSWER;
 
     try {
@@ -419,7 +420,7 @@ describe('A run and its events', () => {
       if (request.path === `${RUN_PATH}/ai-credentials/claude`) return { body: { provider: 'claude', token: secrets.plan } };
       if (request.path === '/v1/artifacts') return { status: 201, body: { id: 'artifact-saved' } };
       if (request.path === RUN_PATH) {
-        const answered = forgeReportAnswer(request);
+        const answered: ReturnType<typeof forgeReportAnswer> = forgeReportAnswer(request);
 
         return answered;
       }
