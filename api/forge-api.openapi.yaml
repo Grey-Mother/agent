@@ -352,8 +352,8 @@ components:
       type: string
       pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
       description: |
-        The ID forge gave the run, a UUID. Also the name of the run's Kubernetes Job and the suffix
-        of its branch, `agent/<run id>`. A lowercase UUID fits the pattern.
+        The ID forge gave the run, a UUID. Also the name of the run's Kubernetes Job. A lowercase
+        UUID fits the pattern.
       examples: [5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30]
     AgentType:
       type: string
@@ -676,7 +676,13 @@ components:
       type: object
       required: [branch, pull_requests, unpublished]
       properties:
-        branch: { type: string, examples: [agent/5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30] }
+        branch:
+          type: string
+          description: |
+            The branch the run pushed to: `agent/<ticket id>`, or `agent/<run id>` when the ticket's
+            pull request was merged or closed. In a fix run, the branch of the pull requests. When the
+            repositories are on different branches, the one of the first.
+          examples: [agent/35c396a1-bff2-46c2-9354-3b5216996597]
         pull_requests:
           type: array
           description: |

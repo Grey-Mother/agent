@@ -70,7 +70,7 @@ has nothing to implement. So a succeeded plan always names at least one reposito
 **code**
 
 ```json
-{ "branch": "agent/5d0f7a3c-91b2-4e6a-b8c4-2f1e9a7d6c30",
+{ "branch": "agent/35c396a1-bff2-46c2-9354-3b5216996597",
   "pull_requests": [
     { "repository": "acme/users-service", "number": 87, "url": "https://github.com/acme/users-service/pull/87" } ],
   "unpublished": [] }
@@ -83,6 +83,19 @@ run `incomplete`. A pull request's title, and whether it is a draft, open or mer
 the document: they change after the run, so whoever needs them asks GitHub. The run's log has
 them as they were, and a first build warns about a pull request that is not a draft
 (forge marks them ready after it).
+
+`branch` is `agent/<ticket-id>`, or `agent/<run-id>` for a run without a ticket. When a
+repository's pull request from the ticket's branch was merged or closed, the build uses
+`agent/<run-id>` there, so the branches can differ per repository: `branch` is then the one of
+the first repository.
+
+A repository counts as changed when it differs from its default branch, not when this run added a
+commit. So a build that continues earlier work and adds nothing is still `incomplete` without a
+pull request, and a repository with only empty commits, such as a saved status, has no changes.
+
+When a run is `failed` or `incomplete`, the engine pushes what is left to the run's branch before
+it reports. That changes neither the status nor the error; the log says what was saved, or why
+it could not be.
 
 In a fix run, `branch` is the branch of the pull requests the run pushed to, and
 `pull_requests` are those same pull requests. A run is a fix run when GitHub still has a pull
