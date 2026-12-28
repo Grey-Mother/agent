@@ -7,10 +7,10 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { hideSecrets } from './ai-plan.ts';
 import { fail, log } from './log.ts';
-import { isRecord } from './output.ts';
+import { isRecord, isText } from './output.ts';
 import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import type { LlmApi, LlmApiSetting, McpCount, PermissionRule, RouteCheck, RouteState, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
+import type { LlmApi, LlmApiSetting, McpCount, PermissionRule, ReportEvent, RouteCheck, RouteState, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
 const PROVIDER = 'gateway';
@@ -64,6 +64,12 @@ const MCP_LOG_FIELDS = ['server', 'status', 'status.status', 'status.error', 'er
 const MCP_WARNINGS_MAX = 20;
 const LOG_TEXT_MAX = 300;
 const NO_REASON = 'no reason given';
+/** The input field that says what a call of this tool is about. Any other tool, an MCP one too, is shown by its name alone. */
+const TARGET_FIELDS: Readonly<Record<string, string>> = { read: 'path', edit: 'path', write: 'path', grep: 'path', glob: 'pattern', shell: 'command', subagent: 'agent', skill: 'id' };
+const COMMAND_MAX = 120;
+// NOTE: exit code 1 of these only means "no": nothing found, or not the same
+const ANSWERING_COMMANDS: readonly string[] = ['grep', 'rg', 'diff', 'test', '['];
+const ANSWER_NO = 1;
 /** Why a step ended that is followed by another one, once its tool calls are done. */
 const MORE_STEPS = 'tool-calls';
 /** What stands between a server's name and its tool: in a tool's name, and inside a Code Mode script. */
@@ -499,6 +505,40 @@ function describeCount(name: string, count: McpCount): string {
   return text;
 }
 
+function isShell(tool: string): boolean {
+  return tool === 'shell';
+}
+
+/** The exit code of a shell command that failed, or 0. OpenCode calls such a command "completed". */
+function failedExit(tool: string, state?: ToolState): number {
+  const exit: number = state?.metadata?.metadata?.exit ?? 0;
+  if (!isShell(tool) || !exit) return 0;
+  const command: string = isRecord(state?.input) ? String(state.input.command ?? '') : '';
+  const program: string = command.trim().split(/\s/)[0] ?? '';
+  const isAnswer: boolean = exit === ANSWER_NO && ANSWERING_COMMANDS.includes(program);
+
+  return isAnswer ? 0 : exit;
+}
+
+// NOTE: the first line only: the lines after it can be the content of a file (a heredoc)
+function firstLine(command: string): string {
+  const line: string = (command.trim().split('\n')[0] ?? '').slice(0, COMMAND_MAX);
+
+  return line;
+}
+
+// NOTE: from named fields only, as the rest of a call's input can be the content of a file
+function targetOf(tool: string, input: unknown, workspace: string): string {
+  const field: string = Object.hasOwn(TARGET_FIELDS, tool) ? (TARGET_FIELDS[tool] ?? '') : '';
+  const value: unknown = isRecord(input) ? input[field] : undefined;
+  if (!isText(value)) return '';
+  if (isShell(tool)) return firstLine(value);
+  const folder: string = `${workspace}/`;
+  const target: string = value.startsWith(folder) ? value.slice(folder.length) : value;
+
+  return target;
+}
+
 function isMcpWarning(line: string): boolean {
   const warning: boolean = /level=(WARN|ERROR)/.test(line) && /mcp/i.test(line);
 
@@ -550,11 +590,16 @@ export class EventSummary {
   lastError = '';
   private readonly usage: Usage;
   private readonly mcpCalls: Map<string, McpCount>;
+  private readonly report: ReportEvent;
+  private readonly workspace: string;
   private subagents = 0;
   private stepHasText = false;
   private lastStepHadText = false;
 
-  constructor(model: string, mcpServers: string[] = []) {
+  /** `report` gets what people may see of the run; paths in it are relative to `workspace`. */
+  constructor(model: string, mcpServers: string[] = [], report: ReportEvent = () => undefined, workspace: string = '') {
+    this.report = report;
+    this.workspace = workspace;
     this.mcpCalls = new Map(mcpServers.map((name) => [name, { calls: 0, failed: 0 }]));
     this.usage = { model, steps: 0, input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost: 0, errors: 0 };
   }
@@ -573,6 +618,7 @@ export class EventSummary {
         const text = String(part.text ?? '');
         if (text) this.summary = text;
         if (text.trim()) this.stepHasText = true;
+        this.report('step', text);
         return `[model] ${text.replace(/\n/g, '\n        ')}`;
       }
       case 'tool_use':
@@ -593,6 +639,7 @@ export class EventSummary {
         this.usage.errors += 1;
         const error = event.error;
         this.lastError = String(error?.message ?? (typeof error === 'string' ? error : JSON.stringify(error ?? event)));
+        this.report('error', this.lastError);
         return `[error] ${JSON.stringify(event).slice(0, 500)}`;
       }
       default:
@@ -619,12 +666,23 @@ export class EventSummary {
     const error: string = toolError(part.state);
     const failed: boolean = Boolean(error);
     this.countCall(tool, part.state, failed);
+    this.reportCall(tool, part.state, failed);
     const trace: string = `[tool]  ${tool} ${JSON.stringify(part.state?.input ?? {}).slice(0, 200)}`;
     if (!failed) return trace;
     const reason: string = error.replace(/\s+/g, ' ').slice(0, LOG_TEXT_MAX);
     const failure: string = `${trace} FAILED: ${reason}`;
 
     return failure;
+  }
+
+  // NOTE: a failed call without its reason, which can quote a file or a command's output; the pod log has it
+  private reportCall(tool: string, state: ToolState | undefined, failed: boolean): void {
+    const target: string = targetOf(tool, state?.input, this.workspace);
+    const call: string = target ? `${tool} ${target}` : tool;
+    const exit: number = failedExit(tool, state);
+    if (failed) this.report('error', `${call} (failed)`);
+    else if (exit) this.report('error', `${call} (exit code ${exit})`);
+    else this.report('tool', call);
   }
 
   /** Counts a call of an MCP tool: a tool of its own, or one or more inside a Code Mode script. */
@@ -707,9 +765,9 @@ export function childEnv(settings: Settings, githubToken: string, planToken: str
 }
 
 /** Runs OpenCode headless on the prompt, inside the workspace, until it exits or the timeout hits. */
-export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[]): Promise<OpenCodeRun> {
+export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent): Promise<OpenCodeRun> {
   mkdirSync(settings.outDir, { recursive: true });
-  const events = new EventSummary(settings.llmModel, mcpServers);
+  const events = new EventSummary(settings.llmModel, mcpServers, report, settings.workspace);
   const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
   const stderrFile: string = join(settings.outDir, 'opencode.log');
   const stderrFd = openSync(stderrFile, 'w');

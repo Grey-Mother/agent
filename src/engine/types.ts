@@ -107,6 +107,23 @@ export interface OutputDocument {
   finished_at: string;
 }
 
+// NOTE: step: a sentence by the agent. tool: one tool call. error: a call that failed, or an error of the run
+export type RunEventType = 'step' | 'tool' | 'error';
+
+/** One thing the agent did, as forge takes it. */
+export interface RunEvent {
+  /** Counts up in the run, from 1. */
+  seq: number;
+  time: string;
+  type: RunEventType;
+  text: string;
+}
+
+export type ReportEvent = (type: RunEventType, text: string) => void;
+
+/** Sends one batch, in one attempt, and answers forge's HTTP status. Rejects when there was no answer. */
+export type SendEvents = (events: RunEvent[]) => Promise<number>;
+
 /** One OpenCode permission rule. Later rules win. */
 export interface PermissionRule {
   action: string;
@@ -126,7 +143,8 @@ export interface ToolState {
   input?: unknown;
   error?: unknown;
   output?: unknown;
-  metadata?: { metadata?: { error?: boolean; toolCalls?: ScriptCall[] } };
+  // NOTE: exit is the exit code of a shell command, which is "completed" whatever its code
+  metadata?: { metadata?: { error?: boolean; toolCalls?: ScriptCall[]; exit?: number } };
 }
 
 /** The part of OpenCode's tool_use event. */

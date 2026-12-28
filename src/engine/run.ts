@@ -13,11 +13,11 @@ import { cacheWarning, childEnv, chooseApi, installPromptAndSkills, logMcp, mcpS
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, printOutputDocument, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
+import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, postEvents, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
-import { NARRATION } from './run-events.ts';
+import { NARRATION, RunEvents } from './run-events.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
-import type { AgentResult, AgentType, LlmApi, OutputDocument, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
+import type { AgentResult, AgentType, LlmApi, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
 
 function readIfExists(file: string): string | null {
   return existsSync(file) ? readFileSync(file, 'utf8') : null;
@@ -140,7 +140,7 @@ interface Outcome {
   fallback_reason?: OutputDocument['fallback_reason'];
 }
 
-async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, secrets: readonly string[]): Promise<Outcome> {
+async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, secrets: readonly string[], report: ReportEvent): Promise<Outcome> {
   for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
     if (!value) fail(`${name} is required`);
   }
@@ -170,7 +170,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
-  const run = await runOpenCode(settings, prompt, opencodeEnv, mcpServers, planToken, secrets);
+  const run = await runOpenCode(settings, prompt, opencodeEnv, mcpServers, planToken, secrets, report);
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);
@@ -248,11 +248,14 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
 
   let outcome: Outcome;
   let secrets: string[] = [];
+  // NOTE: without forge there is nobody to send them to
+  const events: RunEvents | undefined = forgeEnabled(settings) ? new RunEvents((batch) => postEvents(settings, batch), (text) => hideSecrets(secrets, text)) : undefined;
+  const report: ReportEvent = (type, text) => events?.add(type, text);
   try {
     secrets = readSecrets(settings);
     const planToken: string = settings.runCode ? await fetchPlanToken(settings) : '';
     secrets = [planToken, ...secrets];
-    outcome = await work(agent, settings, startedAt, planToken, secrets);
+    outcome = await work(agent, settings, startedAt, planToken, secrets, report);
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
     const details: string = hideSecrets(secrets, errorMessage(err));
@@ -262,6 +265,10 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
   }
 
   outcome = hideSecretsIn(secrets, outcome);
+
+  if (!isSucceeded(outcome.status)) report('error', reasonOf(outcome));
+  // NOTE: not awaited, so the report never waits for the last events; they go out while it does
+  void events?.close();
 
   // One output document, the same shape for every agent type.
   const document: OutputDocument = {
