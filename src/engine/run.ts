@@ -200,7 +200,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   }
 
   // NOTE: before the check, whose calls to GitHub can take the time that is left until the pod's limit
-  if (runError) await saveWork(ctx, env);
+  if (runError) await saveWork(ctx, env, secrets);
 
   // The agent type checks what really exists. It does not rely on what the model says it did.
   let checked: AgentResult | null = null;
@@ -210,7 +210,8 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   } catch (err) {
     checkError = err instanceof Fatal ? err.message : errorMessage(err);
   }
-  if (!runError && isUndelivered(checked)) await saveWork(ctx, env);
+
+  if (!runError && isUndelivered(checked)) await saveWork(ctx, env, secrets);
 
   const problem: OutputDocument['fallback_reason'] = planToken ? planProblemOf(run) : undefined;
   const base: Pick<Outcome, 'summary' | 'usage' | 'fallback_reason'> = { summary: run.summary, usage: run.usage, ...(problem && { fallback_reason: problem }) };

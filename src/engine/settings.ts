@@ -87,6 +87,11 @@ export const MODEL_FILE: string = 'model';
 
 // NOTE: the folder of every branch a run makes; the ticket's or the run's id follows
 export const BRANCH_PREFIX: string = 'agent/';
+// NOTE: the next run knows unfinished work by this title
+export const UNFINISHED_TITLE: string = 'chore: unfinished work of a build that stopped';
+export const GIT_REASON_MAX: number = 500;
+// NOTE: a repository's hooks can fail or take minutes, and a clone's config, which the model can edit, can name commands
+export const PLAIN_GIT: readonly string[] = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false'];
 
 // NOTE: the model of a run that is given none: no LLM_MODEL in its deployment, and none in forge's instructions
 export const DEFAULT_LLM_MODEL: string = 'claude-opus-5-6';

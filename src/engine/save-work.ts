@@ -1,16 +1,19 @@
 // NOTE: the safety net for a build that stops: it does not depend on the model, and the ticket's next build continues from what it pushed
-import type { ExecResult, GitOptions } from './exec.ts';
+import { GIT_REASON_MAX, PLAIN_GIT, UNFINISHED_TITLE } from './settings.ts';
 import type { Git, RepoRecord, RunContext } from './types.ts';
+import type { ExecResult, GitOptions } from './exec.ts';
+import { lstat, readFile, readlink } from 'fs/promises';
+import { hasSecret } from './ai-plan.ts';
 import { gitTry } from './exec.ts';
-import { join } from 'path';
+import type { Stats } from 'fs';
 import { rmSync } from 'fs';
+import { join } from 'path';
 
-// NOTE: the next build knows unfinished work by this title
-export const UNFINISHED_TITLE: string = 'chore: unfinished work of a build that stopped';
-
-const REASON_MAX: number = 500;
-// NOTE: a repository's hooks can fail or take minutes, and a clone's config, which the model can edit, can name commands
-const PLAIN_GIT: readonly string[] = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false'];
+interface SaveOptions extends GitOptions {
+  cwd: string;
+  signal: AbortSignal;
+  secrets: readonly string[];
+}
 
 function isOk({ code }: ExecResult): boolean {
   const ok: boolean = code === 0;
@@ -39,7 +42,7 @@ function reasonOf(err: unknown, signal: AbortSignal): string {
 }
 
 function failureOf(command: string, { code, stdout, stderr }: ExecResult): Error {
-  const said: string = (stderr.trim() || stdout.trim()).slice(0, REASON_MAX);
+  const said: string = (stderr.trim() || stdout.trim()).slice(0, GIT_REASON_MAX);
   const failure: Error = new Error(`git ${command} failed (exit ${code}): ${said}`);
 
   return failure;
@@ -53,7 +56,58 @@ async function read(git: Git, command: string, ...args: string[]): Promise<strin
   return output;
 }
 
-async function commitLeftovers(ctx: RunContext, { repository, branch }: RepoRecord, git: Git): Promise<void> {
+// NOTE: committed as they are, the conflict markers would look like a finished merge to the next build
+async function abortConflicts(ctx: RunContext, repository: string, git: Git): Promise<void> {
+  const unmerged: string = await read(git, 'ls-files', '-u');
+  if (!unmerged) return;
+
+  await read(git, 'merge', '--abort');
+  ctx.log(`WARNING: a merge in ${repository} still had conflicts, so it was aborted and is not saved: the next build has to merge again`);
+}
+
+// NOTE: a link is saved as the path it points to, and a folder in git's list is a nested repository, saved as a commit id
+async function contentOf(file: string, signal: AbortSignal): Promise<Buffer> {
+  const stats: Stats = await lstat(file);
+  if (stats.isDirectory()) return Buffer.alloc(0);
+  const content: Buffer = stats.isSymbolicLink() ? await readlink(file, 'buffer') : await readFile(file, { signal });
+
+  return content;
+}
+
+async function filesWithSecrets(files: string[], { cwd, signal, secrets }: SaveOptions): Promise<string[]> {
+  const found: string[] = [];
+  // NOTE: one at a time, so a large folder is not in memory at once
+  for (const name of files) {
+    const file: string = join(cwd, name);
+    const content: Buffer = await contentOf(file, signal);
+    if (hasSecret(secrets, content)) found.push(name);
+  }
+
+  return found;
+}
+
+function hasFiles(files: string[]): boolean {
+  const some: boolean = files.length > 0;
+
+  return some;
+}
+
+// NOTE: takes the files that hold a secret the engine knows out of the commit, and returns their names; they stay in the clone
+async function leaveOutSecrets(ctx: RunContext, repository: string, git: Git, options: SaveOptions): Promise<string[]> {
+  const staged: ExecResult = await git('diff', '--cached', '--name-only', '--no-renames', '--diff-filter=d', '-z');
+  if (!isOk(staged)) throw failureOf('diff', staged);
+  const files: string[] = staged.stdout.split('\0').filter(Boolean);
+  const found: string[] = await filesWithSecrets(files, options);
+  if (!hasFiles(found)) return found;
+
+  await read(git, '--literal-pathspecs', 'reset', '--quiet', '--', ...found);
+  const names: string = found.join(', ');
+  ctx.log(`WARNING: not saved from ${repository}, as they hold a secret of this run: ${names}`);
+
+  return found;
+}
+
+async function commitLeftovers(ctx: RunContext, { repository, branch }: RepoRecord, git: Git, options: SaveOptions): Promise<void> {
   // NOTE: exits 1 without output on a detached HEAD
   const head: ExecResult = await git('symbolic-ref', '--quiet', '--short', 'HEAD');
   if (isBroken(head)) throw failureOf('symbolic-ref', head);
@@ -64,10 +118,16 @@ async function commitLeftovers(ctx: RunContext, { repository, branch }: RepoReco
     return;
   }
 
+  await abortConflicts(ctx, repository, git);
   const changes: string = await read(git, 'status', '--porcelain');
   if (!changes) return;
 
   await read(git, 'add', '-A');
+  const leftOut: string[] = await leaveOutSecrets(ctx, repository, git, options);
+  const staged: ExecResult = await git('diff', '--cached', '--quiet');
+  const onlySecrets: boolean = hasFiles(leftOut) && isOk(staged);
+  if (onlySecrets) return;
+
   await read(git, 'commit', '--quiet', '-m', UNFINISHED_TITLE, '-m', `Run ${ctx.settings.runId} stopped before it finished. The engine saved what was not committed.`);
 }
 
@@ -82,15 +142,14 @@ async function pushBranch(ctx: RunContext, { repository, branch, baseSha }: Repo
   ctx.log(`saved the work of ${repository} on ${branch}`);
 }
 
-async function saveRepository(ctx: RunContext, record: RepoRecord, options: GitOptions & { signal: AbortSignal }): Promise<void> {
-  const cwd: string = join(ctx.settings.workspace, record.dir);
-  const lock: string = join(cwd, '.git', 'index.lock');
-  const git: Git = (...args) => gitTry([...PLAIN_GIT, ...args], { ...options, cwd });
+async function saveRepository(ctx: RunContext, record: RepoRecord, options: SaveOptions): Promise<void> {
+  const lock: string = join(options.cwd, '.git', 'index.lock');
+  const git: Git = (...args) => gitTry([...PLAIN_GIT, ...args], options);
 
   try {
     // NOTE: OpenCode is stopped by now, and a git killed with it leaves this file behind
     rmSync(lock, { force: true });
-    await commitLeftovers(ctx, record, git);
+    await commitLeftovers(ctx, record, git, options);
   } catch (err) {
     const reason: string = reasonOf(err, options.signal);
 
@@ -107,12 +166,17 @@ async function saveRepository(ctx: RunContext, record: RepoRecord, options: GitO
 }
 
 // NOTE: never throws, so the run keeps its own error; `env` must not hold the token of an AI plan, as the model can make git run a command
-export async function saveWork(ctx: RunContext, env: NodeJS.ProcessEnv): Promise<void> {
+export async function saveWork(ctx: RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[]): Promise<void> {
   const { githubTokenFile: tokenFile, githubHost: host, saveTimeoutSeconds }: RunContext['settings'] = ctx.settings;
   const limit: number = Math.ceil(saveTimeoutSeconds * 1000);
   const signal: AbortSignal = AbortSignal.timeout(limit);
   const records: RepoRecord[] = ctx.repos.filter(isWritten);
-  const saves: Promise<void>[] = records.map((record) => saveRepository(ctx, record, { env, tokenFile, host, signal }));
+  const saves: Promise<void>[] = records.map((record) => {
+    const cwd: string = join(ctx.settings.workspace, record.dir);
+    const save: Promise<void> = saveRepository(ctx, record, { cwd, env, tokenFile, host, signal, secrets });
+
+    return save;
+  });
 
   await Promise.all(saves);
 }

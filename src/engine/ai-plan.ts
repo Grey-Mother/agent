@@ -41,9 +41,23 @@ function formsOf(secret: string): string[] {
   return forms;
 }
 
+function knownForms(secrets: readonly string[]): string[] {
+  const forms: string[] = secrets.filter(isSecret).flatMap(formsOf);
+
+  return forms;
+}
+
+// NOTE: takes bytes, so a binary file is searched as well
+export function hasSecret(secrets: readonly string[], content: Buffer): boolean {
+  const forms: string[] = knownForms(secrets);
+  const found: boolean = forms.some((form) => content.includes(form));
+
+  return found;
+}
+
 export function hideSecrets(secrets: readonly string[], text: string): string {
   // NOTE: the longest first, or a secret that holds another one would keep the rest of itself
-  const forms: string[] = secrets.filter(isSecret).flatMap(formsOf).sort((a, b) => b.length - a.length);
+  const forms: string[] = knownForms(secrets).sort((a, b) => b.length - a.length);
   const hidden: string = forms.reduce((left, form) => left.replaceAll(form, HIDDEN_TOKEN), text);
 
   return hidden;

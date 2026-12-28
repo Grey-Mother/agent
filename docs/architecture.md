@@ -43,7 +43,8 @@ name alone.
   request, the engine commits what is left as `chore: unfinished work of a build that stopped`
   and pushes the branch, within 60 seconds (`SAVE_TIMEOUT`), without force and without the repository's git hooks.
   A push that fails is a warning in the log, and the run keeps its own error. An AI plan's token
-  is not in the environment of these git commands.
+  is not in the environment of these git commands. A merge that still has conflicts is aborted and
+  not saved, and a file that holds a secret the engine knows is left out; the log names both.
 - **The next build continues.** For each repository, prepare starts the clone from that branch when
   GitHub has it, and from the default branch otherwise. The run's prompt then lists the
   earlier commits and says to compare them with the current plan and do only what is missing.
