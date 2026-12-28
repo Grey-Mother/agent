@@ -44,7 +44,7 @@ runs the model's code inside OpenCode itself, so a run on a plan does not have i
 automations, which can run the same code.
 
 **Known secrets are hidden in what leaves the pod.** The engine replaces each secret it knows with
-`[token]` in what OpenCode prints, in the pod log, in what the run saves in forge and in its report.
+`[token]` in what OpenCode prints, in the pod log, in the events and artifacts it sends forge and in its report.
 It knows the GitHub token, the LLM gateway key, the token of an AI plan, the run code, and the value of
 every variable that `mcp.json` names as `{env:NAME}`. A value under 8 characters is not hidden, as
 ordinary words would go with it. For the same reason, write only secrets as `{env:NAME}`.
@@ -105,8 +105,12 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   server that did not connect. Only the secrets the engine knows are hidden, and only as they are
   written: an error that quotes a password found in a repository, or a token in base64, puts it in the
   log. So give the pod logs of the agents' namespace the same care as its Secrets.
+- **The events of a run can hold what a command's first line holds.** The engine sends forge the
+  agent's sentences, the files it names and the first line of each command, and never the content of a
+  file or a command's output. But a command can carry a password or a piece of text in its first line,
+  and only the secrets the engine knows are hidden. Everyone who can sign in to forge can read them.
 - **The agent container can call forge.** It has to, to report on its run, and forge asks for
-  no credential on those calls. A steered agent could report on another run, or call anything
+  no credential on those calls. A steered agent could report on another run, add lines to its log, or call anything
   else forge serves on that port. Do not expose forge outside the cluster, and keep other pods
   away from it with a network policy of its own.
 - **A review is an opinion.** The review agent only comments, and its verdict is advice. Keep a

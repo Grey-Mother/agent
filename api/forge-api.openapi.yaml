@@ -38,6 +38,11 @@ info:
     one more call before call 3, `GET /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/claude`: the
     token of the plan, in exchange for the run code. Any answer but a 200 with a token fails the run.
 
+    While the model works, the agent container also sends `POST
+    /v1/tickets/{ticketId}/runs/{runId}/events` every few seconds, with what the agent did since the last
+    one. This call is for people who follow the run: it is tried once, and nothing about it slows a run
+    down or fails it.
+
     What forge must expect:
 
     - A run can end without `running` first. When preparation fails (for example the ticket
@@ -45,7 +50,7 @@ info:
       prepare container reports the output document with status `failed`.
     - No report may arrive at all. A pod that is killed (out of memory, node lost, the Job's
       deadline) reports nothing. Whoever creates the Jobs must watch them for that case.
-    - The client retries a call up to 3 times on a network error or a 5xx answer, and the
+    - The client retries a numbered call up to 3 times on a network error or a 5xx answer, and the
       report that ends a run up to 8 times over about half a minute, so the same report can
       arrive more than once. Treat `runId` as the idempotency key: answer a repeated
       status, and any report on a run that has already ended, with 200 and change nothing. The
@@ -173,6 +178,31 @@ paths:
           $ref: '#/components/responses/ReportTooLarge'
         '503':
           $ref: '#/components/responses/Busy'
+  /v1/tickets/{ticketId}/runs/{runId}/events:
+    post:
+      operationId: saveRunEvents
+      summary: What the agent did since the last batch
+      description: |
+        Sent every 5 seconds while the model works, only when there is something new, with one last
+        batch while the run sends its final report: forge takes events for 5 minutes after a run
+        ended. `seq` is the idempotency key: a batch whose answer was lost is sent again, and forge
+        keeps each `seq` once.
+      parameters:
+        - $ref: '#/components/parameters/ticketId'
+        - $ref: '#/components/parameters/runId'
+        - $ref: '#/components/parameters/requestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RunEventBatch' }
+      responses:
+        '204':
+          $ref: '#/components/responses/EventsSaved'
+        '4XX':
+          $ref: '#/components/responses/EventsRefused'
+        '5XX':
+          $ref: '#/components/responses/EventsNotSaved'
   /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/{provider}:
     get:
       operationId: getRunAiCredential
@@ -204,6 +234,14 @@ components:
       description: |
         No token: the code is not this run's or the run is no longer `requested` (403), or the person
         has no token that can be used (404). The run fails, after 3 tries when it is a 5xx answer.
+    EventsSaved:
+      description: Saved, or already there. No body.
+    EventsRefused:
+      description: |
+        The batch does not fit (400), forge does not know the run or the route (404), or the run ended
+        more than 5 minutes ago (409). The run goes on, and sends no more events.
+    EventsNotSaved:
+      description: The run goes on. The events stay for the next batch, the newest 500 of them.
     RunInstructions:
       description: |
         Everything the run starts from. The client stops the run on an answer it cannot use: one
@@ -447,6 +485,36 @@ components:
       required: [status]
       properties:
         status: { const: running }
+    RunEvent:
+      type: object
+      additionalProperties: false
+      required: [seq, time, type, text]
+      properties:
+        seq: { type: integer, minimum: 1, maximum: 5000, description: Counts up in the run. }
+        time: { type: string, format: date-time }
+        type:
+          type: string
+          enum: [step, tool, error]
+          description: |
+            step: a sentence by the agent, what it does next and why. tool: one tool call. error: a call
+            that failed, or an error of the run.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 300
+          description: |
+            Of a tool, and of an error of a call, the first word is the tool's name. Never the content of
+            a file, the output of a command or the model's reasoning. Known secrets are hidden.
+    RunEventBatch:
+      type: object
+      additionalProperties: false
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items: { $ref: '#/components/schemas/RunEvent' }
     OutputDocument:
       type: object
       description: What every run produces, whatever its agent type.
