@@ -129,8 +129,10 @@ A run on a Claude model (a name with "claude" in it) talks to the gateway over t
 Messages API, `<baseUrl>/messages`, when the gateway serves it, as LiteLLM does. Claude then gets
 its own reasoning back on the next turn. Over the OpenAI-compatible API it does not, and reasons
 again from the start between tool calls. A run checks the route when it starts and says which
-API it uses on the `LLM API` line of its log. Every other model uses the OpenAI-compatible API.
-`llm.api` sets one of the two for all runs.
+API it uses, and why, on the `LLM API` line of its log. Every other model uses the
+OpenAI-compatible API. `llm.api` sets one of the two for all runs: use `openai` if your gateway,
+or the provider behind it, refuses a request over the Anthropic Messages API
+(see [chart/agent/values.yaml](chart/agent/values.yaml)).
 
 Prompt caching is on by default for models with "claude" in their name. If your gateway offers
 Claude under another name, turn it on with `llm.modelOptions`, or set `llm.api: anthropic` (see

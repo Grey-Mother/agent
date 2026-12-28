@@ -9,11 +9,13 @@ import { credentialHelper } from '../src/engine/exec.ts';
 import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
 import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
-import { cacheWarning, EventSummary, mcpWarnings, modelOptions } from '../src/engine/opencode.ts';
+import { cacheWarning, checkMessagesRoute, chooseApi, EventSummary, mcpWarnings, modelOptions } from '../src/engine/opencode.ts';
 import { extractOutputDocument } from '../src/engine/output.ts';
 import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
-import { APP_PRIVATE_KEY, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
+import { APP_PRIVATE_KEY, captureLog, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
+import type { Answer, MockServer } from './helpers.ts';
+import type { Settings } from '../src/engine/settings.ts';
 
 test('the App JWT is signed with the private key and lives 9 minutes', () => {
   const jwt = createAppJwt('12345', APP_PRIVATE_KEY, 1_000_000);
@@ -163,6 +165,123 @@ test('on the Anthropic Messages API the model entry gets no cache format, and th
   // What the deployment says itself is kept as it is: its own effort wins, and so does a cache format.
   assert.deepEqual(optionsOf({ settings: { reasoningEffort: 'low', effort: 'high' } }), { settings: { effort: 'high' } });
   assert.deepEqual(optionsOf({ settings: { timeout: 5 }, compatibility: { cacheFormat: 'anthropic' } }), { settings: { timeout: 5 }, compatibility: { cacheFormat: 'anthropic' } });
+});
+
+// NOTE: the answer of a gateway that serves the Anthropic Messages API to the check of the route (LiteLLM's), and of one that is restarting
+const SERVED: Answer = { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: "anthropic_messages: Missing required parameter: 'messages'." } } };
+const BUSY: Answer = { status: 503, body: { error: 'no healthy upstream' } };
+
+// NOTE: a gateway whose /v1/messages gives the listed answers in order, the last one for every later request
+async function messagesGateway(answers: Answer[]): Promise<MockServer> {
+  const gateway: MockServer = await mockServer((request) => (request.path === '/v1/messages' ? (answers.length > 1 ? answers.shift() : answers[0]) : undefined));
+
+  return gateway;
+}
+
+const claudeOn = (gateway: MockServer, extra: Record<string, string> = {}): Settings =>
+  loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', LLM_BASE_URL: `${gateway.url}/v1`, LLM_API_KEY: 'sk-virtual', LLM_MODEL: 'claude-opus-5-6', ...extra });
+
+test('the check of the Anthropic Messages route asks a busy gateway again, and takes only an error in Anthropic\'s shape as proof', async () => {
+  const answers: Answer[] = [];
+  const gateway: MockServer = await messagesGateway(answers);
+  const found = async (...next: Answer[]): Promise<[string, string, number]> => {
+    answers.splice(0, answers.length, ...next);
+    gateway.requests.length = 0;
+    const check = await checkMessagesRoute(claudeOn(gateway), 1);
+
+    return [check.state, check.answer, gateway.requests.length];
+  };
+
+  try {
+    assert.deepEqual(await found(SERVED), ['served', 'it answered 400', 1]);
+    assert.deepEqual(await found({ ...SERVED, status: 422 }), ['served', 'it answered 422', 1]);
+    // A gateway that restarts is asked again, and what it says once it is back decides.
+    assert.deepEqual(await found(BUSY, { status: 429, body: {} }, SERVED), ['served', 'it answered 400', 3]);
+    assert.deepEqual(await found(BUSY, { status: 404, body: {} }), ['missing', 'it answered 404', 2]);
+    assert.deepEqual(await found(BUSY), ['unavailable', 'it answered 503, in 3 tries', 3]);
+    // The route is not there, or the key is not taken on it: another try would not change that.
+    for (const status of [401, 403, 404, 405, 501]) assert.deepEqual(await found({ status, body: {} }), ['missing', `it answered ${status}`, 1]);
+    // A 400 in another shape can be a gateway's answer to a route it does not have.
+    assert.deepEqual(await found({ status: 400, body: { error: 'unsupported endpoint' } }), ['unclear', 'it answered 400', 1]);
+    assert.deepEqual(await found({ status: 400, body: { error: { type: 'invalid_request_error', message: 'Unknown request URL: POST /v1/messages' } } }), ['unclear', 'it answered 400', 1]);
+    assert.deepEqual(await found({ status: 200, body: {} }), ['unclear', 'it answered 200', 1]);
+  } finally {
+    await gateway.close();
+  }
+
+  // A gateway that is not there at all: asked three times as well.
+  const gone = await checkMessagesRoute(loadSettings({ AGENT_TYPE: 'plan', RUN_ID: 'plan-1', LLM_BASE_URL: 'http://127.0.0.1:1/v1', LLM_API_KEY: 'sk-virtual' }), 1);
+  assert.equal(gone.state, 'unavailable');
+  assert.match(gone.answer, /^it is not reachable: .+, in 3 tries$/);
+});
+
+test('auto takes the Anthropic Messages API only from a gateway that showed it serves it, and says why when it does not', async () => {
+  const answers: Answer[] = [SERVED];
+  const gateway: MockServer = await messagesGateway(answers);
+  const url: string = `${gateway.url}/v1/messages`;
+  const chosen = async (next: Answer, extra: Record<string, string> = {}): Promise<{ api: string; logged: string; asked: number }> => {
+    answers.splice(0, answers.length, next);
+    gateway.requests.length = 0;
+    let api: string = '';
+    const logged: string = await captureLog(async () => {
+      api = await chooseApi(claudeOn(gateway, extra), 1);
+    });
+
+    return { api, logged: logged.trim(), asked: gateway.requests.length };
+  };
+
+  try {
+    assert.deepEqual(await chosen(SERVED), { api: 'anthropic', logged: `[agent] LLM API: Anthropic Messages (${url})`, asked: 1 });
+    // A gateway that stays busy is not one without the route, and the log does not say it is.
+    assert.deepEqual(await chosen(BUSY), {
+      api: 'openai',
+      logged: `[agent] LLM API: OpenAI-compatible, as the gateway gave no answer that says whether it serves the Anthropic Messages API at ${url}: it answered 503, in 3 tries`,
+      asked: 3,
+    });
+    assert.deepEqual(await chosen({ status: 400, body: { error: 'unsupported endpoint' } }), {
+      api: 'openai',
+      logged: `[agent] LLM API: OpenAI-compatible, as the gateway did not answer as one that serves the Anthropic Messages API at ${url}: it answered 400`,
+      asked: 1,
+    });
+    // Request fields a deployment wrote for the API its runs used so far keep that API, and the gateway is not asked.
+    for (const options of [{ body: { reasoning_effort: 'low' } }, { variants: [{ id: 'fast', body: { reasoning_effort: 'low' } }] }]) {
+      assert.deepEqual(await chosen(SERVED, { LLM_MODEL_OPTIONS: JSON.stringify(options) }), {
+        api: 'openai',
+        logged: '[agent] LLM API: OpenAI-compatible, as LLM_MODEL_OPTIONS holds request fields (body), which are written for one API: set LLM_API to anthropic when they are for the Anthropic Messages API',
+        asked: 0,
+      });
+    }
+    // Options without request fields do not hold a run back.
+    assert.equal((await chosen(SERVED, { LLM_MODEL_OPTIONS: JSON.stringify({ limit: { context: 1 }, settings: { reasoningEffort: 'low' }, body: {}, variants: [{ id: 'fast' }] }) })).api, 'anthropic');
+  } finally {
+    await gateway.close();
+  }
+});
+
+test('LLM_API=anthropic is taken at its word, and only a gateway that cannot serve the route or gives no answer stops the run', async () => {
+  const answers: Answer[] = [SERVED];
+  const gateway: MockServer = await messagesGateway(answers);
+  const url: string = `${gateway.url}/v1/messages`;
+  const named = (next: Answer, extra: Record<string, string> = {}): Promise<string> => {
+    answers.splice(0, answers.length, next);
+
+    return chooseApi(claudeOn(gateway, { LLM_API: 'anthropic', ...extra }), 1);
+  };
+
+  try {
+    // The deployment's own request fields are for the API it named.
+    assert.equal(await named(SERVED, { LLM_MODEL_OPTIONS: JSON.stringify({ body: { output_config: { effort: 'low' } } }) }), 'anthropic');
+    // An answer that shows neither does not overrule the deployment; the log says what was seen.
+    let api: string = '';
+    const logged: string = await captureLog(async () => {
+      api = await named({ status: 400, body: { error: 'bad request' } });
+    });
+    assert.deepEqual([api, logged.trim()], ['anthropic', `[agent] LLM API: Anthropic Messages (${url}), as LLM_API says, though the gateway did not answer as one that serves the Anthropic Messages API: it answered 400`]);
+    await assert.rejects(named({ status: 404, body: {} }), { message: `LLM_API is anthropic, but the gateway does not serve the Anthropic Messages API at ${url}: it answered 404` });
+    await assert.rejects(named(BUSY), { message: `LLM_API is anthropic, but the gateway gave no answer that says whether it serves the Anthropic Messages API at ${url}: it answered 503, in 3 tries` });
+  } finally {
+    await gateway.close();
+  }
 });
 
 test('LLM_API is auto unless the deployment names one of the two APIs', () => {
