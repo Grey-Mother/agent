@@ -1,7 +1,7 @@
 // The public shapes of the engine: what an agent type is, and what a run produces.
+import type { ExecResult, GitOptions } from './exec.ts';
 import type { Permissions } from './github-app.ts';
 import type { CatalogEntry } from './github.ts';
-import type { ExecResult, GitOptions } from './exec.ts';
 import type { Settings } from './settings.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
