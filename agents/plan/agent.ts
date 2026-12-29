@@ -1,35 +1,45 @@
 // Agent type "plan": design a solution and say which repositories need changes. Changes no code.
 //   GitHub access: READ-ONLY on every repository the App is installed on (it clones what it needs itself)
 //   Input:         the task
-//   Output:        result = { title, repositories: ["owner/name"] }, and the plan itself as an artifact
+//   Output:        result = { title, repositories: ["owner/name"], parts? }, and the plan itself as an artifact
 //                  of type plan. Forge sets the ticket's repositories from result.repositories, so
 //                  they are what the code run after this one may change, and gives that run the plan.
 //                  A plan that changes no repository makes the run incomplete and has no
 //                  `repositories`: the code agent has nothing to implement.
-import { READ_PERMISSIONS } from '../../src/index.ts';
+import { READ_PERMISSIONS, isRecord, isText } from '../../src/index.ts';
 import type { AgentType, CatalogEntry, RunArtifact, RunContext } from '../../src/index.ts';
 
 export interface PlanResult {
   title: string;
   // NOTE: left out when the plan changes none: forge refuses an empty list, and keeps the ticket's own without one
   repositories?: string[];
+  // NOTE: the tasks the plan proposes, in order; left out when it proposes none
+  parts?: PlanPart[];
+}
+
+// NOTE: only `repositories` is checked here: forge owns the rules of the other fields, so they are passed on as they are
+export interface PlanPart {
+  repositories?: string[];
+  [field: string]: unknown;
 }
 
 const PLAN_NAME: string = 'Plan';
+const NO_TITLE: string = '(no title)';
 
 const hasRepositories = (repositories: string[]): boolean => repositories.length > 0;
+const hasParts = (parts: PlanPart[]): boolean => parts.length > 0;
 // NOTE: forge's limit on an artifact's name
 const MAX_NAME: number = 300;
 
 // NOTE: the plan's repositories as GitHub spells them, or the problems that make the plan unusable
-function checkRepositories(ctx: RunContext, listed: unknown): string[] {
+function checkRepositories(ctx: RunContext, listed: unknown, where: string = ''): string[] {
   // The catalog prepare saved: repository names exactly as GitHub spells them.
   const catalog = JSON.parse(ctx.readMeta('repo-catalog.json') ?? '[]') as CatalogEntry[];
   const known = new Map(catalog.map((entry) => [entry.repository.toLowerCase(), entry]));
   const errors: string[] = [];
   const repositories: string[] = [];
   // No list at all is how the plan says that no repository changes.
-  if (listed !== undefined && !Array.isArray(listed)) ctx.fail('_output/plan.json is not valid: "repositories" must be a list');
+  if (listed !== undefined && !Array.isArray(listed)) ctx.fail(`_output/plan.json is not valid: ${where}"repositories" must be a list`);
   for (const name of (listed ?? []) as unknown[]) {
     const found = typeof name === 'string' ? known.get(name.toLowerCase()) : undefined;
     if (typeof name !== 'string') errors.push('an entry in "repositories" is not an owner/name');
@@ -39,8 +49,42 @@ function checkRepositories(ctx: RunContext, listed: unknown): string[] {
     else if (found.archived) errors.push(`${found.repository} is archived and cannot be changed`);
     else repositories.push(found.repository);
   }
-  if (errors.length) ctx.fail(`_output/plan.json is not valid: ${errors.join('; ')}`);
+  if (errors.length) ctx.fail(`_output/plan.json is not valid: ${where}${errors.join('; ')}`);
   return repositories;
+}
+
+// NOTE: a part's number is its place in the list, from 1, as in its `waits_for`
+function checkPart(ctx: RunContext, part: unknown, index: number): PlanPart {
+  const where: string = `parts[${index + 1}]: `;
+  if (!isRecord(part)) ctx.fail(`_output/plan.json is not valid: ${where}must be an object`);
+  const { repositories: listed, ...fields }: Record<string, unknown> = part;
+  // NOTE: forge says which fields a part needs, so a part without repositories is passed on without them
+  if (listed === undefined) return fields;
+
+  const repositories: string[] = checkRepositories(ctx, listed, where);
+  const checked: PlanPart = { ...fields, repositories };
+
+  return checked;
+}
+
+function checkParts(ctx: RunContext, listed: unknown = []): PlanPart[] {
+  if (!Array.isArray(listed)) ctx.fail('_output/plan.json is not valid: "parts" must be a list');
+  const parts: PlanPart[] = listed.map((part: unknown, index: number): PlanPart => checkPart(ctx, part, index));
+
+  return parts;
+}
+
+function readTitle(value: unknown): string {
+  const title: string = isText(value) ? value.replace(/\s+/g, ' ').trim() : '';
+
+  return title;
+}
+
+function showPart({ title, repositories = [] }: PlanPart, index: number): string {
+  const where: string = hasRepositories(repositories) ? ` (${repositories.join(', ')})` : '';
+  const line: string = `  ${index + 1}. ${readTitle(title) || NO_TITLE}${where}`;
+
+  return line;
 }
 
 const plan: AgentType = {
@@ -94,8 +138,9 @@ const plan: AgentType = {
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) ctx.fail('_output/plan.json is not a JSON object');
 
     const repositories = checkRepositories(ctx, parsed.repositories);
-    const title: string = typeof parsed.title === 'string' ? parsed.title.replace(/\s+/g, ' ').trim() : '';
-    const result: PlanResult = { title, ...(hasRepositories(repositories) && { repositories }) };
+    const parts: PlanPart[] = checkParts(ctx, parsed.parts);
+    const title: string = readTitle(parsed.title);
+    const result: PlanResult = { title, ...(hasRepositories(repositories) && { repositories }), ...(hasParts(parts) && { parts }) };
     // The plan is what the run made: forge keeps its content and gives it to the runs after this one.
     const artifacts: RunArtifact[] = [{ type: 'plan', name: (title || PLAN_NAME).slice(0, MAX_NAME), content: planMd }];
     if (!hasRepositories(repositories)) {
@@ -107,8 +152,13 @@ const plan: AgentType = {
   },
 
   show(ctx, result) {
-    const { repositories = [] } = result as PlanResult;
-    return [(ctx.readOutputFile('plan.md') ?? '').trimEnd(), '', 'Repositories:', ...repositories.map((name) => `  ${name}`)].join('\n');
+    const { repositories = [], parts = [] } = result as PlanResult;
+    // NOTE: people read "task"; the JSON and the code say "part", as a task is something else in forge
+    const tasks: string[] = hasParts(parts) ? ['', 'Tasks:', ...parts.map(showPart)] : [];
+    const lines: string[] = [(ctx.readOutputFile('plan.md') ?? '').trimEnd(), '', 'Repositories:', ...repositories.map((name) => `  ${name}`), ...tasks];
+    const text: string = lines.join('\n');
+
+    return text;
   },
 };
 
