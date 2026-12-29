@@ -46,6 +46,8 @@ describe('The real OpenCode', () => {
 
   let instructions: Record<string, unknown>;
   let subagents: SubagentSetting[];
+  // NOTE: what the worker runs in its shell before it answers, or ''
+  let command: string = '';
   let gateway: StreamingGateway;
   let github: MockServer;
   let forge: MockServer;
@@ -64,6 +66,8 @@ describe('The real OpenCode', () => {
   }
 
   function answerOf(request: Recorded): ModelAnswer {
+    const ran: boolean = JSON.stringify(request.body.messages).includes('"tool_result"');
+    if (command) return ran ? { text: 'Done.' } : { calls: [{ name: 'shell', input: { command, description: 'A command' } }] };
     const started: boolean = JSON.stringify(request.body.messages).includes(markerOf(subagents[0]?.name ?? ''));
     const agent: string = agentOf(request);
     if (!isWorker(agent) || started) return { text: 'Done.' };
@@ -128,6 +132,7 @@ describe('The real OpenCode', () => {
   });
 
   afterEach(() => {
+    command = '';
     process.env = { ...environment };
   });
 
@@ -200,6 +205,17 @@ describe('The real OpenCode', () => {
     mcp.close();
 
     assert.deepEqual([...new Set(received)], [`Key ${token}`]);
+  });
+
+  // NOTE: the command starts a server that lasts, and on a shared database that server takes over the run's session
+  it('keeps the session from an opencode command the model runs', { skip, timeout: TIMEOUT_MS }, async () => {
+    subagents = [];
+    command = 'opencode models >/dev/null 2>&1; sleep 3; opencode service stop >/dev/null 2>&1';
+
+    await runWith({}, { LLM_API: 'anthropic' });
+
+    const restarted: Recorded[] = gateway.requests.filter(({ body }) => JSON.stringify(body.messages).includes('The server restarted'));
+    assert.deepEqual(restarted, []);
   });
 
   it('sends a Claude worker and another model to their own APIs', { skip, timeout: TIMEOUT_MS }, async () => {

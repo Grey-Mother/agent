@@ -961,6 +961,9 @@ export function childEnv(settings: Settings, githubToken: string, planToken: str
     GH_PROMPT_DISABLED: '1',
     GH_NO_UPDATE_NOTIFIER: '1',
     OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: '1',
+    // NOTE: an opencode command the model runs starts a server of its own, which on a shared database takes over the run's session.
+    // ponytail: the database then lives in the pod's memory; a file the model's shell does not get, if long runs outgrow it
+    OPENCODE_DB: ':memory:',
     ...mcpVariables(forgeServers),
   };
   delete env.MCP_CODE;
