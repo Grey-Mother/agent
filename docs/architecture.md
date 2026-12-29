@@ -29,7 +29,8 @@ The same six stages happen for every run.
    first [saves that work](#a-build-that-stops). A check written for the agent type looks at what
    really exists. The engine saves what the run made (a plan, for example) in forge as
    artifacts, builds the [output document](output.md), prints it, and reports it to forge,
-   which ends the run there.
+   which ends the run there. Before the check, a code run's
+   [screenshots of a UI change](screenshots.md) go into its pull request.
 
 ## A build that stops
 

@@ -289,6 +289,7 @@ What this does not protect against, and what you must set up yourself, is in
 - [docs/forge-api.md](docs/forge-api.md): the contract with the service runs get their instructions from and report to (forge)
 - [docs/job-template.md](docs/job-template.md): the contract for whoever starts runs
 - [docs/agent-types.md](docs/agent-types.md): adding an agent type
+- [docs/screenshots.md](docs/screenshots.md): before and after screenshots of UI changes
 - [docs/security.md](docs/security.md): the security model and its limits
 
 ## Local Development & Testing

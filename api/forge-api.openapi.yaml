@@ -22,12 +22,12 @@ info:
        with the ticket: its repositories, its pull requests and its artifacts without their
        content.
     2. `GET   /v1/artifacts/{artifactId}`: the prepare container reads the content of each
-       artifact of the ticket (plans, designs, data, links) and writes it to a file for the
+       artifact of the ticket (plans, designs, data, links, images) and writes it to a file for the
        agent.
     3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
        container reports that the work begins, after it checked that the LLM gateway answers
        and offers every model of the run, or got the token of an AI plan.
-    4. `POST  /v1/artifacts`: the agent container saves what the run made, such as a plan, with
+    4. `POST  /v1/artifacts`: the agent container saves what the run made, such as a plan or a screenshot, with
        its whole content. Once for each thing, before the report that names it.
     5. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
        status together with all outputs of the run. Forge checks five fields of its `result`
@@ -61,11 +61,12 @@ info:
       status, and any report on a run that has already ended, with 200 and change nothing. The
       same goes for call 4, where a lost answer leaves an artifact that no report names.
     - A 4xx answer is not retried. On calls 1 to 3 it stops the run before any model is called.
-      On call 4 the run ends as `failed`, with forge's answer as its reason. On call 5 the run
+      On call 4 the run ends as `failed`, with forge's answer as its reason, unless the artifact is
+      a screenshot. On call 5 the run
       exits with an error; the output document is still in the pod log. Two refusals of call 5
       are followed by one more report, so the run does not stay open: after 409 on a document
       with `result.artifacts`, the same document with that list moved to
-      `result.unsaved_artifacts`, a succeeded run as `incomplete`; after 400 or 413, a document
+      `result.unsaved_artifacts`, a succeeded run as `incomplete` unless all of them are screenshots; after 400 or 413, a document
       with forge's answer as its `error` and no result, whose status is `failed` for a run that
       had succeeded.
     - Only the calls for a plan's token and for the MCP servers carry a credential, a code of the
@@ -283,7 +284,7 @@ components:
         Everything the run starts from. The client stops the run on an answer it cannot use: one
         without a `task` or without `context.ticket.repositories`, a `model` that is not one plain
         word, an `effort` it does not know, a subagent without a usable `name` or with the name of
-        one of OpenCode's own agents, an artifact id that is not one, or more than 20 artifacts.
+        one of OpenCode's own agents, an artifact id that is not one, or more than 50 artifacts.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/RunInstructions' }
@@ -301,7 +302,8 @@ components:
       description: |
         A field is missing or over its limit (a name of 300 characters, a content of 1 MB).
         The run ends as `failed` with this answer as its reason. The rest of its result is
-        still reported, with the artifacts forge saved before this one.
+        still reported, with the artifacts forge saved before this one. A screenshot that is refused
+        does not change the run's status: `result.screenshots` says why.
     Artifact:
       description: |
         The artifact. The client reads only `content`, and writes it to a file for the agent. It
@@ -335,9 +337,9 @@ components:
     RunConflict:
       description: |
         The ticket's state cannot take the report, or the report would leave the ticket with
-        more than 20 artifacts. Nothing is recorded. The client sends a report that had
+        more than 50 artifacts. Nothing is recorded. The client sends a report that had
         artifacts once more without them, a succeeded run as `incomplete`: what it made is saved
-        but not on the ticket.
+        but not on the ticket. A report whose artifacts are all screenshots keeps its status.
     ReportTooLarge:
       description: The document is over 10 MB. The client handles it like `ReportRefused`.
     Busy:
@@ -561,10 +563,10 @@ components:
         id: { type: string, format: uuid, description: The client refuses an id that is not one plain word. }
         type:
           type: string
-          enum: [plan, design, data, link]
+          enum: [plan, design, data, link, image]
           description: |
             The client files a type it does not know as `data`, and so a `link` whose content
-            is not an `http://` or `https://` address.
+            is not an `http://` or `https://` address, or an `image` it cannot decode.
         name: { type: string }
     CreateArtifact:
       type: object
@@ -572,20 +574,31 @@ components:
       required: [type, name, content]
       additionalProperties: false
       properties:
-        type: { type: string, enum: [plan, design, data, link] }
+        type: { type: string, enum: [plan, design, data, link, image] }
         name: { type: string, minLength: 1, maxLength: 300 }
         content:
           type: string
           minLength: 1
           maxLength: 1048576
-          description: The whole artifact, for example a plan's Markdown; a `link`'s content is its link. At most 1 MB.
+          description: The whole artifact, for example a plan's Markdown; a `link`'s content is its link, an `image`'s a base64 data URL. At most 1 MB.
+        image:
+          $ref: '#/components/schemas/ArtifactImage'
+          description: What an image shows. Forge needs it for the type `image` and refuses it for any other.
+    ArtifactImage:
+      type: object
+      required: [stage, screen, size]
+      additionalProperties: false
+      properties:
+        stage: { type: string, enum: [before, after] }
+        screen: { type: string, minLength: 1, maxLength: 100, description: 'The screen and its state. Forge pairs a before and an after of one run by screen and size.' }
+        size: { type: string, enum: [desktop, tablet, mobile], description: The client sends only `desktop` and `mobile`. }
     Artifact:
       type: object
       description: An artifact with its content. The client ignores the fields not listed here.
       required: [id, type, name, content]
       properties:
         id: { type: string, format: uuid }
-        type: { type: string, enum: [plan, design, data, link] }
+        type: { type: string, enum: [plan, design, data, link, image] }
         name: { type: string }
         content: { type: string }
     RunningReport:
@@ -661,7 +674,7 @@ components:
             Defined by the agent type. Left out when the run failed before a result existed.
             A failed run can still carry a result, for example pull requests it already opened.
             Whatever the agent type, five fields keep forge's shape when the result has them:
-            `repositories` (`ReportedRepositories`), `artifacts` (`ReportedArtifact`, at most 20),
+            `repositories` (`ReportedRepositories`), `artifacts` (`ReportedArtifact`, at most 50),
             `pull_requests` (`ReportedPullRequest`), `reviews` (`ReportedReview`) and `risk`
             (`ReportedRisk`). Without forge there is nowhere to save an artifact, so each item of
             `artifacts` is then the artifact itself (`CreateArtifact`), content included.
@@ -685,8 +698,8 @@ components:
       type: object
       description: |
         An artifact the run made, by the id forge gave when the run saved it with
-        `POST /v1/artifacts`. Forge attaches it to the ticket. Of the built-in agent types only
-        plan sends one: its plan.
+        `POST /v1/artifacts`. Forge attaches it to the ticket. Of the built-in agent types plan
+        sends its plan, and code the screenshots of a UI change.
       required: [id]
       additionalProperties: false
       properties:
@@ -814,6 +827,18 @@ components:
             properties:
               repository: { type: string }
               problem: { type: string }
+        artifacts:
+          type: array
+          description: The screenshots of a UI change that forge saved.
+          items: { $ref: '#/components/schemas/ReportedArtifact' }
+        screenshots:
+          type: object
+          description: What became of the screenshots. Left out when the ticket has no UI change.
+          required: [taken, saved, reason]
+          properties:
+            taken: { type: integer, description: The images the engine could use. }
+            saved: { type: integer, description: The images forge saved. }
+            reason: { type: string, description: Why some are missing; empty when none is. }
     ReviewResult:
       type: object
       required: [reviews, details, missing]

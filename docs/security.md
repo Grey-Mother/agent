@@ -57,6 +57,11 @@ ordinary words would go with it. For the same reason, write only secrets as `{en
 When the engine commits the unfinished work of a run that stopped, it leaves out each file whose
 content holds one of these secrets, and logs only the file's name.
 
+The same goes for a screenshot, before the engine puts it in a pull request.
+
+**Screenshots show made-up data.** The build agent answers every API call of the app itself. That is an
+instruction to the model, and the engine cannot read what a picture shows: see [screenshots.md](screenshots.md).
+
 **Results are checked, not believed.** After the model stops, the engine asks GitHub and git
 what exists. Unpublished work makes a run `incomplete`, whatever the model's final message says.
 
@@ -73,6 +78,8 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   itself, which are pushed as they are, nor a secret the engine does not know, such as a password
   found in a repository, or one that is encoded. Such a secret is then on GitHub, for everyone who
   can read the repository. Work that changes `.github/workflows/` is refused by GitHub as a whole.
+- **A screenshot in a public pull request is public for good.** Its commit stays on GitHub after the branch
+  no longer has the file. The engine finds a secret in a file's bytes, not in its pixels.
 - **Earlier work can steer the next build.** A build reads the commits an earlier one left on
   `agent/<ticket-id>`. Whoever can push to that branch can put text or code there. The prompt
   says to check it against the plan and to run the tests, which is advice and not a boundary.

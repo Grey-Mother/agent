@@ -23,6 +23,9 @@ folder name is the type's name: lowercase letters, digits and dashes.
 | `result(ctx)` | agent | After OpenCode exits: check what really exists and build the result |
 | `show(ctx, result)` | agent | Optional. A readable summary of the result for the log |
 
+`screenshots: true` next to the hooks makes the engine publish the screenshots the agent hands over
+([screenshots.md](screenshots.md)). Of the built-in types only code sets it.
+
 Hooks get everything they need through `ctx`: `ctx.mintToken`, `ctx.cloneRepo`,
 `ctx.writeRepoCatalog`, `ctx.github`, `ctx.git`, `ctx.readOutputFile`, `ctx.fail` and more.
 [`PrepareContext` and `RunContext`](../src/engine/types.ts) list them all.
@@ -93,7 +96,8 @@ export default audit;
 - **Hand over what the run made as artifacts.** When the run made something a person or a
   later run should read, such as a plan or a report, return it next to the result, with its
   content: `{ result, artifacts: [{ type: 'data', name: 'Audit report', content: report }] }`.
-  The type is `plan`, `design`, `data` or `link` (a link's content is its address), a name has at
+  The type is `plan`, `design`, `data`, `link` (a link's content is its address) or `image` (a data URL,
+  with an `image` field that says what it shows), a name has at
   most 300 characters and a content at most 1 MB. The engine saves each one in forge and reports
   their ids as `result.artifacts`; forge attaches them to the ticket, and later runs get them as
   files. Build the name in the hook, not from the model's text: later agents read it.
