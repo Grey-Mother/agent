@@ -14,13 +14,12 @@ import type { OpenCodeRun } from './opencode.ts';
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, parseJson, printOutputDocument, readIfExists, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import { NoPlanToken, checkForge, fetchMcpServers, fetchPlanToken, isMissed, isTicketPullRequest, postEvents, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
-import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
+import * as ForgeApi from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
 import { describeModels, modelNames } from './run-models.ts';
 import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
-import type { AgentResult, AgentType, DecidedModels, ForgeMcp, ForgeMcpServer, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
+import type { AgentResult, AgentType, DecidedModels, ForgeMcp, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
 
 function isTicketArtifact(value: unknown): value is TicketArtifact {
   const artifact: boolean = isRecord(value) && isArtifactType(value.type) && isText(value.name) && isText(value.file);
@@ -32,7 +31,7 @@ function isRunTicket(value: unknown): value is RunTicket {
   const ticket: boolean =
     isRecord(value) &&
     isListOf(value.repositories, isText) &&
-    isListOf(value.pull_requests, isTicketPullRequest) &&
+    isListOf(value.pull_requests, ForgeApi.isTicketPullRequest) &&
     isListOf(value.artifacts, isTicketArtifact);
 
   return ticket;
@@ -67,9 +66,9 @@ interface Saved {
 
 // NOTE: without forge there is nowhere to save an artifact, so it travels in the output document, content included
 async function saveMade(settings: Settings, made: RunArtifact[]): Promise<Saved> {
-  if (!made.length || !forgeEnabled(settings)) return { artifacts: made, error: '' };
+  if (!made.length || !ForgeApi.forgeEnabled(settings)) return { artifacts: made, error: '' };
 
-  const { saved, error }: SavedArtifacts = await saveArtifacts(settings, made);
+  const { saved, error }: ForgeApi.SavedArtifacts = await ForgeApi.saveArtifacts(settings, made);
   const result: Saved = { artifacts: saved, error };
 
   return result;
@@ -119,9 +118,9 @@ async function configureGit(settings: Settings, env: NodeJS.ProcessEnv): Promise
 }
 
 async function fetchForgeMcp(settings: Settings): Promise<ForgeMcp> {
-  const asks: boolean = Boolean(settings.mcpCode) && forgeEnabled(settings);
+  const asks: boolean = Boolean(settings.mcpCode) && ForgeApi.forgeEnabled(settings);
   const none: ForgeMcp = { servers: [], tokens: [] };
-  const answer: ForgeMcp = asks ? await fetchMcpServers(settings) : none;
+  const answer: ForgeMcp = asks ? await ForgeApi.fetchMcpServers(settings) : none;
 
   return answer;
 }
@@ -143,7 +142,7 @@ interface Outcome {
   fallback_reason?: OutputDocument['fallback_reason'];
 }
 
-async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: readonly ForgeMcpServer[], secrets: readonly string[], report: ReportEvent): Promise<Outcome> {
+async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: ForgeMcp['servers'], secrets: readonly string[], report: ReportEvent): Promise<Outcome> {
   for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
     if (!value) fail(`${name} is required`);
   }
@@ -169,7 +168,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
 
   const names: string[] = modelNames(models);
   if (!planToken) await preflight(settings, names);
-  if (forgeEnabled(settings)) await reportRunning(settings);
+  if (ForgeApi.forgeEnabled(settings)) await ForgeApi.reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
   const run: OpenCodeRun = await runOpenCode(settings, models.worker, prompt, opencodeEnv, mcpServers, planToken, secrets, report);
@@ -252,17 +251,17 @@ function reasonOf(outcome: Outcome): string {
 export async function run(deployed: Settings): Promise<OutputDocument> {
   const startedAt = new Date().toISOString();
   const settings: Settings = withRunModel(deployed);
-  checkForge(settings);
+  ForgeApi.checkForge(settings);
   const agent = await loadSpecificAgent(settings);
 
   let outcome: Outcome;
   let secrets: string[] = [];
   // NOTE: without forge there is nobody to send them to
-  const events: RunEvents | undefined = forgeEnabled(settings) ? new RunEvents((batch) => postEvents(settings, batch), (text) => hideSecrets(secrets, text)) : undefined;
+  const events: RunEvents | undefined = ForgeApi.forgeEnabled(settings) ? new RunEvents((batch) => ForgeApi.postEvents(settings, batch), (text) => hideSecrets(secrets, text)) : undefined;
   const report: ReportEvent = (type, text) => events?.add(type, text);
   try {
     secrets = readSecrets(settings);
-    const planToken: string = settings.runCode ? await fetchPlanToken(settings) : '';
+    const planToken: string = settings.runCode ? await ForgeApi.fetchPlanToken(settings) : '';
     secrets = [planToken, ...secrets];
     const { servers, tokens }: ForgeMcp = await fetchForgeMcp(settings);
     secrets = [...tokens, ...secrets];
@@ -270,7 +269,7 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
     const details: string = hideSecrets(secrets, errorMessage(err));
-    const reason: Outcome['fallback_reason'] = err instanceof NoPlanToken ? 'no_token' : undefined;
+    const reason: Outcome['fallback_reason'] = err instanceof ForgeApi.NoPlanToken ? 'no_token' : undefined;
     if (!(err instanceof Fatal)) log(`ERROR: ${details}`);
     outcome = { status: 'failed', error: message, message, summary: '', ...(reason && { fallback_reason: reason }) };
   }
@@ -304,11 +303,11 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
     // The log and forge still get the document.
   }
   printOutputDocument(document);
-  const recorded: ForgeRun | null = forgeEnabled(settings) ? await reportEnded(settings, document) : null;
+  const recorded: ForgeApi.ForgeRun | null = ForgeApi.forgeEnabled(settings) ? await ForgeApi.reportEnded(settings, document) : null;
 
   if (document.status === 'succeeded') {
     // NOTE: forge has the last word on a run it could not use
-    if (isMissed(recorded)) {
+    if (ForgeApi.isMissed(recorded)) {
       const reason: string = recorded.error ? `: ${recorded.error}` : '';
 
       fail(`forge recorded the run as ${recorded.status}${reason}`);
