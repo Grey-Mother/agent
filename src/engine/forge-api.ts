@@ -12,8 +12,8 @@
 import type { Effort, OutputDocument, RunArtifact, RunEvent, RunStatus, SubagentSetting, TicketPullRequest } from './types.ts';
 import { checkSubagentNames, isOptionalEffort, isOptionalModel, isSubagentSetting } from './run-models.ts';
 import { isListOf, isRecord, isSucceeded, isText, parseJson } from './output.ts';
-import { Fatal, fail, log } from './log.ts';
 import type { Settings } from './settings.ts';
+import { Fatal, fail, log } from './log.ts';
 
 // NOTE: an artifact of the ticket as the instructions list it, without its content
 export interface ArtifactReference {
@@ -230,10 +230,11 @@ export async function fetchInstructions(settings: Settings): Promise<RunInstruct
   if (!isRunInstructions(body)) fail(`forge GET ${path} did not return instructions the engine can read: it needs a task and a context with the ticket's repositories`);
 
   const instructions: RunInstructions = body;
+  const { subagents = [] }: RunInstructions = instructions;
   const listed: number = instructions.context.ticket.artifacts?.length ?? 0;
 
   if (listed > MAX_TICKET_ARTIFACTS) fail(`forge GET ${path} lists ${listed} artifacts for the ticket; a ticket holds at most ${MAX_TICKET_ARTIFACTS}`);
-  checkSubagentNames(instructions.subagents ?? []);
+  checkSubagentNames(subagents);
 
   return instructions;
 }

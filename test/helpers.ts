@@ -105,8 +105,52 @@ export interface ModelAnswer {
 
 type Chunk = Record<string, unknown>;
 
+/** The gateway for the real OpenCode, which keeps the requests a model answered. */
+export type StreamingGateway = Pick<MockServer, 'url' | 'requests' | 'close'>;
+
 const MESSAGES_PATH: string = '/v1/messages';
 const COMPLETIONS_PATH: string = '/v1/chat/completions';
+
+export function isMessages({ path }: Recorded): boolean {
+  const messages: boolean = path === MESSAGES_PATH;
+
+  return messages;
+}
+
+function isCompletions({ path }: Recorded): boolean {
+  const completions: boolean = path === COMPLETIONS_PATH;
+
+  return completions;
+}
+
+function isModelList({ path }: Recorded): boolean {
+  const list: boolean = path === '/v1/models';
+
+  return list;
+}
+
+/** The report of a run's state to forge. */
+export function isReport({ method }: Recorded): boolean {
+  const report: boolean = method === 'PATCH';
+
+  return report;
+}
+
+/** The gateway's list of the models it offers. */
+export function offers(models: string[]): (request: Recorded) => Answer | undefined {
+  const data: object[] = models.map((id) => ({ id }));
+  const route = (request: Recorded): Answer | undefined => (isModelList(request) ? { body: { data } } : undefined);
+
+  return route;
+}
+
+/** Forge's answer to a saved artifact. */
+export function artifactRoutes({ path }: Recorded): Answer | undefined {
+  const id: string = randomUUID();
+  const answer: Answer | undefined = path === '/v1/artifacts' ? { status: 201, body: { id } } : undefined;
+
+  return answer;
+}
 
 // NOTE: the events of the Anthropic Messages API, one content block for the text or for each call
 function messagesEvents(model: string, { text: said = '', calls = [] }: ModelAnswer): Chunk[] {
@@ -123,7 +167,7 @@ function messagesEvents(model: string, { text: said = '', calls = [] }: ModelAns
 function completionChunks(model: string, { text: said = '', calls = [] }: ModelAnswer): Chunk[] {
   const base: Chunk = { id: `chatcmpl-${randomUUID()}`, object: 'chat.completion.chunk', created: 1, model };
   const tools: Chunk[] = calls.map(({ name, input }, index) => ({ index, id: `call_${randomUUID()}`, type: 'function', function: { name, arguments: JSON.stringify(input) } }));
-  const delta: Chunk = { role: 'assistant', ...(said && { content: said }), ...(tools.length > 0 && { tool_calls: tools }) };
+  const delta: Chunk = { role: 'assistant', ...(said && { content: said }), ...(tools.length && { tool_calls: tools }) };
   const chunks: Chunk[] = [
     { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
     { ...base, choices: [{ index: 0, delta: {}, finish_reason: tools.length ? 'tool_calls' : 'stop' }] },
@@ -134,37 +178,57 @@ function completionChunks(model: string, { text: said = '', calls = [] }: ModelA
 }
 
 function sendStream(res: ServerResponse, lines: string[]): void {
+  const stream: string = lines.map((line) => `${line}\n\n`).join('');
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  res.end(lines.map((line) => `${line}\n\n`).join(''));
+  res.end(stream);
 }
 
-function sendAnswer(res: ServerResponse, { path, body }: Recorded, answer: ModelAnswer): void {
-  if (path === MESSAGES_PATH) {
+function sendAnswer(res: ServerResponse, request: Recorded, answer: ModelAnswer): void {
+  const { body }: Recorded = request;
+  if (isMessages(request)) {
     const lines: string[] = messagesEvents(body.model, answer).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}`);
     sendStream(res, lines);
 
     return;
   }
 
-  const lines: string[] = completionChunks(body.model, answer).map((chunk) => `data: ${JSON.stringify(chunk)}`);
-  sendStream(res, [...lines, 'data: [DONE]']);
+  const chunks: string[] = completionChunks(body.model, answer).map((chunk) => `data: ${JSON.stringify(chunk)}`);
+  const lines: string[] = [...chunks, 'data: [DONE]'];
+  sendStream(res, lines);
+}
+
+async function readRequest(req: IncomingMessage): Promise<Recorded> {
+  const { method = '', url: path = '', headers }: IncomingMessage = req;
+  const raw: string = await text(req);
+  const body: Recorded['body'] = raw ? JSON.parse(raw) : undefined;
+  const request: Recorded = { method, path, headers, body };
+
+  return request;
+}
+
+// NOTE: only a request without a model is the engine's check of the route
+function isForModel(request: Recorded): boolean {
+  const known: boolean = isMessages(request) || isCompletions(request);
+  const asks: boolean = known && Boolean(request.body?.model);
+
+  return asks;
+}
+
+function sendPlain(res: ServerResponse, { status = 200, body = {} }: Answer): void {
+  const sent: string = JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(sent);
 }
 
 /** The LLM gateway for the real OpenCode: offers `models`, serves both APIs as streams, and records what a model was asked. */
-export async function streamingGateway(models: string[], answerOf: (request: Recorded) => ModelAnswer): Promise<Pick<MockServer, 'url' | 'requests' | 'close'>> {
+export async function streamingGateway(models: string[], answerOf: (request: Recorded) => ModelAnswer): Promise<StreamingGateway> {
   const requests: Recorded[] = [];
+  const list: (request: Recorded) => Answer | undefined = offers(models);
   const server: Server = createServer(async (req, res) => {
-    const raw: string = await text(req);
-    const request: Recorded = { method: req.method ?? '', path: req.url ?? '', headers: req.headers, body: raw ? JSON.parse(raw) : undefined };
-    const fixed: Answer | undefined = request.path === '/v1/models' ? { body: { data: models.map((id) => ({ id })) } } : undefined;
-    // NOTE: only a request without a model is the engine's check of the route
-    const refused: Answer | undefined = request.body?.model ? undefined : messagesRoutes(request);
-    const plain: Answer | undefined = fixed ?? refused;
-    const served: boolean = [MESSAGES_PATH, COMPLETIONS_PATH].includes(request.path);
-
-    if (plain || !served) {
-      res.writeHead(plain?.status ?? (plain ? 200 : 404), { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(plain?.body ?? {}));
+    const request: Recorded = await readRequest(req);
+    if (!isForModel(request)) {
+      const plain: Answer = list(request) ?? messagesRoutes(request) ?? { status: 404 };
+      sendPlain(res, plain);
 
       return;
     }
@@ -173,6 +237,7 @@ export async function streamingGateway(models: string[], answerOf: (request: Rec
     const answer: ModelAnswer = answerOf(request);
     sendAnswer(res, request, answer);
   });
+
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   const close = (): Promise<void> =>

@@ -31,7 +31,7 @@ export function isSubagentSetting(value: unknown): value is SubagentSetting {
   return setting;
 }
 
-/** Stops the run when a subagent would take the place of one of OpenCode's own agents. */
+// NOTE: a subagent with the name of one of OpenCode's own agents would take its place
 export function checkSubagentNames(subagents: SubagentSetting[]): void {
   for (const { name } of subagents) {
     if (OPENCODE_AGENTS.includes(name)) fail(`forge names a subagent '${name}', which is the name of one of OpenCode's own agents: rename it in the pipeline`);
@@ -43,22 +43,28 @@ function readEffort(settings: Settings): Effort | undefined {
   const effort: string | undefined = readIfExists(file)?.trim();
   const known: string = Object.keys(EFFORTS).join(', ');
 
-  if (!isOptionalEffort(effort)) return fail(`${file} is not usable: it needs one of ${known}, as prepare saves it`);
+  if (!isOptionalEffort(effort)) fail(`${file} is not usable: it needs one of ${known}, as prepare saves it`);
 
   return effort;
+}
+
+function isSaved(text: string | null): text is string {
+  const saved: boolean = text !== null;
+
+  return saved;
 }
 
 function readSubagents(settings: Settings): SubagentSetting[] {
   const file: string = join(settings.metaDir, SUBAGENTS_FILE);
   const saved: string | null = readIfExists(file);
-  const subagents: unknown = saved === null ? [] : parseJson(saved);
+  const subagents: unknown = isSaved(saved) ? parseJson(saved) : [];
 
-  if (!isListOf(subagents, isSubagentSetting)) return fail(`${file} is not usable: it needs a list of subagents, each with a name, as prepare saves them`);
+  if (!isListOf(subagents, isSubagentSetting)) fail(`${file} is not usable: it needs a list of subagents, each with a name, as prepare saves them`);
 
   return subagents;
 }
 
-/** What forge names for this run, as prepare saved it. `settings.llmModel` is already the worker's model. */
+// NOTE: `settings.llmModel` is already the worker's model, as forge or the deployment names it
 export function readNamedModels(settings: Settings): NamedModels {
   const effort: Effort | undefined = readEffort(settings);
   const subagents: SubagentSetting[] = readSubagents(settings);
@@ -73,19 +79,17 @@ export function hasSubagents({ subagents }: NamedModels | RunModels): boolean {
   return some;
 }
 
-/** Each model of the run once, the worker's first. */
 export function modelNames({ worker, subagents }: NamedModels | RunModels): string[] {
-  const names: Set<string> = new Set([worker.model, ...subagents.map(({ model }) => model ?? worker.model)]);
-  const listed: string[] = [...names];
+  const names: string[] = [worker.model, ...subagents.map(({ model }) => model ?? worker.model)];
+  const listed: string[] = [...new Set(names)];
 
   return listed;
 }
 
-/** The efforts the run uses with one model, each once. */
 export function effortsOf({ worker, subagents }: RunModels, model: string): string[] {
   const agents: AgentModel[] = [worker, ...subagents].filter((agent) => agent.model === model);
-  const efforts: Set<string> = new Set(agents.flatMap(({ effort }) => (effort ? [effort] : [])));
-  const listed: string[] = [...efforts];
+  const efforts: string[] = agents.flatMap(({ effort }) => (effort ? [effort] : []));
+  const listed: string[] = [...new Set(efforts)];
 
   return listed;
 }
@@ -99,11 +103,7 @@ function resolveSubagent({ name, model, effort }: SubagentSetting, worker: Agent
   return subagent;
 }
 
-/**
- * Decides the model and the effort of every agent of the run. `deploymentEffort` is the one of
- * LLM_MODEL_OPTIONS. In a run with subagents it is the worker's when forge names none; without
- * subagents it stays in the model's options, where it reaches the worker as it is.
- */
+// NOTE: without subagents the deployment's effort stays in the model's options, where it reaches the worker as it is
 export function resolveModels(named: NamedModels, deploymentEffort?: string): RunModels {
   if (!hasSubagents(named)) return { worker: named.worker, subagents: [] };
   const effort: string | undefined = named.worker.effort ?? deploymentEffort;
@@ -127,7 +127,6 @@ export function modelReference(provider: string, agent: AgentModel): string {
   return reference;
 }
 
-/** The models and efforts of the run, for its line in the log. */
 export function describeModels({ worker, subagents }: RunModels): string {
   const effort: string = worker.effort ? ` effort=${worker.effort}` : '';
   const listed: string = subagents.map((subagent) => `${subagent.name}=${withVariant(subagent)}`).join(' ');

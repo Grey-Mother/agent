@@ -92,6 +92,19 @@ export interface RunModels {
   subagents: SubagentModel[];
 }
 
+/** The models of a run, and the API of the gateway they use. */
+export interface DecidedModels {
+  models: RunModels;
+  // NOTE: what chooseApi gave: apiOf says which models use it. A run on an AI plan uses none
+  api: LlmApi;
+}
+
+/** A model's options with the effort taken out of them. */
+export interface SplitOptions {
+  options: Record<string, unknown>;
+  effort?: string;
+}
+
 // NOTE: what a run starts from, whether forge or the run's input ConfigMap gave it
 export interface RunStart {
   task: string;

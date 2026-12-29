@@ -1,10 +1,10 @@
-import { forgeInstructions, forgeReportAnswer, githubAppRoutes, mockServer, RUN_IDS, sandbox, streamingGateway, TICKET_ID } from './helpers.ts';
-import type { MockServer, ModelAnswer, Recorded, Sandbox } from './helpers.ts';
+import { artifactRoutes, forgeInstructions, forgeReportAnswer, githubAppRoutes, mockServer, RUN_IDS, sandbox, streamingGateway, TICKET_ID } from './helpers.ts';
+import type { Answer, MockServer, ModelAnswer, Recorded, Sandbox, StreamingGateway } from './helpers.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { after, afterEach, before, describe, it } from 'node:test';
 import type { SubagentSetting } from '../src/engine/types.ts';
-import { prepare } from '../src/engine/prepare.ts';
 import type { SpawnSyncReturns } from 'child_process';
+import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
 import { spawnSync } from 'child_process';
 import assert from 'assert/strict';
@@ -32,7 +32,6 @@ describe('The real OpenCode', () => {
   const POD_CONFIG: string = '/etc/opencode/opencode.json';
   const OPENAI_PACKAGE: string = '@opencode/ai/providers/openai-compatible';
   const environment: NodeJS.ProcessEnv = { ...process.env };
-
   const wanted: string = /^ARG OPENCODE_VERSION=(.+)$/m.exec(readFileSync(DOCKERFILE, 'utf8'))?.[1] ?? '';
   const asked: SpawnSyncReturns<string> = spawnSync('opencode', ['--version'], { encoding: 'utf8' });
   const installed: string = /v?(\d+\.\d+\.\d+\S*)/.exec(asked.stdout ?? '')?.[1] ?? 'none';
@@ -42,15 +41,18 @@ describe('The real OpenCode', () => {
 
   let instructions: Record<string, unknown>;
   let subagents: SubagentSetting[];
-  let gateway: Pick<MockServer, 'url' | 'requests' | 'close'>;
+  let gateway: StreamingGateway;
   let github: MockServer;
   let forge: MockServer;
 
   const markerOf = (name: string): string => `PROMPT-FOR-${name}.`;
 
+  const isUser = ({ role }: { role: string }): boolean => role === 'user';
+  const isWorker = (agent: string): boolean => agent === 'worker';
+
   // NOTE: by the first message of the conversation, as the worker's later ones quote the prompts it gave
   function agentOf({ body }: Recorded): string {
-    const first: string = JSON.stringify(body.messages.find(({ role }: { role: string }) => role === 'user'));
+    const first: string = JSON.stringify(body.messages.find(isUser));
     const name: string | undefined = subagents.find((subagent) => first.includes(markerOf(subagent.name)))?.name;
     const agent: string = name ?? (first.includes(TASK) ? 'worker' : 'unknown');
 
@@ -59,23 +61,31 @@ describe('The real OpenCode', () => {
 
   function answerOf(request: Recorded): ModelAnswer {
     const started: boolean = JSON.stringify(request.body.messages).includes(markerOf(subagents[0]?.name ?? ''));
-    if (agentOf(request) !== 'worker' || started) return { text: 'Done.' };
+    const agent: string = agentOf(request);
+    if (!isWorker(agent) || started) return { text: 'Done.' };
     const calls: ModelAnswer['calls'] = subagents.map(({ name }) => ({ name: 'subagent', input: { agent: name, description: 'A check', prompt: markerOf(name) } }));
 
     return { calls };
   }
 
-  // NOTE: what each agent sent, each different request once, so an agent with one entry sent the same in all of them
+  // NOTE: what one agent sent, each different request once, so an agent with one entry sent the same in all of them
+  function sentBy(agent: string): Sent[] {
+    const all: string[] = gateway.requests
+      .filter((request) => agentOf(request) === agent)
+      .map(({ path, body }) => JSON.stringify([path, body.model, body.output_config?.effort ?? body.reasoning_effort]));
+
+    const sent: Sent[] = [...new Set(all)].map((one) => {
+      const [path, model, effort]: [string, string, string | null] = JSON.parse(one);
+
+      return { path, model, effort: effort ?? undefined };
+    });
+
+    return sent;
+  }
+
   function sentByAgent(): Record<string, Sent[]> {
-    const sent: Record<string, Sent[]> = {};
-    for (const request of gateway.requests) {
-      const { path, body }: Recorded = request;
-      const agent: string = agentOf(request);
-      const one: Sent = { path, model: body.model, effort: body.output_config?.effort ?? body.reasoning_effort };
-      const earlier: Sent[] = sent[agent] ?? [];
-      const known: boolean = earlier.some((other) => JSON.stringify(other) === JSON.stringify(one));
-      sent[agent] = known ? earlier : [...earlier, one];
-    }
+    const agents: string[] = [...new Set(gateway.requests.map(agentOf))];
+    const sent: Record<string, Sent[]> = Object.fromEntries(agents.map((agent) => [agent, sentBy(agent)]));
 
     return sent;
   }
@@ -102,12 +112,11 @@ describe('The real OpenCode', () => {
     const catalog: object[] = [{ full_name: 'acme/orders', topics: [], default_branch: 'main', archived: false }];
     github = await mockServer(githubAppRoutes, ({ path }) => (path.startsWith('/installation/repositories') ? { body: { repositories: catalog } } : undefined));
     gateway = await streamingGateway([WORKER, SUB, OTHER], answerOf);
-    forge = await mockServer((request) => {
+    forge = await mockServer(artifactRoutes, (request) => {
       if (request.path === `${RUN_PATH}/instructions`) return { body: instructions };
-      if (request.path === '/v1/artifacts') return { status: 201, body: { id: 'artifact-saved' } };
-      if (request.path === RUN_PATH) return forgeReportAnswer(request);
+      const report: Answer | undefined = request.path === RUN_PATH ? forgeReportAnswer(request) : undefined;
 
-      return undefined;
+      return report;
     });
   });
 

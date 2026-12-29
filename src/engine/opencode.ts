@@ -10,8 +10,8 @@ import { fail, log } from './log.ts';
 import { isRecord, isText } from './output.ts';
 import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import type { AgentModel, LlmApi, LlmApiSetting, McpCount, PermissionRule, ReportEvent, RouteCheck, RouteState, RunModels, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
-import { effortsOf, hasSubagents, modelNames, modelReference } from './run-models.ts';
+import type { AgentModel, DecidedModels, LlmApi, LlmApiSetting, McpCount, NamedModels, PermissionRule, ReportEvent, RouteCheck, RouteState, RunModels, ScriptCall, SplitOptions, ToolPart, ToolState, Usage } from './types.ts';
+import { effortsOf, hasSubagents, modelNames, modelReference, readNamedModels, resolveModels } from './run-models.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
 const PROVIDER = 'gateway';
@@ -316,11 +316,6 @@ export function modelOptions(settings: Settings, api: LlmApi = 'openai', model: 
   return { ...options, compatibility: { cacheFormat: 'anthropic', ...compatibility } };
 }
 
-interface SplitOptions {
-  options: Record<string, unknown>;
-  effort?: string;
-}
-
 /** Takes the effort out of a model's options, and returns both. */
 function splitEffort(options: Record<string, unknown>, api: LlmApi): SplitOptions {
   const name: string = EFFORT_SETTINGS[api];
@@ -334,12 +329,42 @@ function splitEffort(options: Record<string, unknown>, api: LlmApi): SplitOption
 }
 
 /** The effort LLM_MODEL_OPTIONS gives the worker, if any. `api` is the one chooseApi gave. */
-export function deploymentEffort(settings: Settings, api: LlmApi): string | undefined {
+function deploymentEffort(settings: Settings, api: LlmApi): string | undefined {
   const own: LlmApi = apiOf(settings, settings.llmModel, api);
   const options: Record<string, unknown> = modelOptions(settings, own);
   const { effort }: SplitOptions = splitEffort(options, own);
 
   return effort;
+}
+
+/** Decides the model and the effort of every agent of the run, and the API of the gateway. */
+export async function decideModels(settings: Settings, planToken: string): Promise<DecidedModels> {
+  const named: NamedModels = readNamedModels(settings);
+  if (planToken) {
+    // NOTE: a run on an AI plan does not use the gateway, so there is no route to check, and LLM_MODEL_OPTIONS are not for it
+    const models: RunModels = resolveModels(named);
+
+    return { models, api: 'openai' };
+  }
+
+  const names: string[] = modelNames(named);
+  const api: LlmApi = await chooseApi(settings, ROUTE_CHECK_RETRY_MS, names);
+  const effort: string | undefined = deploymentEffort(settings, api);
+  const models: RunModels = resolveModels(named, effort);
+
+  return { models, api };
+}
+
+// NOTE: each package ignores the other one's name for the effort, without an error, so a variant gets the name its model's API reads
+function withOwnEffort(variant: unknown, api: LlmApi): unknown {
+  if (!isRecord(variant) || !isRecord(variant.settings)) return variant;
+  const name: string = EFFORT_SETTINGS[api];
+  const { effort, reasoningEffort, ...others }: Record<string, unknown> = variant.settings;
+  const level: unknown = variant.settings[name] ?? effort ?? reasoningEffort;
+  if (!isText(level)) return variant;
+  const renamed: Record<string, unknown> = { ...variant, settings: { ...others, [name]: level } };
+
+  return renamed;
 }
 
 /**
@@ -348,14 +373,21 @@ export function deploymentEffort(settings: Settings, api: LlmApi): string | unde
  * effort, without an error. A variant of LLM_MODEL_OPTIONS wins over the one with the same id.
  */
 function withVariants(options: Record<string, unknown>, efforts: string[], api: LlmApi): Record<string, unknown> {
-  const given: unknown[] = variantsIn(options);
+  // NOTE: a model used without an effort keeps its options exactly as the deployment wrote them
+  if (!efforts.length) return options;
+  const given: unknown[] = variantsIn(options).map((variant) => withOwnEffort(variant, api));
   const ids: unknown[] = given.map((variant) => (isRecord(variant) ? variant.id : undefined));
   const missing: string[] = efforts.filter((effort) => !ids.includes(effort));
-  if (!missing.length) return options;
   const added: object[] = missing.map((effort) => ({ id: effort, settings: { [EFFORT_SETTINGS[api]]: effort } }));
   const extended: Record<string, unknown> = { ...options, variants: [...given, ...added] };
 
   return extended;
+}
+
+function isWorkerApi(settings: Settings, { worker }: RunModels, api: LlmApi, own: LlmApi): boolean {
+  const same: boolean = own === apiOf(settings, worker.model, api);
+
+  return same;
 }
 
 /** One model's entry in the provider of the gateway. */
@@ -367,8 +399,8 @@ function modelEntry(settings: Settings, models: RunModels, api: LlmApi, model: s
   const efforts: string[] = effortsOf(models, model);
   const extended: Record<string, unknown> = withVariants(options, efforts, own);
   // NOTE: the provider has the package of the worker's API
-  const differs: boolean = own !== apiOf(settings, models.worker.model, api);
-  const entry: Record<string, unknown> = { ...(differs && { package: PACKAGES[own] }), ...extended };
+  const inherited: boolean = isWorkerApi(settings, models, api, own);
+  const entry: Record<string, unknown> = { ...(!inherited && { package: PACKAGES[own] }), ...extended };
 
   return entry;
 }
@@ -395,6 +427,7 @@ function planProvider(models: RunModels): Record<string, unknown> {
 
     return [model, entry];
   });
+
   const provider: Record<string, unknown> = { models: Object.fromEntries(entries) };
 
   return provider;
@@ -406,6 +439,7 @@ function agentEntries(provider: string, models: RunModels): Record<string, unkno
     subagent.name,
     { description: `The agent ${subagent.name} of this run's instructions`, mode: 'subagent', model: modelReference(provider, subagent) },
   ]);
+
   const agents: Record<string, unknown> = Object.fromEntries(entries);
 
   return agents;
@@ -504,7 +538,6 @@ function onPlan(settings: Settings, config: OpenCodeConfig, models: RunModels): 
     shell: SHELL_FILE,
     ...(mcp && { mcp: { ...mcp, servers: withoutCodeMode(mcp.servers) } }),
     providers: { [PLAN_PROVIDER]: planProvider(models) },
-    ...(hasSubagents(models) && { agents: agentEntries(PLAN_PROVIDER, models) }),
     permissions: [...permissions, ...denied],
   };
 
@@ -521,6 +554,7 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
   mkdirSync(settings.opencodeSystemDir, { recursive: true });
   writeFileSync(join(userConfigDir(settings), 'opencode.json'), JSON.stringify({ $schema: 'https://opencode.ai/config.json', update: 'disable' }, null, 2));
   const mcpServers: Record<string, unknown> | undefined = readMcpServers(settings, env);
+  const provider: string = planToken ? PLAN_PROVIDER : PROVIDER;
   const config: OpenCodeConfig = {
     $schema: 'https://opencode.ai/config.json',
     model: `${PROVIDER}/${settings.llmModel}`,
@@ -528,7 +562,7 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
     // NOTE: a server's own timeout wins over this one
     ...(mcpServers && { mcp: { timeout: { execution: MCP_EXECUTION_TIMEOUT_MS }, servers: mcpServers } }),
     providers: { [PROVIDER]: gatewayProvider(settings, models, api) },
-    ...(hasSubagents(models) && { agents: agentEntries(PROVIDER, models) }),
+    ...(hasSubagents(models) && { agents: agentEntries(provider, models) }),
     permissions: [...baseRules(settings), ...typeRules],
   };
   const written: OpenCodeConfig = planToken ? onPlan(settings, config, models) : config;
@@ -540,9 +574,15 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
   return names;
 }
 
+function isSeveral(names: string[]): boolean {
+  const several: boolean = names.length > 1;
+
+  return several;
+}
+
 function describeMissing(missing: string[]): string {
   const names: string = missing.map((model) => `'${model}'`).join(', ');
-  const text: string = missing.length > 1 ? `models ${names} are` : `model ${names} is`;
+  const text: string = isSeveral(missing) ? `models ${names} are` : `model ${names} is`;
 
   return text;
 }
@@ -936,8 +976,9 @@ export function runOpenCode(settings: Settings, worker: AgentModel, prompt: stri
   const stderrFile: string = join(settings.outDir, 'opencode.log');
   const stderrFd = openSync(stderrFile, 'w');
   // NOTE: the effort goes here, as OpenCode drops one in the config's own model
-  const model: string = modelReference(planToken ? PLAN_PROVIDER : PROVIDER, worker);
-  const args = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', model, '--title', settings.runId, prompt];
+  const provider: string = planToken ? PLAN_PROVIDER : PROVIDER;
+  const model: string = modelReference(provider, worker);
+  const args: string[] = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', model, '--title', settings.runId, prompt];
 
   return new Promise((resolve, reject) => {
     // Its own process group, so the timeout stops OpenCode together with everything it started.

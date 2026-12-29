@@ -1,8 +1,9 @@
-import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, messagesRoutes, mockServer, runFake, RUN_IDS, sandbox, TICKET_ID } from './helpers.ts';
+import { artifactRoutes, captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, isMessages, isReport, messagesRoutes } from './helpers.ts';
 import type { AgentModel, NamedModels, RunModels, SubagentSetting } from '../src/engine/types.ts';
-import type { Ended, MockServer, Recorded, Sandbox } from './helpers.ts';
+import { mockServer, offers, runFake, RUN_IDS, sandbox, TICKET_ID } from './helpers.ts';
+import type { Answer, Ended, MockServer, Recorded, Sandbox } from './helpers.ts';
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { describeModels, resolveModels } from '../src/engine/run-models.ts';
-import { after, before, beforeEach, describe, it } from 'node:test';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
@@ -21,8 +22,10 @@ describe('The models of a run', () => {
   let github: MockServer;
   let forge: MockServer;
   let box: Sandbox;
+  // NOTE: false for a gateway without the Anthropic Messages API
+  let servesMessages: boolean;
 
-  const lastReport = (): Recorded['body'] => forge.requests.findLast(({ method }) => method === 'PATCH')?.body;
+  const lastReport = (): Recorded['body'] => forge.requests.findLast(isReport)?.body;
   const metaFile = (name: string): string => join(box.dir, 'meta', name);
 
   function readMeta(name: string): string | null {
@@ -39,16 +42,16 @@ describe('The models of a run', () => {
   }
 
   before(async () => {
+    const offered: (request: Recorded) => Answer | undefined = offers([WORKER, SUB, OTHER]);
     const catalog: object[] = [{ full_name: 'acme/orders', topics: [], default_branch: 'main', archived: false }];
     github = await mockServer(githubAppRoutes, ({ path }) => (path.startsWith('/installation/repositories') ? { body: { repositories: catalog } } : undefined));
-    gateway = await mockServer(messagesRoutes, ({ path }) => (path === '/v1/models' ? { body: { data: [WORKER, SUB, OTHER].map((id) => ({ id })) } } : undefined));
-    forge = await mockServer((request) => {
+    gateway = await mockServer(offered, (request) => (servesMessages ? messagesRoutes(request) : undefined));
+    forge = await mockServer(artifactRoutes, (request) => {
       if (request.path === `${RUN_PATH}/instructions`) return { body: instructions };
       if (request.path === `${RUN_PATH}/ai-credentials/claude`) return { body: { token: 'sk-ant-oat01-made-up-for-tests' } };
-      if (request.path === '/v1/artifacts') return { status: 201, body: { id: 'artifact-saved' } };
-      if (request.path === RUN_PATH) return forgeReportAnswer(request);
+      const report: Answer | undefined = request.path === RUN_PATH ? forgeReportAnswer(request) : undefined;
 
-      return undefined;
+      return report;
     });
   });
 
@@ -56,8 +59,13 @@ describe('The models of a run', () => {
     forge.requests.length = 0;
     github.requests.length = 0;
     gateway.requests.length = 0;
+    servesMessages = true;
     instructions = forgeInstructions(TASK);
     box = createBox();
+  });
+
+  afterEach(() => {
+    delete process.env.FAKE_OPENCODE_STARTS;
   });
 
   after(async () => {
@@ -82,7 +90,7 @@ describe('The models of a run', () => {
         await prepare(box.settings());
 
         const saved: string | null = readMeta('subagents.json');
-        const listed: SubagentSetting[] | null = saved === null ? null : JSON.parse(saved);
+        const listed: SubagentSetting[] | null = saved ? JSON.parse(saved) : null;
 
         assert.deepEqual([readMeta('model'), readMeta('effort'), listed], [WORKER, effort, subagents]);
       });
@@ -212,7 +220,6 @@ describe('The models of a run', () => {
       it(`registers every model with the efforts it is used with, and every subagent with its model: ${api}`, async () => {
         const subagents: object[] = [{ name: 'a', model: SUB, effort: 'low' }, { name: 'b', model: SUB, effort: 'max' }, { name: 'c', model: OTHER }, { name: 'd', effort: 'low' }, { name: 'e' }, { name: 'f', model: WORKER }];
         const variant = (id: string): object => ({ id, settings: { [setting]: id } });
-
         const { models, agents, model, line }: Started = await start({ effort: 'high', subagents }, { LLM_API: api });
         const variants: (object[] | undefined)[] = [WORKER, SUB, OTHER].map((name) => models[name]?.variants);
 
@@ -226,6 +233,7 @@ describe('The models of a run', () => {
           e: agent('e', `gateway/${WORKER}#high`),
           f: agent('f', `gateway/${WORKER}`),
         });
+
         assert.equal(model, `gateway/${WORKER}#high`);
         assert.match(line, /^\[agent\] type=plan model=claude-worker effort=high subagents=\[a=claude-sub#low b=claude-sub#max c=other-model d=claude-worker#low e=claude-worker#high f=claude-worker\] skills=\[.*\]$/);
       });
@@ -248,7 +256,6 @@ describe('The models of a run', () => {
     for (const { api, setting } of [{ api: 'anthropic', setting: 'effort' }, { api: 'openai', setting: 'reasoningEffort' }]) {
       it(`takes the deployment's effort out of every model, and makes it the worker's: ${api}`, async () => {
         const options: Record<string, string> = deployed({ limit: { context: 1 }, settings: { reasoningEffort: 'medium', timeout: 5 } });
-
         const { models, agents, model }: Started = await start({ subagents: [{ name: 'a', model: OTHER }, { name: 'b' }] }, { LLM_API: api, ...options });
 
         assert.deepEqual(models[OTHER], { limit: { context: 1 }, settings: { timeout: 5 } });
@@ -267,20 +274,27 @@ describe('The models of a run', () => {
 
     it('keeps the variants of the deployment, which win over its own with the same id', async () => {
       const variants: object[] = [{ id: 'fast', settings: { speed: 'fast' } }, { id: 'low', settings: { effort: 'low', budget: 1 } }];
-
       const { models }: Started = await start({ effort: 'high', subagents: [{ name: 'a', effort: 'low' }] }, deployed({ variants }));
 
       assert.deepEqual(models, { [WORKER]: { variants: [...variants, { id: 'high', settings: { effort: 'high' } }] } });
     });
 
+    it('names the effort of the deployment\'s variants as each model\'s API reads it', async () => {
+      const variants: object[] = [{ id: 'high', settings: { reasoningEffort: 'high', budget: 1 } }, { id: 'low', settings: { effort: 'low' } }];
+      const { models }: Started = await start({ effort: 'high', subagents: [{ name: 'a', model: OTHER, effort: 'low' }] }, { LLM_API: 'auto', ...deployed({ variants }) });
+
+      assert.deepEqual(models[WORKER]?.variants, [{ id: 'high', settings: { effort: 'high', budget: 1 } }, { id: 'low', settings: { effort: 'low' } }]);
+      assert.deepEqual(models[OTHER]?.variants, [{ id: 'high', settings: { reasoningEffort: 'high', budget: 1 } }, { id: 'low', settings: { reasoningEffort: 'low' } }]);
+    });
+
     it('does the same on an AI plan, without the deployment\'s options and without the gateway', async () => {
       const env: Record<string, string> = { RUN_CODE, ...deployed({ limit: { context: 1 }, settings: { reasoningEffort: 'medium' } }) };
-
-      const { models, agents, model }: Started = await start({ effort: 'high', subagents: [{ name: 'a', model: SUB, effort: 'low' }, { name: 'b', model: SUB }, { name: 'c' }] }, env);
+      const { models, agents, model, line }: Started = await start({ effort: 'high', subagents: [{ name: 'a', model: SUB, effort: 'low' }, { name: 'b', model: SUB }, { name: 'c' }] }, env);
 
       assert.deepEqual(models, { [WORKER]: { variants: [{ id: 'high', settings: { effort: 'high' } }] }, [SUB]: { variants: [{ id: 'low', settings: { effort: 'low' } }] } });
       assert.deepEqual(agents, { a: agent('a', `claude-agent/${SUB}#low`), b: agent('b', `claude-agent/${SUB}`), c: agent('c', `claude-agent/${WORKER}#high`) });
       assert.deepEqual([model, gateway.requests.length], [`claude-agent/${WORKER}#high`, 0]);
+      assert.match(line, /^\[agent\] type=plan model=claude-worker effort=high subagents=\[a=claude-sub#low b=claude-sub c=claude-worker#high\] skills=\[.*\]$/);
     });
 
     it('does not make the deployment\'s effort the worker\'s on an AI plan', async () => {
@@ -309,7 +323,7 @@ describe('The models of a run', () => {
       const OPENAI: string = '@opencode/ai/providers/openai-compatible';
       const ANTHROPIC: string = '@opencode/ai/providers/anthropic';
       const url = (): string => `${gateway.url}/v1/messages`;
-      const routeChecks = (): number => gateway.requests.filter(({ path }) => path === '/v1/messages').length;
+      const routeChecks = (): number => gateway.requests.filter(isMessages).length;
       const packagesOf = (models: Record<string, Entry>): Record<string, string | undefined> => Object.fromEntries(Object.entries(models).map(([name, entry]) => [name, entry.package]));
       const apiLines = (log: string): string[] => log.split('\n').filter((line) => line.startsWith('[agent] LLM API:'));
 
@@ -321,12 +335,12 @@ describe('The models of a run', () => {
           [OTHER]: { package: OPENAI, variants: [{ id: 'low', settings: { reasoningEffort: 'low' } }] },
           [SUB]: {},
         });
+
         assert.deepEqual([routeChecks(), apiLines(log)], [1, [`[agent] LLM API: Anthropic Messages (${url()})`, `[agent] LLM API: OpenAI-compatible for ${OTHER}`]]);
       });
 
       it('auto: a worker on another model with Claude subagents checks the route once', async () => {
         const subagents: object[] = [{ name: 'a', model: SUB, effort: 'low' }, { name: 'b', model: 'claude-worker' }];
-
         const { models, model }: Started = await start({ model: OTHER, subagents }, { LLM_API: 'auto', ...deployed({ settings: { reasoningEffort: 'medium' } }) });
 
         assert.deepEqual(models, {
@@ -334,6 +348,7 @@ describe('The models of a run', () => {
           [SUB]: { package: ANTHROPIC, variants: [{ id: 'low', settings: { effort: 'low' } }] },
           [WORKER]: { package: ANTHROPIC },
         });
+
         assert.deepEqual([model, routeChecks()], [`gateway/${OTHER}#medium`, 1]);
       });
 
@@ -341,6 +356,24 @@ describe('The models of a run', () => {
         const { models, log }: Started = await start({ model: OTHER, subagents: [{ name: 'a', effort: 'low' }] }, { LLM_API: 'auto' });
 
         assert.deepEqual([packagesOf(models), routeChecks(), apiLines(log)], [{ [OTHER]: undefined }, 0, []]);
+      });
+
+      it('auto: request fields of the deployment keep every model on the OpenAI-compatible API, also when only a subagent is on Claude', async () => {
+        const body: object = { reasoning_effort: 'low' };
+        const { models, log }: Started = await start({ model: OTHER, subagents: [{ name: 'a', model: SUB }] }, { LLM_API: 'auto', ...deployed({ body }) });
+        const [line = '']: string[] = apiLines(log);
+
+        assert.deepEqual(models, { [OTHER]: { body }, [SUB]: { body, compatibility: { cacheFormat: 'anthropic' } } });
+        assert.deepEqual([routeChecks(), apiLines(log).length], [0, 1]);
+        assert.ok(line.includes('LLM_MODEL_OPTIONS holds request fields (body)'), line);
+      });
+
+      it('auto: a gateway without the Anthropic Messages API serves every model over the other one', async () => {
+        servesMessages = false;
+        const { models, log }: Started = await start({ model: OTHER, subagents: [{ name: 'a', model: SUB, effort: 'low' }] }, { LLM_API: 'auto' });
+
+        assert.deepEqual(models, { [OTHER]: {}, [SUB]: { compatibility: { cacheFormat: 'anthropic' }, variants: [{ id: 'low', settings: { reasoningEffort: 'low' } }] } });
+        assert.deepEqual([routeChecks(), apiLines(log).length], [1, 1]);
       });
 
       it('an API the deployment names is the one of every model', async () => {
@@ -369,7 +402,6 @@ describe('The models of a run', () => {
 
         await assert.rejects(run(box.settings()), { message });
 
-        delete process.env.FAKE_OPENCODE_STARTS;
         assert.deepEqual([lastReport().status, lastReport().error, existsSync(record)], ['failed', message, false]);
       });
     }
