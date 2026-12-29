@@ -9,16 +9,17 @@ import { hideSecrets, hideSecretsIn, planProblemOf } from './ai-plan.ts';
 import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
-import { cacheWarning, childEnv, chooseApi, installPromptAndSkills, logMcp, mcpSecrets, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
+import { cacheWarning, childEnv, chooseApi, deploymentEffort, installPromptAndSkills, logMcp, mcpSecrets, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, parseJson, printOutputDocument, readIfExists, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, postEvents, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
+import { describeModels, readNamedModels, resolveModels } from './run-models.ts';
 import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
-import type { AgentResult, AgentType, LlmApi, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
+import type { AgentResult, AgentType, LlmApi, NamedModels, OutputDocument, ReportEvent, RunArtifact, RunContext, RunModels, RunTicket, TicketArtifact } from './types.ts';
 
 function isTicketArtifact(value: unknown): value is TicketArtifact {
   const artifact: boolean = isRecord(value) && isArtifactType(value.type) && isText(value.name) && isText(value.file);
@@ -123,6 +124,23 @@ function isUndelivered(checked: AgentResult | null): boolean {
   return undelivered;
 }
 
+interface Decided {
+  models: RunModels;
+  // NOTE: the API of the gateway; a run on an AI plan does not use it
+  api: LlmApi;
+}
+
+async function decideModels(settings: Settings, planToken: string): Promise<Decided> {
+  const named: NamedModels = readNamedModels(settings);
+  // NOTE: a run on an AI plan does not use the gateway, so there is no route to check, and LLM_MODEL_OPTIONS are not for it
+  if (planToken) return { models: resolveModels(named), api: 'openai' };
+  const api: LlmApi = await chooseApi(settings);
+  const effort: string | undefined = deploymentEffort(settings, api);
+  const models: RunModels = resolveModels(named, effort);
+
+  return { models, api };
+}
+
 interface Outcome {
   status: OutputDocument['status'];
   error?: string;
@@ -147,11 +165,9 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
 
   await configureGit(settings, env);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  // NOTE: a run on an AI plan does not use the gateway, so there is no route to check
-  let api: LlmApi = 'openai';
-  if (!planToken) api = await chooseApi(settings);
-  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, api);
-  log(`type=${settings.agentType} model=${settings.llmModel} skills=[${skills.join(' ')}]`);
+  const { models, api }: Decided = await decideModels(settings, planToken);
+  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, models, api);
+  log(`type=${settings.agentType} ${describeModels(models)} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, the facts of this run, and the request to say what it does. Standing rules live in the system prompt.
   const note: string = artifactsNote(ctx.ticket.artifacts);
@@ -163,7 +179,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
-  const run = await runOpenCode(settings, prompt, opencodeEnv, mcpServers, planToken, secrets, report);
+  const run = await runOpenCode(settings, models.worker, prompt, opencodeEnv, mcpServers, planToken, secrets, report);
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);

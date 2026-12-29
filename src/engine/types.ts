@@ -69,6 +69,29 @@ export interface SubagentSetting {
   effort?: Effort;
 }
 
+/** One agent's model and effort. A left-out effort means that none is sent, so the model's own default applies. */
+export interface AgentModel {
+  model: string;
+  // NOTE: text, as the effort of LLM_MODEL_OPTIONS can be a level forge does not know
+  effort?: string;
+}
+
+export interface SubagentModel extends AgentModel {
+  name: string;
+}
+
+/** The models of a run as forge and the deployment name them. */
+export interface NamedModels {
+  worker: AgentModel;
+  subagents: SubagentSetting[];
+}
+
+/** The same, with the model and the effort of every subagent decided. */
+export interface RunModels {
+  worker: AgentModel;
+  subagents: SubagentModel[];
+}
+
 // NOTE: what a run starts from, whether forge or the run's input ConfigMap gave it
 export interface RunStart {
   task: string;
