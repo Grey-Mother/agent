@@ -541,7 +541,8 @@ describe('plan: the parts a plan proposes', () => {
     await runPlan({ ...PLAN, parts: [PART] }, {});
 
     const { status, result }: Recorded['body'] = forge.requests.at(-1)?.body;
-    assert.deepEqual(calls().slice(-2), ['POST /v1/artifacts', `PATCH ${RUN_PATH} succeeded`]);
+    const lastCalls: string[] = calls().slice(-2);
+    assert.deepEqual(lastCalls, ['POST /v1/artifacts', `PATCH ${RUN_PATH} succeeded`]);
     assert.deepEqual({ status, result }, {
       status: 'succeeded',
       result: { title: 'Order status', repositories: ['acme/Orders'], parts: [{ ...PART, repositories: ['acme/Orders'] }], artifacts: [{ id: 'artifact-saved' }] },
@@ -558,10 +559,11 @@ describe('plan: the parts a plan proposes', () => {
   test('an empty list gives the result and the log of a plan without the field', async () => {
     const without: Ended = await runPlan(PLAN);
     const empty: Ended = await runPlan({ ...PLAN, parts: [] });
+    const listsTasks: boolean[] = [without.log.includes('Tasks:'), empty.log.includes('Tasks:')];
 
     assert.deepEqual(without.document.result, { title: 'Order status', repositories: ['acme/Orders'], artifacts: [ARTIFACT] });
     assert.deepEqual(empty.document.result, without.document.result);
-    assert.deepEqual([without.log.includes('Tasks:'), empty.log.includes('Tasks:')], [false, false]);
+    assert.deepEqual(listsTasks, [false, false]);
   });
 
   for (const { name, parts, error } of [
