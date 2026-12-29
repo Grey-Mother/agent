@@ -26,6 +26,10 @@ Use these sections:
 - `## Current state`: what you found, with repository and file paths.
 - `## Design`: the solution. Include the contracts between services (HTTP endpoints, events,
   shared types) in full.
+- `## UI changes`: "None" when the work changes nothing people see in a browser. Otherwise a table
+  with the columns Repository, Screen, State, How to reach it, Sizes: the screens the build agent
+  captures before and after. At most 3 rows, the ones that show the change best. Sizes are
+  desktop (1440x900) and phone (390x844); list both unless one cannot apply.
 - `## Changes per repository`: one `### <org>/<repo>` subsection for each repository to
   change: what to add or change, in which files or modules, and which tests.
 - `## Order of work`: which repository's change must be merged and deployed first, and why.

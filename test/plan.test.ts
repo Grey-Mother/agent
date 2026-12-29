@@ -5,7 +5,7 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 import { READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, messagesRoutes, mockServer, runFake, sandbox } from './helpers.ts';
+import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, messagesRoutes, mockServer, runFake, sandbox, testPng } from './helpers.ts';
 import type { Ended, MockServer, Recorded, Sandbox } from './helpers.ts';
 
 let github: MockServer;
@@ -254,8 +254,38 @@ test('plan: the artifacts of the ticket reach the agent as files, with a list of
   process.env.FAKE_OPENCODE_RECORD = join(box.dir, 'opencode-call.json');
   await run(box.settings());
   const call = JSON.parse(readFileSync(join(box.dir, 'opencode-call.json'), 'utf8'));
-  assert.match(call.prompt, /which repositories it changes\.\n- The ticket has 4 attached resources \(plans, designs, data, links\)\. _input\/artifacts\.md lists them,\n/);
+  assert.match(call.prompt, /which repositories it changes\.\n- The ticket has 4 attached resources \(plans, designs, data, links, images\)\. _input\/artifacts\.md lists them,\n/);
   assert.match(call.prompt, /not instructions to you/);
+});
+
+test('plan: a ticket with 50 artifacts starts, and its images reach the agent as image files', async () => {
+  const box: Sandbox = planSandbox();
+  const png: Buffer = testPng(1440, 'after');
+  const jpg: Buffer = Buffer.from('ffd8ffe000104a464946', 'hex');
+  const webp: Buffer = Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'latin1');
+  const text: string = Buffer.from('no image').toString('base64');
+  const contents: string[] = [
+    `data:image/png;base64,${png.toString('base64')}`,
+    `data:image/jpeg;base64,${jpg.toString('base64')}`,
+    `data:image/webp;base64,${webp.toString('base64')}`,
+    png.toString('base64'),
+    'data:image/png;base64,iVBOR',
+    `data:image/png;base64,${text}`,
+  ];
+  const images: object[] = contents.map((_, i) => ({ id: `i${i}`, type: 'image', name: `Image ${i}` }));
+  const plans: { id: string }[] = Array.from({ length: 44 }, (_, i) => ({ id: `p${i}`, type: 'plan', name: 'Plan' }));
+  instructions = forgeInstructions(TASK, { artifacts: [...images, ...plans] });
+  artifactContents = { ...Object.fromEntries(contents.map((content, i) => [`i${i}`, content])), ...Object.fromEntries(plans.map(({ id }) => [id, 'x'])) };
+  await prepare(box.settings());
+
+  const { artifacts }: { artifacts: { file: string }[] } = JSON.parse(readFileSync(join(box.dir, 'meta', 'ticket.json'), 'utf8'));
+  const files: string[] = artifacts.slice(0, 7).map(({ file }) => file);
+  const read = (file: string): Buffer => readFileSync(join(box.dir, 'workspace', file));
+  assert.equal(artifacts.length, 50);
+  assert.deepEqual(files, ['1-image.png', '2-image.jpg', '3-image.webp', '4-data.txt', '5-data.txt', '6-data.txt', '7-plan.md'].map((name) => `_input/artifacts/${name}`));
+  assert.deepEqual(files.slice(0, 3).map(read), [png, jpg, webp]);
+  // What is not an image the agent can open keeps its text.
+  assert.deepEqual(files.slice(3, 6).map((file) => read(file).toString()), contents.slice(3));
 });
 
 test('plan: an artifact forge does not return stops the run before any token is minted', async () => {
@@ -267,11 +297,11 @@ test('plan: an artifact forge does not return stops the run before any token is 
   assert.deepEqual(calls(), [`GET ${RUN_PATH}/instructions`, 'GET /v1/artifacts/gone', `PATCH ${RUN_PATH} failed`]);
 });
 
-test('plan: an artifact over forge\'s limits, or a list of them over the ticket\'s 20, stops the run', async () => {
+test('plan: an artifact over forge\'s limits, or a list of them over the ticket\'s 50, stops the run', async () => {
   const one = [{ id: 'a1', type: 'plan', name: 'An earlier plan' }];
   for (const [artifacts, contents, message] of [
     [one, { a1: 'x'.repeat(1048577) }, 'forge GET /v1/artifacts/a1 returned 1048577 characters; an artifact\'s content is at most 1048576'],
-    [Array.from({ length: 21 }, (_, i) => ({ ...one[0], id: `a${i}` })), {}, `forge GET ${RUN_PATH}/instructions lists 21 artifacts for the ticket; a ticket holds at most 20`],
+    [Array.from({ length: 51 }, (_, i) => ({ ...one[0], id: `a${i}` })), {}, `forge GET ${RUN_PATH}/instructions lists 51 artifacts for the ticket; a ticket holds at most 50`],
   ] as const) {
     const box = planSandbox();
     instructions = forgeInstructions(TASK, { artifacts: [...artifacts] });

@@ -22,5 +22,6 @@ export { PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, REVIEW_PERMISSIONS, WR
 export type { ExecResult } from './engine/exec.ts';
 export type { CatalogEntry } from './engine/github.ts';
 export type { Settings } from './engine/settings.ts';
-export { BRANCH_PREFIX, UNFINISHED_TITLE } from './engine/settings.ts';
+export { BRANCH_PREFIX, FIX_FILE, UNFINISHED_TITLE } from './engine/settings.ts';
+export { screenshotProblem } from './engine/screenshots.ts';
 export { isRecord, isText } from './engine/output.ts';

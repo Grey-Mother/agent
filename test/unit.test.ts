@@ -449,6 +449,8 @@ test('settings: defaults for github.com and for GitHub Enterprise, and input che
   assert.equal(settings.timeoutSeconds, 2700);
   assert.equal(settings.saveTimeoutSeconds, 60);
   assert.throws(() => loadSettings({ ...base, SAVE_TIMEOUT: '0' }), /SAVE_TIMEOUT must be a positive number of seconds/);
+  assert.equal(settings.screenshotsTimeoutSeconds, 60);
+  assert.throws(() => loadSettings({ ...base, SCREENSHOTS_TIMEOUT: '0' }), /SCREENSHOTS_TIMEOUT must be a positive number of seconds/);
   // A run that is given no model uses the default; forge's instructions can still name another.
   assert.equal(settings.llmModel, 'claude-opus-5-6');
   assert.equal(loadSettings({ ...base, LLM_MODEL: 'claude-sonnet-5-5' }).llmModel, 'claude-sonnet-5-5');

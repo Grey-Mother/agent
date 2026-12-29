@@ -10,8 +10,9 @@
 //                  Continued build: an earlier build of the ticket stopped, and its work is on the branch
 //                  agent/<ticket-id>. This run starts from it in each repository that has it.
 //   Output:        result = { branch, pull_requests: [{ repository, number, url }], unpublished: [...] }
+//                  The engine adds the screenshots of a UI change (docs/screenshots.md).
 //                  NOTE: forge refuses a report whose pull request has any other field.
-import { BRANCH_PREFIX, PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, UNFINISHED_TITLE, WRITE_PERMISSIONS } from '../../src/index.ts';
+import { BRANCH_PREFIX, FIX_FILE, PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, UNFINISHED_TITLE, WRITE_PERMISSIONS, screenshotProblem } from '../../src/index.ts';
 import type { AgentType, CloneRequest, ExecResult, PrepareContext, RepoRecord, RunContext, Settings, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
 
 // NOTE: a pull request as the run reports it; forge's contract fixes these three fields
@@ -69,8 +70,6 @@ interface OpenPullRequest extends ListedPullRequest {
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
-// NOTE: prepare's decision on fix mode, where the agent container reads it and the model cannot change it
-const FIX_FILE: string = 'fix-pull-requests.json';
 // NOTE: for a build that starts from earlier work, after the lines that list it
 const CONTINUE_LINES: readonly string[] = [
   '- Do not start over. In each repository with earlier work (<base> is the branch its pull request goes into):',
@@ -415,6 +414,8 @@ async function pullRequestFor(ctx: RunContext, record: RepoRecord): Promise<Pull
 }
 
 const code: AgentType = {
+  screenshots: true,
+
   async prepare(ctx) {
     if (!ctx.task.trim()) ctx.fail('no task: the request gave none and the run\'s input has none');
     const { write: listed, read: reference } = validateRepositories(ctx);
@@ -501,6 +502,7 @@ const code: AgentType = {
         '  4. Post one comment on each pull request: for each finding, what you changed and the commit, or why',
         '     you did not change it. The next review checks it.',
         '       gh pr comment <url> --body-file /tmp/fixes.md',
+        '- When a fix changes what people see in a browser, take all the screens the plan\'s "UI changes" section lists again.',
         `- Push only to ${branches}.`,
         ...unfinishedLines(ctx),
       );
@@ -545,6 +547,8 @@ const code: AgentType = {
         // would go through .git/config, which the model can edit.
         problem = 'has commits that were not pushed';
       }
+      const leftBehind: string = await screenshotProblem(ctx, dir);
+      problem = [problem, leftBehind].filter(Boolean).join(' and ');
       // Reported, not enforced: a run may answer every finding without a change worth making.
       if (fix && !problem && head === r.baseSha) ctx.log(`WARNING: fix mode pushed nothing to ${r.repository}`);
       if (found && pr) {

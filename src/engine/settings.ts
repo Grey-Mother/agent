@@ -73,6 +73,8 @@ export interface Settings {
   // NOTE: has to fit between timeoutSeconds and the pod's limit
   /** Seconds the engine may take to push the work of a run that stopped, for all repositories together. */
   saveTimeoutSeconds: number;
+  /** Seconds the engine may take for the git and GitHub calls that publish a run's screenshots. */
+  screenshotsTimeoutSeconds: number;
 
   opencodeBin: string;
   /** System-level OpenCode config. It wins over any opencode.json inside a cloned repository. */
@@ -88,6 +90,8 @@ export const SYSTEM_PROMPT_FILE: string = 'system-prompt.md';
 export const MODEL_FILE: string = 'model';
 export const EFFORT_FILE: string = 'effort';
 export const SUBAGENTS_FILE: string = 'subagents.json';
+// NOTE: written by the code type only: the open pull requests its run fixes. The model cannot change it
+export const FIX_FILE: string = 'fix-pull-requests.json';
 
 // NOTE: the folder of every branch a run makes; the ticket's or the run's id follows
 export const BRANCH_PREFIX: string = 'agent/';
@@ -171,6 +175,9 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   const saveTimeoutSeconds: number = Number(get('SAVE_TIMEOUT', '60'));
   if (!Number.isFinite(saveTimeoutSeconds) || saveTimeoutSeconds <= 0) fail('SAVE_TIMEOUT must be a positive number of seconds');
 
+  const screenshotsTimeoutSeconds: number = Number(get('SCREENSHOTS_TIMEOUT', '60'));
+  if (!Number.isFinite(screenshotsTimeoutSeconds) || screenshotsTimeoutSeconds <= 0) fail('SCREENSHOTS_TIMEOUT must be a positive number of seconds');
+
   const workspace = get('WORKSPACE', '/workspace');
   const extraAgents = get('AGENT_TYPES_DIR');
   return {
@@ -206,6 +213,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     llmApi,
     timeoutSeconds,
     saveTimeoutSeconds,
+    screenshotsTimeoutSeconds,
     opencodeBin: get('OPENCODE_BIN', 'opencode'),
     opencodeSystemDir: get('OC_SYSTEM_DIR', '/etc/opencode'),
     gitAuthorName: get('GIT_AUTHOR_NAME', 'grey-mother-agent'),

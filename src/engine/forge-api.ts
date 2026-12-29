@@ -12,7 +12,7 @@
 // remembering to make them.
 import type { Effort, ForgeMcp, ForgeMcpServer, OutputDocument, RunArtifact, RunEvent, RunStatus, SubagentSetting, TicketPullRequest } from './types.ts';
 import { checkSubagentNames, isOptionalEffort, isOptionalModel, isSubagentSetting } from './run-models.ts';
-import { isListOf, isRecord, isSucceeded, isText, parseJson } from './output.ts';
+import { isListOf, isRecord, isSucceeded, isText, joinReasons, parseJson } from './output.ts';
 import type { Settings } from './settings.ts';
 import { Fatal, fail, log } from './log.ts';
 import { formsOf, hideSecrets } from './ai-plan.ts';
@@ -76,8 +76,8 @@ const REPORT_ATTEMPTS: number = 8;
 // NOTE: short, as the end of a run may wait for the last two of these
 const EVENTS_TIMEOUT_MS: number = 5_000;
 const ARTIFACTS_PATH: string = '/v1/artifacts';
-// NOTE: forge's limits: a ticket holds 20 artifacts, and an artifact's content is at most 1 MB
-const MAX_TICKET_ARTIFACTS: number = 20;
+// NOTE: forge's limits: a ticket holds 50 artifacts, and an artifact's content is at most 1 MB
+const MAX_TICKET_ARTIFACTS: number = 50;
 const MAX_ARTIFACT_CONTENT: number = 1048576;
 // NOTE: an id becomes part of a path, so it is one plain word; forge's ids are UUIDs
 const ARTIFACT_ID: RegExp = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -401,11 +401,12 @@ export async function fetchArtifactContent(settings: Settings, id: string): Prom
 
 // NOTE: the same content twice is two artifacts in forge, so a POST repeated after a lost answer leaves one that no ticket has
 async function createArtifact(settings: Settings, artifact: RunArtifact): Promise<SavedArtifact> {
-  const { type, name, content }: RunArtifact = artifact;
+  const { type, name, content, image }: RunArtifact = artifact;
+  const sent: RunArtifact = { type, name, content, ...(image && { image }) };
 
   log(`forge: POST ${ARTIFACTS_PATH} (${type}: ${JSON.stringify(name)}, ${content.length} characters)`);
 
-  const res: Response = await request(settings, 'POST', ARTIFACTS_PATH, { type, name, content }, AGENT_USER);
+  const res: Response = await request(settings, 'POST', ARTIFACTS_PATH, sent, AGENT_USER);
   const text: string = await res.text();
   const body: unknown = parseJson(text);
   const id: unknown = isRecord(body) ? body.id : undefined;
@@ -541,9 +542,29 @@ export function isMissed(run: ForgeRun | null): run is ForgeRun {
   return missed;
 }
 
-// NOTE: forge refuses a whole report whose artifacts do not fit the ticket's 20; without them the next run finds no plan, so a succeeded run is sent as incomplete
-async function resendWithoutArtifacts(settings: Settings, document: OutputDocument, refused: Response): Promise<Response> {
+// NOTE: without the plan it made, the next run finds none, so a succeeded run is sent as incomplete
+function withoutArtifacts(document: OutputDocument, error: string): OutputDocument {
   const { artifacts: unsaved, ...rest }: Record<string, unknown> = resultOf(document);
+  const status: RunStatus = isSucceeded(document.status) ? 'incomplete' : document.status;
+  const reason: string = joinReasons(document.error ?? '', error);
+  const without: OutputDocument = { ...document, status, error: reason, result: { ...rest, unsaved_artifacts: unsaved } };
+
+  return without;
+}
+
+// NOTE: no later run needs the screenshots, so the run keeps its status, and only result.screenshots says what happened
+function withoutScreenshots(document: OutputDocument, error: string): OutputDocument {
+  const { artifacts: unsaved, screenshots, ...rest }: Record<string, unknown> = resultOf(document);
+  const summary: Record<string, unknown> = isRecord(screenshots) ? screenshots : {};
+  const earlier: string = isText(summary.reason) ? summary.reason : '';
+  const reason: string = joinReasons(earlier, error);
+  const without: OutputDocument = { ...document, result: { ...rest, unsaved_artifacts: unsaved, screenshots: { ...summary, saved: 0, reason } } };
+
+  return without;
+}
+
+// NOTE: forge refuses a whole report whose artifacts do not fit the ticket's 50, so it is sent once more without them
+async function resendWithoutArtifacts(settings: Settings, document: OutputDocument, refused: Response, onlyScreenshots: boolean): Promise<Response> {
   const count: number = artifactsIn(document.result).length;
   const mayLackRoom: boolean = isConflict(refused) && Boolean(count);
 
@@ -551,11 +572,9 @@ async function resendWithoutArtifacts(settings: Settings, document: OutputDocume
 
   const why: string = await refusal(refused);
   const error: string = `forge did not attach the run's ${count} artifact(s) to the ticket (${why})`;
-  const status: RunStatus = isSucceeded(document.status) ? 'incomplete' : document.status;
-  const reason: string = document.error ? `${document.error}; ${error}` : error;
-  const without: OutputDocument = { ...document, status, error: reason, result: { ...rest, unsaved_artifacts: unsaved } };
+  const without: OutputDocument = onlyScreenshots ? withoutScreenshots(document, error) : withoutArtifacts(document, error);
 
-  log(`WARNING: ${error}; sending the report again without them, as ${status}`);
+  log(`WARNING: ${error}; sending the report again without them, as ${without.status}`);
 
   const res: Response = await patchRun(settings, without, REPORT_ATTEMPTS);
 
@@ -611,10 +630,10 @@ async function recordedRun(res: Response, document: OutputDocument): Promise<For
   return run;
 }
 
-// NOTE: the run is over; the answer says how forge recorded it, or null when it does not say
-export async function reportEnded(settings: Settings, document: OutputDocument): Promise<ForgeRun | null> {
+// NOTE: the run is over; the answer says how forge recorded it, or null when it does not say. `onlyScreenshots`: every artifact of the report is one
+export async function reportEnded(settings: Settings, document: OutputDocument, onlyScreenshots: boolean = false): Promise<ForgeRun | null> {
   const first: Response = await patchRun(settings, document, REPORT_ATTEMPTS);
-  const res: Response = await resendWithoutArtifacts(settings, document, first);
+  const res: Response = await resendWithoutArtifacts(settings, document, first, onlyScreenshots);
 
   if (isDocumentRefused(res)) await reportRefused(settings, document, res);
 

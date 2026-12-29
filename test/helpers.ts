@@ -150,12 +150,42 @@ function isArtifacts({ path }: Recorded): boolean {
   return artifacts;
 }
 
+function isImageArtifact({ type }: Record<string, unknown>): boolean {
+  const image: boolean = type === 'image';
+
+  return image;
+}
+
+// NOTE: why forge answers 400 to an artifact, or '' when it takes it: an image says what it shows, and nothing else does
+function artifactProblem(body: Record<string, unknown>): string {
+  if (!isImageArtifact(body)) return body.image === undefined ? '' : 'image is only for an artifact of type image';
+  if (!closed(body.image, IMAGE)) return 'image is not in the shape forge checks';
+  const problem: string = PNG_URL(body.content) ? '' : 'content is not a data URL of a PNG within the limit';
+
+  return problem;
+}
+
 /** Forge's answer to a saved artifact. */
 export function artifactRoutes(request: Recorded): Answer | undefined {
+  if (!isArtifacts(request)) return undefined;
   const id: string = randomUUID();
-  const answer: Answer | undefined = isArtifacts(request) ? { status: 201, body: { id } } : undefined;
+  const problem: string = artifactProblem(request.body);
+  const answer: Answer = problem ? { status: 400, body: { description: problem } } : { status: 201, body: { id } };
 
   return answer;
+}
+
+/** The start of a PNG of this width: all the engine reads of one. `text` makes its bytes differ from another's. */
+export function testPng(width: number, text: string, size: number = 0): Buffer {
+  const header: Buffer = Buffer.alloc(24);
+  header.write('89504e470d0a1a0a0000000d49484452', 'hex');
+  header.writeUInt32BE(width, 16);
+  header.writeUInt32BE(900, 20);
+  const start: Buffer = Buffer.concat([header, Buffer.from(text)]);
+  const rest: Buffer = Buffer.alloc(Math.max(0, size - start.length));
+  const png: Buffer = Buffer.concat([start, rest]);
+
+  return png;
 }
 
 // NOTE: the events of the Anthropic Messages API, one content block for the text or for each call
@@ -500,6 +530,9 @@ function closed(item: unknown, fields: Record<string, Check>): boolean {
 const ARTIFACT: Record<string, Check> = { id: isText };
 const REVIEW: Record<string, Check> = { repository: isText, number: isId, verdict: oneOf('approve', 'request_changes', 'comment') };
 const PULL_REQUEST: Record<string, Check> = { repository: isText, number: isId, url: matches(/^https:\/\//, Infinity) };
+// NOTE: what forge takes for an image: the shape of its `image` field and its content
+const IMAGE: Record<string, Check> = { stage: oneOf('before', 'after'), screen: matches(/\S/, 100), size: oneOf('desktop', 'tablet', 'mobile') };
+const PNG_URL: Check = matches(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/, 1048576);
 const REPOSITORY: Check = matches(/^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/, Infinity);
 const RISK: Record<string, Check> = { level: oneOf('R0', 'R1', 'R2', 'R3'), reason: isText };
 const STATUS: Check = oneOf('running', 'succeeded', 'incomplete', 'failed');
@@ -542,7 +575,7 @@ function resultProblem(status: unknown, result: unknown): string {
   };
   if (status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
   if (result.risk !== undefined && !closed(result.risk, RISK)) return 'result.risk is not in the shape forge checks';
-  return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST) || repositoriesProblem(result.repositories);
+  return list('artifacts', ARTIFACT, 50) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST) || repositoriesProblem(result.repositories);
 }
 
 // NOTE: forge's answer to a run report: 400 for one it refuses, else the run; `stored` is what forge records in place of the report's status

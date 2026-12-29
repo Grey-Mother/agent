@@ -38,10 +38,10 @@ interface Reported {
 }
 
 // NOTE: sends `sent` as the report that ends the run to a forge that answers with `route`
-async function report(sent: OutputDocument, route: Route): Promise<Reported> {
+async function report(sent: OutputDocument, route: Route, onlyScreenshots: boolean = false): Promise<Reported> {
   const forge: MockServer = await mockServer(route);
   const settings: Settings = sandbox('review', { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' }).settings();
-  const [outcome]: PromiseSettledResult<ForgeRun | null>[] = await Promise.allSettled([reportEnded(settings, sent)]);
+  const [outcome]: PromiseSettledResult<ForgeRun | null>[] = await Promise.allSettled([reportEnded(settings, sent, onlyScreenshots)]);
 
   await forge.close();
 
@@ -74,11 +74,11 @@ test('forge: a report forge takes returns the run as forge recorded it', async (
 
 test('forge: when the ticket has no room for the run\'s artifacts, the report is sent again without them, and not as a success', async () => {
   const sent = document({ reviews: [{ repository: 'acme/orders', number: 12, verdict: 'approve' }], missing: [], artifacts: [saved(1), saved(2)] });
-  // A ticket holds at most 20 artifacts. Forge refuses the whole report and leaves the run open.
+  // A ticket holds at most 50 artifacts. Forge refuses the whole report and leaves the run open.
   const { requests, recorded } = await report(sent, (request) =>
-    request.body.result.artifacts ? { status: 409, body: { description: 'Ticket has 20 artifacts' } } : forgeReportAnswer(request),
+    request.body.result.artifacts ? { status: 409, body: { description: 'Ticket has 50 artifacts' } } : forgeReportAnswer(request),
   );
-  const why = 'forge did not attach the run\'s 2 artifact(s) to the ticket (409: {"description":"Ticket has 20 artifacts"})';
+  const why = 'forge did not attach the run\'s 2 artifact(s) to the ticket (409: {"description":"Ticket has 50 artifacts"})';
   // What the run made is saved in forge but not on the ticket, where the next run looks for it: the work is not delivered.
   assert.deepEqual(recorded, { status: 'incomplete', error: why });
   assert.equal(requests.length, 2);
@@ -88,6 +88,21 @@ test('forge: when the ticket has no room for the run\'s artifacts, the report is
     status: 'incomplete',
     error: why,
     result: { reviews: [{ repository: 'acme/orders', number: 12, verdict: 'approve' }], missing: [], unsaved_artifacts: [saved(1), saved(2)] },
+  });
+});
+
+test('forge: when only screenshots have no room, the report is sent again without them and the run keeps its success', async () => {
+  const summary: Record<string, unknown> = { taken: 3, saved: 2, reason: 'phone: timed out' };
+  const sent: OutputDocument = document({ branch: 'agent/x', pull_requests: [], screenshots: summary, artifacts: [saved(1), saved(2)] });
+  const full: Route = (request) => (request.body.result.artifacts ? { status: 409, body: { description: 'Ticket has 50 artifacts' } } : forgeReportAnswer(request));
+  const { requests, recorded }: Reported = await report(sent, full, true);
+
+  const reason: string = 'phone: timed out; forge did not attach the run\'s 2 artifact(s) to the ticket (409: {"description":"Ticket has 50 artifacts"})';
+  assert.deepEqual(recorded, { status: 'succeeded' });
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1]?.body, {
+    ...sent,
+    result: { branch: 'agent/x', pull_requests: [], screenshots: { taken: 3, saved: 0, reason }, unsaved_artifacts: [saved(1), saved(2)] },
   });
 });
 

@@ -44,7 +44,7 @@ async function startFromForge(settings: Settings): Promise<RunStart> {
   const instructions: RunInstructions = await fetchInstructions(settings);
   const { task, model = '', effort, subagents = [], system_prompt: systemPrompt = '' }: RunInstructions = instructions;
   const { organization, repositories, pull_requests: pullRequests = [], artifacts: listed = [] }: InstructionsTicket = instructions.context.ticket;
-  // NOTE: all at once: fetchInstructions refused a list over forge's 20, and the answers keep the ticket's order
+  // NOTE: all at once: fetchInstructions refused a list over forge's 50, and the answers keep the ticket's order
   const reads: Promise<ArtifactContent>[] = listed.map((reference) => readArtifact(settings, reference));
   const artifacts: ArtifactContent[] = await Promise.all(reads);
   const ticket: RunStart['ticket'] = { ...(organization && { organization }), repositories, pull_requests: pullRequests };

@@ -197,7 +197,7 @@ test('review: with forge, the report that ends the run fits forge\'s contract', 
   assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.body.status}`), ['PATCH running', 'PATCH succeeded']);
   assert.deepEqual(ended, JSON.parse(JSON.stringify(document)));
   assert.deepEqual(ended.result.reviews, [{ repository: 'acme/orders', number: 12, verdict: 'request_changes' }]);
-  // A new review link every round would fill the ticket's 20 artifacts, so a review reports none.
+  // A new review link every round would fill the ticket's 50 artifacts, so a review reports none.
   assert.ok(!('artifacts' in ended.result));
   assert.equal(ended.result.details[0].review_url, 'https://github.com/acme/orders/pull/12#pullrequestreview-3');
   delete process.env.FAKE_REVIEW_FIELD;
