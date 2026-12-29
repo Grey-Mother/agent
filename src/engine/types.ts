@@ -59,6 +59,16 @@ export interface RunTicket {
   reference_repositories?: string[];
 }
 
+/** How much a model reasons, as forge names it. */
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** A subagent as forge names it. What it leaves out is decided by resolveModels. */
+export interface SubagentSetting {
+  name: string;
+  model?: string;
+  effort?: Effort;
+}
+
 // NOTE: what a run starts from, whether forge or the run's input ConfigMap gave it
 export interface RunStart {
   task: string;
@@ -66,6 +76,10 @@ export interface RunStart {
   systemPrompt: string;
   // NOTE: empty when the source names none: the run then keeps the model of its deployment
   model: string;
+  // NOTE: empty when the source names none: the run then keeps the effort of its deployment
+  effort: Effort | '';
+  // NOTE: the checks and advisors the worker can start; empty when the source names none
+  subagents: SubagentSetting[];
   ticket: Omit<RunTicket, 'artifacts'>;
   artifacts: ArtifactContent[];
 }

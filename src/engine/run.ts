@@ -2,7 +2,7 @@
 // The same code for every agent type; what differs comes from the type's hooks.
 // This container holds the short-lived GitHub token prepare minted, the LLM gateway key and, for a run on an AI plan, its token.
 // It never sees the GitHub App key.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentTypeDir, loadSpecificAgent } from './agent-type.ts';
 import { hideSecrets, hideSecretsIn, planProblemOf } from './ai-plan.ts';
@@ -10,7 +10,7 @@ import { credentialHelper, exec, gitTry } from './exec.ts';
 import { githubGet } from './github.ts';
 import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.ts';
 import { cacheWarning, childEnv, chooseApi, installPromptAndSkills, logMcp, mcpSecrets, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
-import { isArtifactType, isListOf, isRecord, isSucceeded, isText, printOutputDocument, readRepos, withArtifacts } from './output.ts';
+import { isArtifactType, isListOf, isRecord, isSucceeded, isText, parseJson, printOutputDocument, readIfExists, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, postEvents, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
@@ -19,10 +19,6 @@ import { NARRATION, RunEvents } from './run-events.ts';
 import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, LlmApi, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
-
-function readIfExists(file: string): string | null {
-  return existsSync(file) ? readFileSync(file, 'utf8') : null;
-}
 
 function isTicketArtifact(value: unknown): value is TicketArtifact {
   const artifact: boolean = isRecord(value) && isArtifactType(value.type) && isText(value.name) && isText(value.file);
@@ -38,17 +34,6 @@ function isRunTicket(value: unknown): value is RunTicket {
     isListOf(value.artifacts, isTicketArtifact);
 
   return ticket;
-}
-
-// NOTE: undefined for text that is not JSON, so the caller's message can name the file
-function parseJson(text: string): unknown {
-  try {
-    const value: unknown = JSON.parse(text);
-
-    return value;
-  } catch {
-    return undefined;
-  }
 }
 
 // NOTE: prepare saved the ticket; a run without one (a type that needs none) gets an empty ticket

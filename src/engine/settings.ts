@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fail } from './log.ts';
-import type { LlmApiSetting } from './types.ts';
+import type { Effort, LlmApiSetting } from './types.ts';
 
 export interface Settings {
   agentType: string;
@@ -26,7 +26,7 @@ export interface Settings {
   agentInputDir: string;
   /** Files the agent must produce. */
   agentOutputDir: string;
-  /** Written by prepare, read-only in the agent container: the task, the ticket, forge's system prompt and model. */
+  /** Written by prepare, read-only in the agent container: the task, the ticket, forge's system prompt, models and efforts. */
   metaDir: string;
   /** The agent container's own files: events, logs, output.json. */
   outDir: string;
@@ -84,6 +84,8 @@ export const TASK_FILE: string = 'task';
 export const TICKET_FILE: string = 'ticket.json';
 export const SYSTEM_PROMPT_FILE: string = 'system-prompt.md';
 export const MODEL_FILE: string = 'model';
+export const EFFORT_FILE: string = 'effort';
+export const SUBAGENTS_FILE: string = 'subagents.json';
 
 // NOTE: the folder of every branch a run makes; the ticket's or the run's id follows
 export const BRANCH_PREFIX: string = 'agent/';
@@ -102,6 +104,12 @@ export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const TICKET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 // NOTE: a model name goes into the Job's YAML, OpenCode's arguments and the log, so it is one plain word
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
+// NOTE: a subagent's name is a key of OpenCode's config and goes into the log, so it is one plain word
+export const SUBAGENT_NAME: RegExp = /^[A-Za-z][A-Za-z0-9_-]*$/;
+// NOTE: a Record, so an effort added to Effort stops this compiling until it is listed here
+export const EFFORTS: Record<Effort, true> = { low: true, medium: true, high: true, xhigh: true, max: true };
+// NOTE: OpenCode's own primary agents, then its own subagents: an entry with one of these names would change that agent
+export const OPENCODE_AGENTS: readonly string[] = ['build', 'plan', 'compaction', 'title', 'summary', 'general', 'explore'];
 // NOTE: a GitHub login in lower case: it names the organization's Secrets and ConfigMaps in the Job
 export const GITHUB_ORG = /^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$/;
 

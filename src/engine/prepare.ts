@@ -15,7 +15,7 @@ import { appLogin, mintToken, revokeToken } from './github-app.ts';
 import { catalogMarkdown, githubGet, listInstallationRepos } from './github.ts';
 import { errorMessage, fail, log } from './log.ts';
 import { isListOf, isRecord, isSucceeded, isText, parseOutputDocument, printOutputDocument, readRepos } from './output.ts';
-import { MODEL_FILE, SYSTEM_PROMPT_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
+import { EFFORT_FILE, MODEL_FILE, SUBAGENTS_FILE, SYSTEM_PROMPT_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import { checkForge, fetchArtifactContent, fetchInstructions, forgeEnabled, isTicketPullRequest, reportEnded } from './forge-api.ts';
 import type { ArtifactReference, InstructionsTicket, RunInstructions } from './forge-api.ts';
@@ -26,7 +26,7 @@ import type { Access, ArtifactContent, CloneRequest, OutputDocument, PrepareCont
 type StandIn = Pick<RunStart, 'ticket' | 'artifacts'>;
 
 const REPO_DIR = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-const EMPTY_START: RunStart = { task: '', systemPrompt: '', model: '', ticket: { repositories: [], pull_requests: [] }, artifacts: [] };
+const EMPTY_START: RunStart = { task: '', systemPrompt: '', model: '', effort: '', subagents: [], ticket: { repositories: [], pull_requests: [] }, artifacts: [] };
 
 function readTrimmed(file: string): string {
   return readFileSync(file, 'utf8').trim();
@@ -42,13 +42,13 @@ async function readArtifact(settings: Settings, { id, type, name }: ArtifactRefe
 // NOTE: forge decides everything a run starts from: the task, who the agent is, the model, and the ticket
 async function startFromForge(settings: Settings): Promise<RunStart> {
   const instructions: RunInstructions = await fetchInstructions(settings);
-  const { task, model = '', system_prompt: systemPrompt = '' }: RunInstructions = instructions;
+  const { task, model = '', effort, subagents = [], system_prompt: systemPrompt = '' }: RunInstructions = instructions;
   const { organization, repositories, pull_requests: pullRequests = [], artifacts: listed = [] }: InstructionsTicket = instructions.context.ticket;
   // NOTE: all at once: fetchInstructions refused a list over forge's 20, and the answers keep the ticket's order
   const reads: Promise<ArtifactContent>[] = listed.map((reference) => readArtifact(settings, reference));
   const artifacts: ArtifactContent[] = await Promise.all(reads);
   const ticket: RunStart['ticket'] = { ...(organization && { organization }), repositories, pull_requests: pullRequests };
-  const start: RunStart = { task, systemPrompt, model, ticket, artifacts };
+  const start: RunStart = { task, systemPrompt, model, effort: effort ?? '', subagents, ticket, artifacts };
 
   return start;
 }
@@ -207,9 +207,11 @@ function taskOf(settings: Settings, start: RunStart): string {
 }
 
 // NOTE: forge's system prompt replaces the agent type's own and the ConfigMap's, and its model the deployment's; without one the run keeps those
-function saveInstructions(settings: Settings, { systemPrompt, model }: RunStart): void {
+function saveInstructions(settings: Settings, { systemPrompt, model, effort, subagents }: RunStart): void {
   const promptFile: string = join(settings.metaDir, SYSTEM_PROMPT_FILE);
   const modelFile: string = join(settings.metaDir, MODEL_FILE);
+  const effortFile: string = join(settings.metaDir, EFFORT_FILE);
+  const subagentsFile: string = join(settings.metaDir, SUBAGENTS_FILE);
 
   if (systemPrompt.trim()) {
     writeFileSync(promptFile, systemPrompt);
@@ -220,9 +222,21 @@ function saveInstructions(settings: Settings, { systemPrompt, model }: RunStart)
     writeFileSync(modelFile, model);
     log(`model: ${model}, from forge's instructions`);
   }
+
+  if (effort) {
+    writeFileSync(effortFile, effort);
+    log(`effort: ${effort}, from forge's instructions`);
+  }
+
+  if (subagents.length) {
+    const saved: string = JSON.stringify(subagents, null, 2);
+    const names: string = subagents.map(({ name }) => name).join(', ');
+    writeFileSync(subagentsFile, saved);
+    log(`subagents: ${names}, from forge's instructions`);
+  }
 }
 
-// NOTE: writes what the agent container reads back (the task, the ticket, forge's system prompt and model) and the ticket's artifacts as files
+// NOTE: writes what the agent container reads back (the task, the ticket, forge's system prompt, models and efforts) and the ticket's artifacts as files
 function saveStart(settings: Settings, start: RunStart, task: string): RunTicket {
   const taskFile: string = join(settings.metaDir, TASK_FILE);
   const ticketFile: string = join(settings.metaDir, TICKET_FILE);
