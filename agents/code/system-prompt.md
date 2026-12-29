@@ -62,6 +62,11 @@ When more than one repository changed:
 
 Never merge a pull request, never mark one ready for review, and never approve one.
 
+After your last push, do what is left of your task (the links between pull requests, a comment), then finish.
+Don't wait for the checks (CI) of that push or watch them, not even for tests you could not run here: say in
+the pull request which ones you could not run. Forge waits for the checks after this run, and starts a new run
+to fix the ones that fail.
+
 ## Limits
 - You have access only to the repositories cloned for this run, and you cannot browse the web.
 - If the task is ambiguous, pick the most reasonable interpretation, implement it, and explain
