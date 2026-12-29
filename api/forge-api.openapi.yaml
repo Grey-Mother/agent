@@ -30,7 +30,7 @@ info:
     4. `POST  /v1/artifacts`: the agent container saves what the run made, such as a plan, with
        its whole content. Once for each thing, before the report that names it.
     5. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
-       status together with all outputs of the run. Forge checks five fields of its `result`
+       status together with all outputs of the run. Forge checks seven fields of its `result`
        (`repositories`, `artifacts`, `pull_requests`, `reviews`, `risk`), sets the ticket's
        repositories from a succeeded plan run's, and attaches the run's artifacts to the ticket.
        It answers with the run as it recorded it.
@@ -144,11 +144,12 @@ paths:
         `{"status": "running"}` when the work begins. The run's output document, whose status is
         `succeeded`, `incomplete` or `failed`, when the run is over.
 
-        Forge stores the whole document and checks five fields of its `result`, when the result
-        is an object and has them: `repositories`, `artifacts`, `pull_requests`, `reviews` and
-        `risk`. Each has a closed shape (see `ReportedRepositories`, `ReportedArtifact`,
-        `ReportedPullRequest`, `ReportedReview`, `ReportedRisk`): an item with a missing, wrong or
-        extra field makes forge answer 400 and leave the run open. The rest of the document
+        Forge stores the whole document and checks seven fields of its `result`, when the result
+        is an object and has them: `repositories`, `workflow_files`, `artifacts`, `pull_requests`,
+        `nothing_to_change`, `reviews` and `risk`. Each has a closed shape (see
+        `ReportedRepositories`, `ReportedWorkflowFile`, `ReportedArtifact`, `ReportedPullRequest`,
+        `ReportedNothingToChange`, `ReportedReview`, `ReportedRisk`): an item with a missing, wrong
+        or extra field makes forge answer 400 and leave the run open. The rest of the document
         belongs to the agent.
 
         A succeeded plan run's `result.repositories` replaces the ticket's repositories, before
@@ -643,8 +644,8 @@ components:
           description: |
             `succeeded`: the work is done and was checked.
             `incomplete`: the agent finished, but the check found work that was not delivered
-            (plan: a plan that changes no repository; code: commits without a pull request;
-            review: a pull request without a review).
+            (plan: a plan that changes no repository, or one that changes workflow files; code: commits
+            without a pull request, or nothing left to change; review: a pull request without a review).
             `failed`: the run did not finish (timeout, model error, invalid output, failed preparation).
         error:
           type: string
@@ -660,9 +661,10 @@ components:
           description: |
             Defined by the agent type. Left out when the run failed before a result existed.
             A failed run can still carry a result, for example pull requests it already opened.
-            Whatever the agent type, five fields keep forge's shape when the result has them:
-            `repositories` (`ReportedRepositories`), `artifacts` (`ReportedArtifact`, at most 20),
-            `pull_requests` (`ReportedPullRequest`), `reviews` (`ReportedReview`) and `risk`
+            Whatever the agent type, seven fields keep forge's shape when the result has them:
+            `repositories` (`ReportedRepositories`), `workflow_files` (`ReportedWorkflowFile`, at most
+            100), `artifacts` (`ReportedArtifact`, at most 20), `pull_requests` (`ReportedPullRequest`),
+            `nothing_to_change` (`ReportedNothingToChange`), `reviews` (`ReportedReview`) and `risk`
             (`ReportedRisk`). Without forge there is nowhere to save an artifact, so each item of
             `artifacts` is then the artifact itself (`CreateArtifact`), content included.
           oneOf:
@@ -703,6 +705,28 @@ components:
         type: string
         description: owner/name on GitHub
         pattern: '^[A-Za-z0-9-]+/(?!\.\.?$)[A-Za-z0-9._-]+$'
+    ReportedWorkflowFile:
+      type: object
+      description: A file under .github/workflows/ the plan has to create, change or delete. Agents cannot; a person does it by hand.
+      required: [repository, path]
+      additionalProperties: false
+      properties:
+        repository: { type: string, description: owner/name on GitHub, pattern: '^[A-Za-z0-9-]+/(?!\.\.?$)[A-Za-z0-9._-]+$' }
+        path: { type: string, maxLength: 1000, pattern: '^\.github/workflows/[^\\]+$' }
+    ReportedNothingToChange:
+      type: object
+      description: |
+        A code run that found the plan's change already made. Forge reads it only from an
+        incomplete code run without pull requests, and then stops the ticket for a person.
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '\S'
+          description: What is already there, and where; not only whitespace. The code agent cuts it to 1,500 characters.
     ReportedPullRequest:
       type: object
       description: A pull request a code run opened, or pushed to in fix mode.
@@ -748,7 +772,7 @@ components:
           enum: [requested, running, succeeded, incomplete, failed]
         error:
           type: string
-          description: Why the run did not succeed, as forge stored it; left out when it has none. For example `invalid code output`.
+          description: Why the run did not succeed, as forge stored it; left out when it has none. For example `invalid code output: no pull requests`.
         result:
           type: object
           description: The stored `result`, left out when there is none. Each item of its `artifacts` is the artifact as attached (`id`, `type`, `name`), never its content.
@@ -777,6 +801,13 @@ components:
             The repositories the plan changes, spelled as GitHub spells them: the ones the code
             agent gets access to, and nothing else. A succeeded plan has at least one. Left out
             when the plan changes none; the run is then `incomplete`.
+        workflow_files:
+          type: array
+          maxItems: 100
+          description: |
+            The files under `.github/workflows/` the plan changes. The run is then `incomplete`, and
+            forge stops the ticket at plan for a person. Left out when there are none.
+          items: { $ref: '#/components/schemas/ReportedWorkflowFile' }
         artifacts:
           type: array
           description: One item, the plan.
@@ -808,6 +839,8 @@ components:
             properties:
               repository: { type: string }
               problem: { type: string }
+        nothing_to_change:
+          $ref: '#/components/schemas/ReportedNothingToChange'
     ReviewResult:
       type: object
       required: [reviews, details, missing]

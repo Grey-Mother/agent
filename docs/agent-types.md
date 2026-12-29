@@ -97,9 +97,9 @@ export default audit;
   most 300 characters and a content at most 1 MB. The engine saves each one in forge and reports
   their ids as `result.artifacts`; forge attaches them to the ticket, and later runs get them as
   files. Build the name in the hook, not from the model's text: later agents read it.
-- **Five names in the result belong to forge.** `repositories`, `artifacts`, `pull_requests`,
-  `reviews` and `risk` have shapes forge fixes, and forge refuses a report whose item has any
-  other field. Use them only in that shape ([forge-api.md](forge-api.md#the-report-that-ends-a-run)),
+- **Seven names in the result belong to forge.** `repositories`, `workflow_files`, `artifacts`,
+  `pull_requests`, `nothing_to_change`, `reviews` and `risk` have shapes forge fixes, and forge
+  refuses a report whose item has any other field. Use them only in that shape ([forge-api.md](forge-api.md#the-report-that-ends-a-run)),
   and give your own data another name. Leave `artifacts` to the engine.
 - **Succeed only with something the next agent can start from.** A run that succeeds moves the
   ticket to the next agent, whose `prepare` refuses a ticket it cannot use. So the plan type

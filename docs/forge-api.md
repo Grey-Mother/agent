@@ -245,14 +245,16 @@ Call 5 sends the whole [output document](output.md). Forge stores it as it is an
 things from it: `status`, `error` and `result`. Forge refuses a null or empty `error`, so a run
 without a reason sends no `error` at all; forge's answer likewise leaves out a field with no value.
 
-**Five fields of `result` have a shape forge fixes.** When the result has them, forge checks
+**Seven fields of `result` have a shape forge fixes.** When the result has them, forge checks
 them, and an item with a missing, wrong or extra field makes it refuse the whole report (400):
 
 | Field | An item has exactly | Sent by |
 |---|---|---|
 | `result.repositories` | a string `owner/name`. One or more, none twice | plan |
+| `result.workflow_files` | `repository`, `path` (under `.github/workflows/`). At most 100 | plan |
 | `result.artifacts` | `id`, of an artifact the run saved with call 4. At most 20 | plan |
 | `result.pull_requests` | `repository`, `number`, `url` (`https://`) | code |
+| `result.nothing_to_change` | `reason`, at most 2,000 characters. One object, not a list | code |
 | `result.reviews` | `repository`, `number`, `verdict` | review |
 | `result.risk` | `level` (`R0` to `R3`), `reason`. One object, not a list | none of the built-in types |
 
@@ -261,9 +263,14 @@ Everything else in the result belongs to the agent type.
 **The answer is the run as forge recorded it,** and that can differ from what was sent:
 
 - Forge records a succeeded run as `failed` when it cannot use the result: a code run with no
-  pull request, with one outside the ticket's repositories or with one another ticket holds
-  (`invalid code output`), or a review run with no verdict (`invalid review output`). The run
+  pull request, with one outside the ticket's repositories, with one listed twice or with one
+  another ticket holds (`invalid code output: <problem>`, for example
+  `invalid code output: no pull requests`), or a review run with no verdict (`invalid review output`). The run
   then exits with an error that names forge's reason, and forge retries it like any failed run.
+- Two results stop the ticket for a person: it waits at the run's station, and forge does not retry.
+  One is an `incomplete` code run with `nothing_to_change` and no pull requests
+  (`nothing to change: <reason>`). The other is a plan run with `workflow_files`: forge records it as
+  `incomplete`, also when it was sent as `succeeded`, with a reason that names the files.
 - A report on a run forge has already ended (for example after its timeout) changes nothing.
   The log says what forge has.
 

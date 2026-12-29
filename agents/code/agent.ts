@@ -11,6 +11,8 @@
 //                  agent/<ticket-id>. This run starts from it in each repository that has it.
 //   Output:        result = { branch, pull_requests: [{ repository, number, url }], unpublished: [...] }
 //                  NOTE: forge refuses a report whose pull request has any other field.
+//                  A first build that finds the plan's change already made changes nothing and says why in
+//                  _output/nothing-to-change.md. The run is then incomplete, with result.nothing_to_change.
 import { BRANCH_PREFIX, PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, UNFINISHED_TITLE, WRITE_PERMISSIONS } from '../../src/index.ts';
 import type { AgentType, CloneRequest, ExecResult, PrepareContext, RepoRecord, RunContext, Settings, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
 
@@ -39,6 +41,8 @@ export interface CodeResult {
   branch: string;
   pull_requests: PullRequest[];
   unpublished: { repository: string; problem: string }[];
+  // NOTE: only of a first build without work or a pull request, when the agent said why; forge then stops the ticket
+  nothing_to_change?: { reason: string };
 }
 
 // NOTE: a repository to clone: `base` is the branch to start from, null for its default branch
@@ -71,6 +75,10 @@ const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 // NOTE: prepare's decision on fix mode, where the agent container reads it and the model cannot change it
 const FIX_FILE: string = 'fix-pull-requests.json';
+// NOTE: in _output/, where the agent says why nothing is left to change
+const NOTHING_FILE: string = 'nothing-to-change.md';
+// NOTE: leaves room for the prefix within the 2,000 characters forge keeps of a reason
+const MAX_NOTHING_REASON: number = 1500;
 // NOTE: for a build that starts from earlier work, after the lines that list it
 const CONTINUE_LINES: readonly string[] = [
   '- Do not start over. In each repository with earlier work (<base> is the branch its pull request goes into):',
@@ -414,6 +422,14 @@ async function pullRequestFor(ctx: RunContext, record: RepoRecord): Promise<Pull
   return found;
 }
 
+// NOTE: why the agent says nothing is left to change, or '' when it does not say so
+function nothingReason(ctx: RunContext): string {
+  const text: string = ctx.readOutputFile(NOTHING_FILE) ?? '';
+  const reason: string = text.trim().slice(0, MAX_NOTHING_REASON);
+
+  return reason;
+}
+
 const code: AgentType = {
   async prepare(ctx) {
     if (!ctx.task.trim()) ctx.fail('no task: the request gave none and the run\'s input has none');
@@ -507,6 +523,10 @@ const code: AgentType = {
         '- You publish your own work, as your instructions describe: commit, and push the branch you are on once the',
         '  code is written, before you start the checks. At the end push again, and only then open a DRAFT pull request',
         `  in every repository you changed. Push only to ${branches}.`,
+        '- If the plan\'s change is already on the default branch (for example someone merged it), so nothing is left to',
+        '  change: verify it and run the plan\'s tests, change nothing, open no pull request, and write why to',
+        `  _output/${NOTHING_FILE} (what is there, with the commit or pull request). Without that file a build`,
+        '  that opens no pull request fails.',
       );
     }
     lines.push(
@@ -561,6 +581,12 @@ const code: AgentType = {
     }
 
     const result: CodeResult = { branch, pull_requests: pullRequests, unpublished };
+    const reason: string = nothingReason(ctx);
+    const canStop: boolean = !fix && !pullRequests.length && !unpublished.length;
+    if (reason && !canStop) ctx.log(`WARNING: _output/${NOTHING_FILE} ignored: the run has work or a pull request`);
+    if (reason && canStop) {
+      return { result: { ...result, nothing_to_change: { reason } }, status: 'incomplete', message: `nothing to change: ${reason}` };
+    }
     if (unpublished.length) {
       return { result, status: 'incomplete', message: `work left unpublished: ${unpublished.map((u) => `${u.repository} ${u.problem}`).join('; ')}` };
     }

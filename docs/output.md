@@ -40,8 +40,9 @@ the plan reached its limit.
 
 ## Results
 
-`result` is defined by the agent type. Five of its fields are also read by forge, which fixes
-their shape: `repositories`, `artifacts`, `pull_requests`, `reviews` and `risk`. An item of these
+`result` is defined by the agent type. Seven of its fields are also read by forge, which fixes
+their shape: `repositories`, `workflow_files`, `artifacts`, `pull_requests`, `nothing_to_change`,
+`reviews` and `risk`. An item of these
 lists has exactly the fields shown here. See [forge-api.md](forge-api.md#the-report-that-ends-a-run).
 
 **plan**
@@ -66,6 +67,17 @@ A plan that changes no repository makes the run `incomplete`, and its result has
 `repositories`. It is what the plan agent writes when the task needs no code change or cannot
 be done. The plan is still saved, and it says why, but the run is not a success: the code agent
 has nothing to implement. So a succeeded plan always names at least one repository to change.
+
+A plan that creates, changes or deletes files under `.github/workflows/` makes the run `incomplete`
+too, whatever repositories it names, because no agent can push them. Its result lists them, and
+`error` names them for the person who makes the change by hand. The field is left out when there are none:
+
+```json
+{ "workflow_files": [{ "repository": "acme/users-service", "path": ".github/workflows/pr-check.yml" }] }
+```
+
+The run fails when an entry names a repository the organization does not have or a path that is not
+under `.github/workflows/`, when a file is listed twice, or when there are more than 100.
 
 **code**
 
@@ -92,6 +104,13 @@ the first repository.
 A repository counts as changed when it differs from its default branch, not when this run added a
 commit. So a build that continues earlier work and adds nothing is still `incomplete` without a
 pull request, and a repository with only empty commits, such as a saved status, has no changes.
+
+A first build that finds the plan's change already on the default branch changes nothing and says
+why in `_output/nothing-to-change.md`. When no repository has work or a pull request, the run is
+`incomplete` with `"nothing_to_change": { "reason": "..." }` in its result, cut to 1,500 characters,
+and `error` is `nothing to change: <reason>`. Forge then stops the ticket for a person instead of
+retrying. With work or a pull request, and in a fix run, the file is ignored and the log warns.
+Without the file, such a run is `succeeded` with no pull requests, which forge records as `failed`.
 
 When a run is `failed` or `incomplete`, the engine pushes what is left to the run's branch before
 it reports. That changes neither the status nor the error; the log says what was saved, or why

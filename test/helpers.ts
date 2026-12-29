@@ -502,6 +502,8 @@ const REVIEW: Record<string, Check> = { repository: isText, number: isId, verdic
 const PULL_REQUEST: Record<string, Check> = { repository: isText, number: isId, url: matches(/^https:\/\//, Infinity) };
 const REPOSITORY: Check = matches(/^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/, Infinity);
 const RISK: Record<string, Check> = { level: oneOf('R0', 'R1', 'R2', 'R3'), reason: isText };
+const WORKFLOW_FILE: Record<string, Check> = { repository: REPOSITORY, path: matches(/^\.github\/workflows\/[^\\]+$/, 1000) };
+const NOTHING_TO_CHANGE: Record<string, Check> = { reason: matches(/\S/, 2000) };
 const STATUS: Check = oneOf('running', 'succeeded', 'incomplete', 'failed');
 
 // NOTE: forge refuses an error that is null or empty; a report without one leaves it out
@@ -517,7 +519,7 @@ function isSucceeded(body: Record<string, unknown>): boolean {
   return succeeded;
 }
 
-// NOTE: why forge answers 400 to a run report, or '' when it takes it: five fields of result are checked, nothing else is
+// NOTE: why forge answers 400 to a run report, or '' when it takes it: seven fields of result are checked, nothing else is
 export function forgeReportProblem(body: unknown): string {
   if (!isObject(body) || !STATUS(body.status)) return 'status is not one of running, succeeded, incomplete, failed';
   const error: string = errorProblem(body.error);
@@ -532,7 +534,7 @@ function repositoriesProblem(value: unknown): string {
   return fits ? '' : 'result.repositories is not in the shape forge checks';
 }
 
-// NOTE: the five fields of a report's result whose shape forge checks
+// NOTE: the seven fields of a report's result whose shape forge checks
 function resultProblem(status: unknown, result: unknown): string {
   if (!isObject(result)) return '';
   const list = (name: string, fields: Record<string, Check>, max = Infinity): string => {
@@ -542,7 +544,8 @@ function resultProblem(status: unknown, result: unknown): string {
   };
   if (status === 'running' && result.artifacts !== undefined) return 'A running report cannot have result.artifacts';
   if (result.risk !== undefined && !closed(result.risk, RISK)) return 'result.risk is not in the shape forge checks';
-  return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST) || repositoriesProblem(result.repositories);
+  if (result.nothing_to_change !== undefined && !closed(result.nothing_to_change, NOTHING_TO_CHANGE)) return 'result.nothing_to_change is not in the shape forge checks';
+  return list('artifacts', ARTIFACT, 20) || list('reviews', REVIEW) || list('pull_requests', PULL_REQUEST) || list('workflow_files', WORKFLOW_FILE, 100) || repositoriesProblem(result.repositories);
 }
 
 // NOTE: forge's answer to a run report: 400 for one it refuses, else the run; `stored` is what forge records in place of the report's status

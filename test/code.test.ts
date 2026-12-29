@@ -442,6 +442,75 @@ test('code: a ticket whose pull requests are all merged gets a first build, not 
   assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: join(box.dir, 'workspace', 'orders') }).toString().trim(), TICKET_BRANCH);
 });
 
+describe('code: a build with nothing left to change', () => {
+  const IGNORED: RegExp = /WARNING: _output\/nothing-to-change\.md ignored: the run has work or a pull request/;
+  // NOTE: the command of a model that says nothing is left to change
+  const sayNothing = (reason: string): string => `mkdir -p _output && printf '${reason}' > _output/nothing-to-change.md`;
+
+  test('with the reason it is incomplete, and its report fits forge\'s contract', async () => {
+    instructions = Helpers.forgeInstructions(TASK, { repositories: ['acme/orders'] });
+    const box: Sandbox = forgeSandbox();
+    await prepare(box.settings());
+    forge.requests.length = 0;
+
+    const { document, log, prompt }: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok', FAKE_COMMAND: sayNothing('\\n On main since #87 \\n') });
+
+    assert.equal(document.status, 'incomplete');
+    assert.equal(document.error, 'nothing to change: On main since #87');
+    assert.deepEqual(document.result, { branch: TICKET_BRANCH, pull_requests: [], unpublished: [], nothing_to_change: { reason: 'On main since #87' } });
+    // NOTE: the test's forge refuses a report that does not fit its contract
+    assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.body.status}`), ['PATCH running', 'PATCH incomplete']);
+    assert.doesNotMatch(log, IGNORED);
+    assert.match(prompt, /write why to\n {2}_output\/nothing-to-change\.md/);
+  });
+
+  test('a long reason is cut, and an empty one is none', async () => {
+    const box: Sandbox = codeSandbox(planOutput(twoRepos));
+    await prepare(box.settings());
+
+    const long: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok', FAKE_COMMAND: sayNothing('x'.repeat(1600)) });
+    const empty: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok', FAKE_COMMAND: sayNothing(' \\n ') });
+
+    assert.deepEqual(long.document.result, { branch: BRANCH, pull_requests: [], unpublished: [], nothing_to_change: { reason: 'x'.repeat(1500) } });
+    assert.equal(empty.document.status, 'succeeded');
+    assert.deepEqual(empty.document.result, { branch: BRANCH, pull_requests: [], unpublished: [] });
+  });
+
+  test('with work or a pull request the reason is ignored, and the log warns', async () => {
+    const unpushed: Sandbox = codeSandbox(planOutput(twoRepos));
+    await prepare(unpushed.settings());
+    const work: Ended = await Helpers.runFake(unpushed, { FAKE_OPENCODE_SCENARIO: 'code-unpushed', FAKE_COMMAND: sayNothing('On main') });
+
+    const pushed: Sandbox = codeSandbox(planOutput(twoRepos));
+    await prepare(pushed.settings());
+    // NOTE: the pull request's head is read when GitHub is asked, after the fake model pushed
+    pullRequests = () => [{ ...pr12, head: { ref: BRANCH, sha: remoteSha(pushed, 'orders', BRANCH) } }];
+    const published: Ended = await Helpers.runFake(pushed, { FAKE_OPENCODE_SCENARIO: 'code', FAKE_BRANCH: BRANCH, FAKE_COMMAND: sayNothing('On main') });
+
+    assert.equal(work.document.error, 'work left unpublished: acme/orders has commits but no pull request');
+    assert.equal(published.document.status, 'succeeded');
+    for (const { document, log } of [work, published]) {
+      assert.ok(!JSON.stringify(document.result).includes('nothing_to_change'));
+      assert.match(log, IGNORED);
+    }
+  });
+
+  test('fix mode does not ask for a reason, and ignores one', async () => {
+    instructions = fixInstructions([ticketPr12]) as typeof instructions;
+    const box: Sandbox = forgeSandbox();
+    pushEarlierBranch(box);
+    pullRequest12 = openPullRequest12;
+    await prepare(box.settings());
+
+    // NOTE: GitHub lists no pull request of the branch, so only the mode keeps the reason out
+    const { document, log, prompt }: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok', FAKE_COMMAND: sayNothing('On main') });
+
+    assert.ok(!JSON.stringify(document.result).includes('nothing_to_change'));
+    assert.match(log, IGNORED);
+    assert.doesNotMatch(prompt, /nothing-to-change\.md/);
+  });
+});
+
 describe('code: a build whose ticket has a branch', () => {
   const CLONE: string = 'workspace/orders';
   const UNFINISHED: string = 'chore: unfinished work of a build that stopped';
