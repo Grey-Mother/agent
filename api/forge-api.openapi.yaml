@@ -39,6 +39,10 @@ info:
     one more call before call 3, `GET /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/claude`: the
     token of the plan, in exchange for the run code. Any answer but a 200 with a token fails the run.
 
+    A run with an MCP code, when forge has MCP servers, makes one more call before call 3, `GET
+    /v1/tickets/{ticketId}/runs/{runId}/mcp-servers`: the servers and their tokens, in exchange for
+    the code. It never fails the run.
+
     While the model works, the agent container also sends `POST
     /v1/tickets/{ticketId}/runs/{runId}/events` every few seconds, with what the agent did since the last
     one. This call is for people who follow the run: it is tried once, and nothing about it slows a run
@@ -64,7 +68,8 @@ info:
       `result.unsaved_artifacts`, a succeeded run as `incomplete`; after 400 or 413, a document
       with forge's answer as its `error` and no result, whose status is `failed` for a run that
       had succeeded.
-    - Only the call for a plan's token carries a credential, the run code. The pod and forge share a
+    - Only the calls for a plan's token and for the MCP servers carry a credential, a code of the
+      run. The pod and forge share a
       namespace, and these routes are not exposed outside the cluster.
     - Every call carries the header `X-Request-Id` with the run's ID, which forge requires on
       all of these routes, so the calls of one run can be followed in forge's logs. Calls 2 and
@@ -224,8 +229,38 @@ paths:
           $ref: '#/components/responses/NoAiCredential'
         '5XX':
           $ref: '#/components/responses/NoAiCredential'
+  /v1/tickets/{ticketId}/runs/{runId}/mcp-servers:
+    get:
+      operationId: getRunMcpServers
+      summary: The MCP servers of a run, with their tokens
+      description: |
+        Asked before the run reports `running`, because the MCP code stops working then. Not asked
+        for a run without one.
+      parameters:
+        - $ref: '#/components/parameters/ticketId'
+        - $ref: '#/components/parameters/runId'
+        - $ref: '#/components/parameters/requestId'
+        - $ref: '#/components/parameters/mcpCode'
+      responses:
+        '200':
+          $ref: '#/components/responses/RunMcpServers'
+        '4XX':
+          $ref: '#/components/responses/NoMcpServers'
+        '5XX':
+          $ref: '#/components/responses/NoMcpServers'
 components:
   responses:
+    RunMcpServers:
+      description: |
+        The servers of the run's organization and station. Both lists are always there. The client
+        never logs this answer.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RunMcpServers' }
+    NoMcpServers:
+      description: |
+        No servers: for example the code is not this run's, or the run is no longer `requested`
+        (403). The run goes on without them, after 3 tries when it is a 5xx answer.
     RunAiCredential:
       description: The token of the ticket creator's AI plan. The client reads only `token`, and never logs this answer.
       content:
@@ -338,6 +373,12 @@ components:
       required: true
       description: The run code of the run's Job, which is the `run_code` of forge's request for the run.
       schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+    mcpCode:
+      name: X-Mcp-Code
+      in: header
+      required: true
+      description: The MCP code of the run's Job, which is the `mcp_code` of forge's request for the run.
+      schema: { type: string, pattern: '^[0-9a-f]{64}$' }
     userId:
       name: X-User-Id
       in: header
@@ -367,6 +408,34 @@ components:
       properties:
         provider: { const: claude }
         token: { type: string, examples: [sk-ant-oat01-...] }
+    RunMcpServers:
+      type: object
+      required: [servers, unavailable]
+      properties:
+        servers:
+          type: array
+          items: { $ref: '#/components/schemas/RunMcpServer' }
+        unavailable:
+          type: array
+          items: { $ref: '#/components/schemas/UnavailableMcpServer' }
+    RunMcpServer:
+      type: object
+      description: |
+        Called with the header `<header>: <prefix><token>`. The client skips an entry that does not
+        fit these rules.
+      required: [name, url, header, prefix, token]
+      properties:
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,39}$' }
+        url: { type: string, maxLength: 2048, pattern: '^[Hh][Tt][Tt][Pp][Ss]://[^\s\x00-\x1F\x7F#\\{}]+$' }
+        header: { type: string, pattern: '^[A-Za-z0-9_-]{1,100}$' }
+        prefix: { type: string, pattern: '^[A-Za-z0-9 _-]{0,32}$', examples: ['Bearer '] }
+        token: { type: string, pattern: '^[\x21-\x7E]{8,4096}$', description: 'Without `{file:`, which OpenCode could read a file for' }
+    UnavailableMcpServer:
+      type: object
+      required: [name, reason]
+      properties:
+        name: { type: string }
+        reason: { type: string, description: 'For people to read, not to compare' }
     RunInstructions:
       type: object
       description: |

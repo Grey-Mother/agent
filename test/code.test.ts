@@ -28,6 +28,7 @@ const TICKET_BRANCH: string = `agent/${Helpers.TICKET_ID}`;
 const RUN_PATH = '/v1/tickets/35c396a1-bff2-46c2-9354-3b5216996597/runs/7b1e2c4d-3a5f-4b6c-8d7e-9f0a1b2c3d4e';
 const TASK = 'Add an order status endpoint.';
 const PLAN_TOKEN = 'sk-ant-oat01-made-up-for-tests';
+const MCP_SERVER: Record<string, string> = { name: 'docs', url: 'https://mcp.example.com/mcp', header: 'Authorization', prefix: 'Bearer ', token: 'mcp-token-made-up-for-tests' };
 const pr12 = { number: 12, html_url: 'https://github.com/acme/orders/pull/12', title: '[agent] Order status', draft: true, state: 'open', merged_at: null };
 
 /** The commit a branch of the bare repository acme/<name> points at: what GitHub would have. */
@@ -63,6 +64,7 @@ before(async () => {
   forge = await Helpers.mockServer((request) => {
     if (request.method === 'PATCH' && request.path === RUN_PATH) return Helpers.forgeReportAnswer(request);
     if (request.path === `${RUN_PATH}/ai-credentials/claude`) return { body: { provider: 'claude', token: PLAN_TOKEN } };
+    if (request.path === `${RUN_PATH}/mcp-servers`) return { body: { servers: [MCP_SERVER], unavailable: [] } };
     if (request.method === 'GET' && request.path === `${RUN_PATH}/instructions`) return instructions ? { body: instructions } : { status: 404, body: { description: 'Run has ended' } };
     return undefined;
   });
@@ -242,7 +244,7 @@ test('code: "pushed" is what GitHub has at the pull request\'s head, not what th
   assert.equal(document.result.pull_requests.length, 1);
 });
 
-test('code: a command the model names in a clone\'s git config does not get the token of the AI plan', async () => {
+test('code: a command the model names in a clone\'s git config gets no token of the AI plan or of an MCP server', async () => {
   const box = codeSandbox(planOutput(twoRepos), { FORGE_API_URL: forge.url, TICKET_ID: '35c396a1-bff2-46c2-9354-3b5216996597' });
   const hook = join(box.dir, 'hook.sh');
   const seen = join(box.dir, 'seen.txt');
@@ -251,6 +253,7 @@ test('code: a command the model names in a clone\'s git config does not get the 
   instructions = Helpers.forgeInstructions(TASK, { repositories: ['acme/orders'] });
   await prepare(box.settings());
   box.env.RUN_CODE = '0123456789abcdef'.repeat(4);
+  box.env.MCP_CODE = 'fedcba9876543210'.repeat(4);
   process.env.FAKE_OPENCODE_SCENARIO = 'ok';
   process.env.FAKE_GIT_HOOK = hook;
   pullRequests = () => [];
@@ -260,6 +263,8 @@ test('code: a command the model names in a clone\'s git config does not get the 
   const env = readFileSync(seen, 'utf8');
   assert.match(env, /^HOME=/m);
   assert.equal(env.includes(PLAN_TOKEN), false);
+  assert.equal(env.includes(MCP_SERVER.token ?? ''), false);
+  assert.doesNotMatch(env, /^(FORGE_MCP_TOKEN_|MCP_CODE=)/m);
 });
 
 test('code: commits without a pull request make the run incomplete, whatever the model said', async () => {
@@ -951,6 +956,16 @@ describe('code: a build that stops', () => {
     assert.deepEqual(branchesOf(REMOTE), ['main']);
     assert.match(ended.log, /WARNING: not saved from acme\/orders, as they hold a secret of this run: key\.txt/);
     assert.doesNotMatch(ended.log, /could not commit/);
+  });
+
+  test('a file that holds a token of an MCP server of forge is not saved', async () => {
+    box = codeSandbox(null, { FORGE_API_URL: forge.url, TICKET_ID: Helpers.TICKET_ID, MCP_CODE: 'fedcba9876543210'.repeat(4) });
+    instructions = Helpers.forgeInstructions(TASK, { repositories: ['acme/orders'] });
+    await prepare(box.settings());
+    const ended: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'error', FAKE_COMMAND: `echo ${MCP_SERVER.token} > orders/key.txt` });
+
+    assert.deepEqual(branchesOf(REMOTE), ['main']);
+    assert.match(ended.log, /WARNING: not saved from acme\/orders, as they hold a secret of this run: key\.txt/);
   });
 
   test('a save that takes too long is given up, and the run keeps its own error', async () => {

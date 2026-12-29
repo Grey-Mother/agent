@@ -13,6 +13,8 @@ export interface Settings {
   ticketId: string;
   // NOTE: what forge swaps for the token of the ticket creator's AI plan. Empty for a run on the LLM gateway
   runCode: string;
+  // NOTE: what forge swaps for the run's MCP servers and their tokens. Empty when forge has none to give
+  mcpCode: string;
   /** The branch a run pushes to: agent/<ticket-id>, so the ticket's next build finds it, or agent/<run-id> without a ticket. */
   branch: string;
   /** Folders that hold agent types (<dir>/<type>/agent.js). Later folders win. */
@@ -113,7 +115,7 @@ export const OPENCODE_AGENTS: readonly string[] = ['build', 'plan', 'compaction'
 // NOTE: a GitHub login in lower case: it names the organization's Secrets and ConfigMaps in the Job
 export const GITHUB_ORG = /^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$/;
 
-const RUN_CODE: RegExp = /^[0-9a-f]{64}$/;
+const CODE: RegExp = /^[0-9a-f]{64}$/;
 const LLM_APIS: readonly LlmApiSetting[] = ['auto', 'openai', 'anthropic'];
 
 function isLlmApi(value: string): value is LlmApiSetting {
@@ -140,7 +142,9 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   if (ticketId && !TICKET_ID.test(ticketId)) fail(`invalid TICKET_ID '${ticketId}'`);
   const runCode: string = get('RUN_CODE');
   // NOTE: the value is a secret until the run starts, so the message leaves it out
-  if (runCode && !RUN_CODE.test(runCode)) fail('invalid RUN_CODE: it must be 64 lower-case hex characters, or empty');
+  if (runCode && !CODE.test(runCode)) fail('invalid RUN_CODE: it must be 64 lower-case hex characters, or empty');
+  const mcpCode: string = get('MCP_CODE');
+  if (mcpCode && !CODE.test(mcpCode)) fail('invalid MCP_CODE: it must be 64 lower-case hex characters, or empty');
   const githubHost = get('GITHUB_HOST', 'github.com');
   if (!HOST.test(githubHost)) fail(`invalid GITHUB_HOST '${githubHost}'`);
   const githubOrg = get('GITHUB_ORG');
@@ -174,6 +178,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     runId,
     ticketId,
     runCode,
+    mcpCode,
     branch: get('BRANCH', `${BRANCH_PREFIX}${ticketId || runId}`),
     agentsDirs: extraAgents ? [builtInAgents, ...extraAgents.split(':').filter(Boolean)] : [builtInAgents],
     workspace,

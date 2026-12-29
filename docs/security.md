@@ -43,10 +43,16 @@ commands never get it, as the model can make git run a command. OpenCode's tool 
 runs the model's code inside OpenCode itself, so a run on a plan does not have it, nor the tools for
 automations, which can run the same code.
 
+**MCP tokens saved in forge stay out of files and commands.** The pod gets them with the MCP code,
+which opens only its own run's servers and stops working when the run reports `running`. Each token is
+only in OpenCode's environment, as `FORGE_MCP_TOKEN_<n>`: OpenCode's config names the variable, and
+`shell/bash` removes it from the model's commands. The engine's own git never gets it.
+
 **Known secrets are hidden in what leaves the pod.** The engine replaces each secret it knows with
 `[token]` in what OpenCode prints, in the pod log, in the events and artifacts it sends forge and in its report.
-It knows the GitHub token, the LLM gateway key, the token of an AI plan, the run code, and the value of
-every variable that `mcp.json` names as `{env:NAME}`. A value under 8 characters is not hidden, as
+It knows the GitHub token, the LLM gateway key, the token of an AI plan, the run code, the MCP code, the
+tokens of the MCP servers saved in forge, and the value of every variable that `mcp.json` names as
+`{env:NAME}`. A value under 8 characters is not hidden, as
 ordinary words would go with it. For the same reason, write only secrets as `{env:NAME}`.
 When the engine commits the unfinished work of a run that stopped, it leaves out each file whose
 content holds one of these secrets, and logs only the file's name.
@@ -96,6 +102,11 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   steered agent could read or send out everything such a token gives access to. Use a read-only
   token limited to the data agents need. What a server returns is also text that can steer the
   agent.
+- **The model can still reach a token of an MCP server saved in forge.** OpenCode holds it in its
+  environment, and a command written to read the environment of other processes finds it, as with the
+  tokens of the Helm values. A server can also echo it. Save **read-only tokens with a narrow scope**.
+- **The MCP code opens its run's tokens until the run starts.** It is in the Job's spec, like the run
+  code.
 - **A command can still find the token of an AI plan.** It runs as the same user as OpenCode, so a
   command written to read the environment of other processes finds the token, and can send it out
   over HTTPS. A leaked token works until its owner revokes it, or for a year.
@@ -111,8 +122,8 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   the token it gets nothing from it.
 - **A local MCP server gets every credential in the agent container.** A server with
   `type: local` is a command OpenCode starts next to itself, and it inherits OpenCode's
-  environment: the GitHub token, the LLM gateway key, the tokens of all other MCP servers and, on
-  an AI plan, the plan's token. `shell/bash` does not stand between them.
+  environment: the GitHub token, the LLM gateway key, the tokens of all other MCP servers, those
+  saved in forge too, and, on an AI plan, the plan's token. `shell/bash` does not stand between them.
   Prefer remote servers. Run a local one only from a package you trust, pinned to a version.
 - **Why a tool call failed is printed in the pod log.** The first 300 characters of the error
   text, for every tool and not only MCP ones, and with them what OpenCode logged about an MCP

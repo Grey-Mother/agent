@@ -88,9 +88,9 @@ test('the credential helper gives the token to the GitHub host only', () => {
 });
 
 test('renderJob fills the placeholders', () => {
-  const template = 'name: __RUN_ID__\ntype: __AGENT_TYPE__\nmodel: "__MODEL__"\nticket: "__TICKET_ID__"\ncode: "__RUN_CODE__"\nagain: __RUN_ID__\n';
+  const template = 'name: __RUN_ID__\ntype: __AGENT_TYPE__\nmodel: "__MODEL__"\nticket: "__TICKET_ID__"\ncode: "__RUN_CODE__"\nmcp: "__MCP_CODE__"\nagain: __RUN_ID__\n';
   const job = renderJob(template, { runId: 'code-1', agentType: 'code', model: 'claude-opus-5-5', ticketId: '35c396a1-bff2-46c2-9354-3b5216996597' });
-  assert.equal(job, 'name: code-1\ntype: code\nmodel: "claude-opus-5-5"\nticket: "35c396a1-bff2-46c2-9354-3b5216996597"\ncode: ""\nagain: code-1\n');
+  assert.equal(job, 'name: code-1\ntype: code\nmodel: "claude-opus-5-5"\nticket: "35c396a1-bff2-46c2-9354-3b5216996597"\ncode: ""\nmcp: ""\nagain: code-1\n');
   assert.match(renderJob(template, { runId: 'plan-1', agentType: 'plan', model: 'm', ticketId: '' }), /ticket: ""/);
 });
 
