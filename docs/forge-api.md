@@ -66,7 +66,7 @@ Call 1 returns everything the run needs to start, and **forge decides all of it*
 
 | Field | What the run does with it |
 |---|---|
-| `task` | The first message the agent gets. Forge words it from the ticket and its pipeline: a build task carries the plan, a run that follows a "changes requested" decision carries the comments, and a build run after failed checks (CI) lists them. Whoever starts the Job never writes task text |
+| `task` | The first message the agent gets. Forge words it from the ticket and its pipeline: a build task carries the plan, a run that follows a "changes requested" decision carries the comments, a build run after failed checks (CI) lists them, and a build run for pull requests that conflict with their base branch names them in a "Merge conflicts" section. Whoever starts the Job never writes task text |
 | `system_prompt` | Who the agent is. It **replaces** the agent type's own system prompt: the one in the image, and the one in your Helm values. Forge always sends it; a run that gets none keeps the agent type's own |
 | `model` | The model the run uses, in place of the default. The default is `claude-opus-5-6`, or what your deployment sets (`llm.defaultModel`, which becomes `LLM_MODEL`). Left out when the ticket's pipeline names none; the run then uses the default. The LLM gateway must offer the model, or the run fails before it is called |
 | `effort` | How much the worker reasons: `low`, `medium`, `high`, `xhigh` or `max`. It wins over `settings.reasoningEffort` of `llm.modelOptions`. Left out when the pipeline sets none, or when the model does not support the one it sets; the run then keeps the effort of its deployment, if any |
