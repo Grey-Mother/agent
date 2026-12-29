@@ -144,10 +144,16 @@ export function offers(models: string[]): (request: Recorded) => Answer | undefi
   return route;
 }
 
+function isArtifacts({ path }: Recorded): boolean {
+  const artifacts: boolean = path === '/v1/artifacts';
+
+  return artifacts;
+}
+
 /** Forge's answer to a saved artifact. */
-export function artifactRoutes({ path }: Recorded): Answer | undefined {
+export function artifactRoutes(request: Recorded): Answer | undefined {
   const id: string = randomUUID();
-  const answer: Answer | undefined = path === '/v1/artifacts' ? { status: 201, body: { id } } : undefined;
+  const answer: Answer | undefined = isArtifacts(request) ? { status: 201, body: { id } } : undefined;
 
   return answer;
 }

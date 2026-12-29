@@ -46,7 +46,6 @@ describe('The real OpenCode', () => {
   let forge: MockServer;
 
   const markerOf = (name: string): string => `PROMPT-FOR-${name}.`;
-
   const isUser = ({ role }: { role: string }): boolean => role === 'user';
   const isWorker = (agent: string): boolean => agent === 'worker';
 
@@ -76,16 +75,19 @@ describe('The real OpenCode', () => {
 
     const sent: Sent[] = [...new Set(all)].map((one) => {
       const [path, model, effort]: [string, string, string | null] = JSON.parse(one);
+      const parsed: Sent = { path, model, effort: effort ?? undefined };
 
-      return { path, model, effort: effort ?? undefined };
+      return parsed;
     });
 
     return sent;
   }
 
   function sentByAgent(): Record<string, Sent[]> {
-    const agents: string[] = [...new Set(gateway.requests.map(agentOf))];
-    const sent: Record<string, Sent[]> = Object.fromEntries(agents.map((agent) => [agent, sentBy(agent)]));
+    const all: string[] = gateway.requests.map(agentOf);
+    const agents: string[] = [...new Set(all)];
+    const entries: [string, Sent[]][] = agents.map((agent) => [agent, sentBy(agent)]);
+    const sent: Record<string, Sent[]> = Object.fromEntries(entries);
 
     return sent;
   }

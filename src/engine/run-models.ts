@@ -1,4 +1,3 @@
-// The models of a run: which model and effort the worker and each of its subagents get.
 import type { AgentModel, Effort, NamedModels, RunModels, SubagentModel, SubagentSetting } from './types.ts';
 import { EFFORT_FILE, EFFORTS, MODEL, OPENCODE_AGENTS, SUBAGENT_NAME, SUBAGENTS_FILE } from './settings.ts';
 import { isListOf, isRecord, isText, parseJson, readIfExists } from './output.ts';
