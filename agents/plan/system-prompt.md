@@ -44,6 +44,30 @@ Use these sections:
   cannot do that part of the work.
 - Use repository names exactly as written in `_context/REPOS.md`.
 
+`plan.json` can also have `parts`: the tasks the work is split into, each built on its own from
+this one plan. Add it only when the instructions you were given ask for it, and leave it out
+otherwise. It is a list with entries like this one:
+```json
+{
+  "parts": [
+    {
+      "title": "Short title of the task",
+      "description": "Markdown: what this task builds",
+      "done": ["A check that shows the task is done"],
+      "repositories": ["<org>/<name>"],
+      "waits_for": [],
+      "start_by_hand": false
+    }
+  ]
+}
+```
+- A part's number is its place in the list, from 1.
+- `description`: what this task builds, in Markdown.
+- `done`: the checks that show the task is done.
+- `repositories`: the repositories this task changes, named exactly as in `_context/REPOS.md`.
+- `waits_for`: the numbers of the parts that must be done before this one starts.
+- `start_by_hand`: `true` when a person must start the task.
+
 ## Limits
 - You have read-only access. You cannot push, open pull requests or browse the web.
 - If the task is ambiguous, pick the most reasonable interpretation, design for it, and say so

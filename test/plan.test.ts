@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, beforeEach, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from 'node:test';
 import { READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, messagesRoutes, mockServer, sandbox } from './helpers.ts';
-import type { MockServer, Recorded, Sandbox } from './helpers.ts';
+import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, messagesRoutes, mockServer, runFake, sandbox } from './helpers.ts';
+import type { Ended, MockServer, Recorded, Sandbox } from './helpers.ts';
 
 let github: MockServer;
 let llm: MockServer;
@@ -480,6 +480,113 @@ test('plan: a plan that changes an archived repository, lists one twice or does 
     process.env.FAKE_PLAN_JSON = JSON.stringify({ repositories });
     await assert.rejects(run(box.settings()), message);
     assert.equal(JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8')).status, 'failed');
+  }
+});
+
+describe('plan: the parts a plan proposes', () => {
+  const PLAN: Record<string, unknown> = { title: 'Order status', repositories: ['acme/orders'] };
+  const PART: Record<string, unknown> = {
+    title: 'Store the status',
+    description: '## What\nA column.',
+    done: ['GET returns it'],
+    repositories: ['acme/orders'],
+    waits_for: [],
+    start_by_hand: false,
+  };
+
+  const WITHOUT_REPOSITORIES: Record<string, unknown> = { title: 'Show\nthe status', description: 'A page.', done: ['It is shown'], waits_for: [1], start_by_hand: true };
+  const NO_FORGE: Record<string, string> = { FORGE_API_URL: '', TICKET_ID: '' };
+  const ARTIFACT: Record<string, unknown> = { type: 'plan', name: 'Order status', content: PLAN_MD };
+
+  async function runPlan(plan: Record<string, unknown>, extra: Record<string, string> = NO_FORGE): Promise<Ended> {
+    const box: Sandbox = planSandbox(extra);
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'plan', FAKE_PLAN_JSON: JSON.stringify(plan) });
+
+    return ended;
+  }
+
+  test('they are returned with their repositories as GitHub spells them and every other field unchanged, and the log lists them', async () => {
+    const { document, log }: Ended = await runPlan({ ...PLAN, parts: [{ ...PART, estimate: { days: 2 } }, WITHOUT_REPOSITORIES, {}] });
+    const { status, result }: Ended['document'] = document;
+
+    assert.deepEqual({ status, result }, {
+      status: 'succeeded',
+      result: {
+        title: 'Order status',
+        repositories: ['acme/Orders'],
+        parts: [{ ...PART, estimate: { days: 2 }, repositories: ['acme/Orders'] }, WITHOUT_REPOSITORIES, {}],
+        artifacts: [ARTIFACT],
+      },
+    });
+
+    assert.ok(log.includes('\nRepositories:\n  acme/Orders\n\nTasks:\n  1. Store the status (acme/Orders)\n  2. Show the status\n  3. (no title)\n'), log);
+  });
+
+  test('two of them can change the same repository, and one can change none', async () => {
+    const { document, log }: Ended = await runPlan({ ...PLAN, parts: [PART, PART, { title: 'Decide', repositories: [] }] });
+    const { status, result }: Ended['document'] = document;
+    const returned: Record<string, unknown> = { ...PART, repositories: ['acme/Orders'] };
+
+    assert.deepEqual({ status, result }, {
+      status: 'succeeded',
+      result: { title: 'Order status', repositories: ['acme/Orders'], parts: [returned, returned, { title: 'Decide', repositories: [] }], artifacts: [ARTIFACT] },
+    });
+
+    assert.ok(log.includes('\n  3. Decide\n'), log);
+  });
+
+  test('forge gets them in the report that ends the run, next to the artifacts', async () => {
+    forge.requests.length = 0;
+    await runPlan({ ...PLAN, parts: [PART] }, {});
+
+    const { status, result }: Recorded['body'] = forge.requests.at(-1)?.body;
+    const lastCalls: string[] = calls().slice(-2);
+    assert.deepEqual(lastCalls, ['POST /v1/artifacts', `PATCH ${RUN_PATH} succeeded`]);
+    assert.deepEqual({ status, result }, {
+      status: 'succeeded',
+      result: { title: 'Order status', repositories: ['acme/Orders'], parts: [{ ...PART, repositories: ['acme/Orders'] }], artifacts: [{ id: 'artifact-saved' }] },
+    });
+  });
+
+  test('a plan that changes no repository keeps them, and stays incomplete', async () => {
+    const { document }: Ended = await runPlan({ title: 'Order status', parts: [WITHOUT_REPOSITORIES] });
+    const { status, result }: Ended['document'] = document;
+
+    assert.deepEqual({ status, result }, { status: 'incomplete', result: { title: 'Order status', parts: [WITHOUT_REPOSITORIES], artifacts: [ARTIFACT] } });
+  });
+
+  test('an empty list gives the result and the log of a plan without the field', async () => {
+    const without: Ended = await runPlan(PLAN);
+    const empty: Ended = await runPlan({ ...PLAN, parts: [] });
+    const listsTasks: boolean[] = [without.log.includes('Tasks:'), empty.log.includes('Tasks:')];
+
+    assert.deepEqual(without.document.result, { title: 'Order status', repositories: ['acme/Orders'], artifacts: [ARTIFACT] });
+    assert.deepEqual(empty.document.result, without.document.result);
+    assert.deepEqual(listsTasks, [false, false]);
+  });
+
+  for (const { name, parts, error } of [
+    { name: 'an unknown repository', parts: [PART, { ...PART, repositories: ['acme/nope'] }], error: 'parts[2]: unknown repository: acme/nope' },
+    { name: 'an archived repository', parts: [{ ...PART, repositories: ['acme/legacy'] }], error: 'parts[1]: acme/legacy is archived and cannot be changed' },
+    { name: 'two unusable repositories', parts: [{ repositories: ['acme/nope', 'acme/legacy'] }], error: 'parts[1]: unknown repository: acme/nope; acme/legacy is archived and cannot be changed' },
+    { name: 'a repository listed twice', parts: [{ ...PART, repositories: ['acme/orders', 'acme/Orders'] }], error: 'parts[1]: acme/Orders is listed more than once' },
+    { name: 'a repository that is not text', parts: [{ ...PART, repositories: [{ repo: 'acme/orders' }] }], error: 'parts[1]: an entry in "repositories" is not an owner/name' },
+    { name: 'repositories as text', parts: [{ ...PART, repositories: 'acme/orders' }], error: 'parts[1]: "repositories" must be a list' },
+    { name: 'repositories as null', parts: [{ ...PART, repositories: null }], error: 'parts[1]: "repositories" must be a list' },
+    { name: 'parts as an object', parts: { 1: PART }, error: '"parts" must be a list' },
+    { name: 'parts as text', parts: 'Store the status', error: '"parts" must be a list' },
+    { name: 'parts as null', parts: null, error: '"parts" must be a list' },
+    { name: 'an entry that is text', parts: [PART, 'Show the status'], error: 'parts[2]: must be an object' },
+    { name: 'an entry that is null', parts: [null], error: 'parts[1]: must be an object' },
+    { name: 'an entry that is a list', parts: [[PART]], error: 'parts[1]: must be an object' },
+  ]) {
+    test(`${name} fails the run`, async () => {
+      const { document }: Ended = await runPlan({ ...PLAN, parts });
+      const { status, error: reason, result }: Ended['document'] = document;
+
+      assert.deepEqual({ status, reason, result }, { status: 'failed', reason: `_output/plan.json is not valid: ${error}`, result: undefined });
+    });
   }
 });
 

@@ -100,7 +100,8 @@ export default audit;
 - **Five names in the result belong to forge.** `repositories`, `artifacts`, `pull_requests`,
   `reviews` and `risk` have shapes forge fixes, and forge refuses a report whose item has any
   other field. Use them only in that shape ([forge-api.md](forge-api.md#the-report-that-ends-a-run)),
-  and give your own data another name. Leave `artifacts` to the engine.
+  and give your own data another name. Leave `artifacts` to the engine. The plan type also returns
+  `parts` when its plan proposes tasks ([forge-api.md](forge-api.md#parts-the-tasks-a-plan-proposes)).
 - **Succeed only with something the next agent can start from.** A run that succeeds moves the
   ticket to the next agent, whose `prepare` refuses a ticket it cannot use. So the plan type
   returns `incomplete` for a plan that changes no repository, and does not leave that for the

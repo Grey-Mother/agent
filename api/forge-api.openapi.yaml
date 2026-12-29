@@ -777,6 +777,12 @@ components:
             The repositories the plan changes, spelled as GitHub spells them: the ones the code
             agent gets access to, and nothing else. A succeeded plan has at least one. Left out
             when the plan changes none; the run is then `incomplete`.
+        parts:
+          type: array
+          description: |
+            The tasks the plan proposes, in order; left out when it proposes none. The agent checks
+            only the names in each part's `repositories`, and passes every other field on unchanged.
+          items: { type: object, additionalProperties: true }
         artifacts:
           type: array
           description: One item, the plan.

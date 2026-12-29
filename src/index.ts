@@ -23,3 +23,4 @@ export type { ExecResult } from './engine/exec.ts';
 export type { CatalogEntry } from './engine/github.ts';
 export type { Settings } from './engine/settings.ts';
 export { BRANCH_PREFIX, UNFINISHED_TITLE } from './engine/settings.ts';
+export { isRecord, isText } from './engine/output.ts';
