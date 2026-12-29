@@ -57,6 +57,9 @@ them, so they are exactly the access the code agent gets. Their names are spelle
 spells them. The run fails if the plan names a repository the organization does not have, names
 one twice, or names an archived one.
 
+When the plan proposes tasks, the result also has `parts`, one entry per task in the plan's order:
+see [forge-api.md](forge-api.md#parts-the-tasks-a-plan-proposes).
+
 The plan itself is not in the result. The run saves it in forge as an artifact of type `plan`,
 named after the plan's title, and `artifacts` names it by the id forge gave. Forge attaches it
 to the ticket and puts its content in the task of the code run. Without forge there is nowhere

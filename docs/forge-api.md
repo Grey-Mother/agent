@@ -195,6 +195,42 @@ decides from them, and from the ticket's pull requests, what to clone and which 
 Forge reads `result.repositories` only from a succeeded plan run, and refuses an empty list: a
 plan that changes no repository sends none, and ends as `incomplete`.
 
+## Parts: the tasks a plan proposes
+
+A plan can split its work into tasks that share the one plan. People read "task"; the JSON and the
+code say `parts`, because a task is already something else here: the text a run starts from. The
+plan agent writes them to `_output/plan.json` only when its instructions ask for them, and the
+report that ends its run carries them as `result.parts`:
+
+```json
+{ "status": "succeeded", "result": {
+  "title": "Order status",
+  "repositories": ["acme/orders", "acme/shop-ui"],
+  "parts": [
+    { "title": "Store the status", "description": "Markdown: what this task builds", "done": ["GET returns the status"],
+      "repositories": ["acme/orders"], "waits_for": [], "start_by_hand": false },
+    { "title": "Show the status", "description": "...", "done": ["The order page shows it"],
+      "repositories": ["acme/shop-ui"], "waits_for": [1], "start_by_hand": false }
+  ],
+  "artifacts": [{ "id": "9c2f4b1e-..." }] } }
+```
+
+A part's number is its place in the list, from 1. `waits_for` uses these numbers, and so do errors.
+
+**What the agent checks.** Each of these fails the run, and the error names the part, such as
+`_output/plan.json is not valid: parts[1]: unknown repository: acme/nope`:
+
+- `parts` is not a list (`null` is not one either), or an entry is not an object.
+- A part's `repositories` is not a list of names, or names a repository that is unknown, archived or
+  listed twice in that part. The names are reported as GitHub spells them.
+
+An empty list is left out of the result, like a missing one.
+
+**What is left to forge.** Every other field is passed on as the plan has it, and a missing one is
+not an error here: how many parts there can be, their order and the fields each one needs are
+forge's rules. The agent also does not check that a part's repositories are in the plan's own list.
+Forge stores `result.parts` with the rest of the result, and does not act on it yet.
+
 ## Artifacts
 
 An artifact is something a run made or uses, with its whole content: a plan's Markdown, a
