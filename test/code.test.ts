@@ -1034,6 +1034,8 @@ test('code: the agent\'s own prompt says when to push, when to open pull request
 
   assert.match(prompt, /Push twice, and open the pull requests only at the end:\n- Once the code is written and committed, before you start the build and the tests: push your branch\./);
   assert.match(prompt, /Don't push after every commit/);
+  // Forge waits for CI after the run: a run that waits too can reach its own time limit and fail.
+  assert.match(prompt, /Don't wait for the checks \(CI\) of that push/);
   assert.match(prompt, /- Commit after each finished part of the plan\. .*\n {4}Done: .*\n {4}Left: /);
   // Only forge's prompt has checks, so only that one says how to save their results.
   assert.doesNotMatch(prompt, /--allow-empty|Passed:/);
