@@ -29,7 +29,7 @@ remembering to make them.
 |---|---|---|---|
 | 1 | `GET /v1/tickets/{ticketId}/runs/{runId}/instructions` | prepare | Before any token is minted. Every agent type makes it |
 | 2 | `GET /v1/artifacts/{artifactId}` | prepare | Right after call 1, once for each artifact of the ticket |
-| 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway check passed, or with the token of an AI plan, before OpenCode starts |
+| 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway answered and offers every model of the run, or with the token of an AI plan, before OpenCode starts |
 | 4 | `POST /v1/artifacts` | agent | After the result was checked, once for each thing the run made, such as the plan |
 | 5 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | Last. Its `status` is `succeeded`, `incomplete` or `failed` |
 
@@ -48,6 +48,11 @@ Call 1 returns everything the run needs to start, and **forge decides all of it*
 ```json
 {
   "model": "claude-opus-5-5",
+  "effort": "high",
+  "subagents": [
+    { "name": "dod_scope_checker", "model": "claude-sonnet-5-5", "effort": "low" },
+    { "name": "cost_estimator" }
+  ],
   "context": { "ticket": {
     "id": "5d1c7a2e-...", "key": "GM-042", "type": "chore", "tags": [],
     "repositories": ["acme/orders"],
@@ -63,6 +68,8 @@ Call 1 returns everything the run needs to start, and **forge decides all of it*
 | `task` | The first message the agent gets. Forge words it from the ticket and its pipeline: a build task carries the plan, a run that follows a "changes requested" decision carries the comments, and a build run after failed checks (CI) lists them. Whoever starts the Job never writes task text |
 | `system_prompt` | Who the agent is. It **replaces** the agent type's own system prompt: the one in the image, and the one in your Helm values. Forge always sends it; a run that gets none keeps the agent type's own |
 | `model` | The model the run uses, in place of the default. The default is `claude-opus-5-6`, or what your deployment sets (`llm.defaultModel`, which becomes `LLM_MODEL`). Left out when the ticket's pipeline names none; the run then uses the default. The LLM gateway must offer the model, or the run fails before it is called |
+| `effort` | How much the worker reasons: `low`, `medium`, `high`, `xhigh` or `max`. It wins over `settings.reasoningEffort` of `llm.modelOptions`. Left out when the pipeline sets none, or when the model does not support the one it sets; the run then keeps the effort of its deployment, if any |
+| `subagents` | The checks and advisors the worker can start, each with a `name` and, when the pipeline sets them, its own `model` and `effort`. Empty or left out when there are none. See [The models of a run](#the-models-of-a-run) |
 | `context.ticket.organization` | The GitHub organization the ticket belongs to: its login in lower case. A run stops before it mints a token when its GitHub App is another organization's. Optional with one organization. When the chart has several (`github.organizations`), a run whose ticket names none stops too |
 | `context.ticket.repositories` | The repositories the ticket's work is in, `owner/name`. A plan run sets them (see below). A code run gets a write token for exactly these |
 | `context.ticket.pull_requests` | The ticket's pull requests, once a code run opened them; `merged` once one is merged. A review run reviews the ones not merged. A code run asks GitHub about the ones not merged: when one is still open it is a **fix run**, which pushes to that pull request's branch and opens no new one |
@@ -74,11 +81,37 @@ worker is to start as a subagent, then the `<skill>` blocks they name. The engin
 as it is.
 
 The engine refuses instructions it cannot use, and stops the run: a `model` that is not one
-plain word, an artifact id that is not one, or more than 20 artifacts.
+plain word, an `effort` that is not one of the five, a subagent whose `name` is not one plain word
+or is the name of one of OpenCode's own agents (`build`, `plan`, `compaction`, `title`, `summary`,
+`general`, `explore`), an artifact id that is not one, or more than 20 artifacts.
 
 Forge answers 404 when the run has no instructions: it does not know the run, the run has
 already ended, or its ticket is done or cancelled. The run then fails before any token is
 minted or any model is called, so a pod that starts late does not repeat finished work.
+
+### The models of a run
+
+What a subagent runs on depends on which of the two fields forge names for it:
+
+| Forge names | The subagent runs on |
+|---|---|
+| `model` and `effort` | Both, as named |
+| only `model` | That model with **no effort**: none is sent, and the model's own default applies. This is also so when it is the worker's model |
+| only `effort` | The worker's model, with that effort |
+| neither | The worker's model and the worker's effort |
+
+A model without an effort means no effort because the worker's effort was chosen for the worker's
+model: another model may not support it.
+
+The LLM gateway must offer every model of the run. The agent container checks that before OpenCode
+starts, and a run that lacks one fails with the model's name. A run on an AI plan does not use the
+gateway, so there a model Claude Code does not offer fails only when its agent starts.
+
+The run's log names what each agent runs on, a subagent's effort after a `#`:
+
+```
+[agent] type=code model=claude-opus-5-5 effort=high subagents=[dod_scope_checker=claude-sonnet-5-5#low cost_estimator=claude-opus-5-5#high] skills=[...]
+```
 
 ## On a person's AI plan
 

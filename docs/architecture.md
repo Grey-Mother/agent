@@ -12,14 +12,14 @@ The same six stages happen for every run.
    ([job-template.md](job-template.md)). For a run started by hand, the task text goes into a
    ConfigMap named `<run-id>-input`.
 3. **prepare gets the run ready.** It gets what the run starts from: the task, the system
-   prompt, the model, and the ticket the work is for, with its repositories, pull requests and
-   artifacts. All of it comes from forge in one call, the run's instructions, when there is a
+   prompt, the models and efforts of the worker and its subagents, and the ticket the work is for,
+   with its repositories, pull requests and artifacts. All of it comes from forge in one call, the run's instructions, when there is a
    forge, and from the input ConfigMap otherwise. It writes the ticket's artifacts to files,
    validates the repositories and pull requests, mints the GitHub tokens this run needs, clones
    the repositories, copies the organization docs into the workspace, and exits.
 4. **The agent container starts.** It installs the system prompt, the agent type's skills and
-   permission rules into OpenCode, checks that the LLM gateway answers and offers the model,
-   and reports the run as `running` to forge. A run with a run code swaps it for the token
+   permission rules into OpenCode, registers each model and subagent of the run, checks that the
+   LLM gateway answers and offers every one of those models, and reports the run as `running` to forge. A run with a run code swaps it for the token
    of the ticket creator's AI plan instead, and never calls the gateway.
 5. **OpenCode does the work.** It asks the model what to do, runs the tool the model picked,
    sends the result back, and repeats until the task is done or the timeout hits. Every few seconds
@@ -95,7 +95,7 @@ and the reason the pod's deadline must stay under an hour.
 | Mount | Kind | prepare | agent | Holds |
 |---|---|---|---|---|
 | `/workspace` | emptyDir | write | write | The clones, and `_context/`, `_input/`, `_output/` |
-| `/meta` | emptyDir | write | read-only | The task, the ticket, forge's system prompt and model, the list of clones. The checks at the end read from here, so the model cannot edit what it is checked against |
+| `/meta` | emptyDir | write | read-only | The task, the ticket, forge's system prompt, models and efforts, the list of clones. The checks at the end read from here, so the model cannot edit what it is checked against |
 | `/secrets/github` | emptyDir, in memory | write | read-only | The short-lived token. Never written to disk |
 | `/secrets/github-app` | Secret `github-app`, or `github-app-<organization>` | read-only | not mounted | The App ID, the owner name, the private key |
 | `/out` | emptyDir | not mounted | write | OpenCode's events and log, `output.json` |
@@ -135,7 +135,13 @@ Each run loads only its own prompt and its own type's skills. The plan agent nev
 OpenCode runs headless: one command, no screen, no person. It starts, works and exits with a
 code, which is the shape of a Kubernetes Job. It speaks the OpenAI-compatible API, so it is not
 tied to one model vendor, and the Anthropic Messages API for Claude models where the gateway
-serves it (`llm.api`). Its version is pinned in the Dockerfile.
+serves it (`llm.api`). One run can use both, as each model has its own API. Its version is pinned
+in the Dockerfile.
+
+The worker can start subagents, each on [its own model and effort](forge-api.md#the-models-of-a-run).
+OpenCode knows an effort only as a variant of a model, and starts a subagent whose variant it does
+not know on the worker's model and effort, without an error. So the engine defines every variant a
+run uses, and `test/real-opencode.test.ts` checks what the pinned version really sends.
 
 For a run on an AI plan, OpenCode's built-in provider `claude-agent` starts Claude Code, which is
 in the image too and calls Claude with the plan's token. OpenCode still runs the tools. Only the text

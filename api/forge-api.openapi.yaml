@@ -17,15 +17,16 @@ info:
 
     1. `GET   /v1/tickets/{ticketId}/runs/{runId}/instructions`: the prepare container fetches
        everything the run starts from. Every agent type makes this call and gets the same
-       shape: the `task`, the `system_prompt` (who the agent is), the `model` when the ticket's
-       pipeline names one, and a `context` with the ticket: its repositories, its pull requests
-       and its artifacts without their content.
+       shape: the `task`, the `system_prompt` (who the agent is), the `model` and `effort` when
+       the ticket's pipeline names them, the `subagents` the worker can start, and a `context`
+       with the ticket: its repositories, its pull requests and its artifacts without their
+       content.
     2. `GET   /v1/artifacts/{artifactId}`: the prepare container reads the content of each
        artifact of the ticket (plans, designs, data, links) and writes it to a file for the
        agent.
     3. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}`: the agent
        container reports that the work begins, after it checked that the LLM gateway answers
-       or got the token of an AI plan.
+       and offers every model of the run, or got the token of an AI plan.
     4. `POST  /v1/artifacts`: the agent container saves what the run made, such as a plan, with
        its whole content. Once for each thing, before the report that names it.
     5. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
@@ -246,7 +247,8 @@ components:
       description: |
         Everything the run starts from. The client stops the run on an answer it cannot use: one
         without a `task` or without `context.ticket.repositories`, a `model` that is not one plain
-        word, an artifact id that is not one, or more than 20 artifacts.
+        word, an `effort` it does not know, a subagent without a usable `name` or with the name of
+        one of OpenCode's own agents, an artifact id that is not one, or more than 20 artifacts.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/RunInstructions' }
@@ -379,6 +381,17 @@ components:
             default. The run uses it in place of the model of its deployment, and the LLM gateway
             must offer it. Left out when neither is set: the run keeps the model of its deployment.
           examples: [claude-opus-5-5]
+        effort:
+          $ref: '#/components/schemas/Effort'
+          description: |
+            How much the worker reasons. Left out when the pipeline sets none, or when the model
+            does not support the one it sets: the run keeps the effort of its deployment, if any.
+        subagents:
+          type: array
+          description: |
+            The checks and advisors the worker can start, each with its own model and effort.
+            Empty, or left out by an older forge, when the station has none.
+          items: { $ref: '#/components/schemas/RunSubagent' }
         context:
           type: object
           description: What the run reads besides its task.
@@ -399,6 +412,33 @@ components:
             worker starts as a subagent, then the `<skill>` blocks they name. It replaces the
             agent type's own system prompt, the image's and the one in the Helm values. Forge
             always sends it; a run that gets none, or an empty one, keeps the agent type's own.
+    Effort:
+      type: string
+      enum: [low, medium, high, xhigh, max]
+      description: How much a model reasons.
+    RunSubagent:
+      type: object
+      description: |
+        A check or an advisor of the station. The client reads these fields and ignores any other.
+      required: [name]
+      properties:
+        name:
+          type: string
+          pattern: '^[A-Za-z][A-Za-z0-9_-]*$'
+          description: |
+            The name the worker starts it by. Not one of OpenCode's own agents: `build`, `plan`,
+            `compaction`, `title`, `summary`, `general` or `explore`.
+          examples: [dod_scope_checker]
+        model:
+          type: string
+          description: |
+            The model it runs on, which the LLM gateway must offer. Left out: the worker's model.
+          examples: [claude-sonnet-5-5]
+        effort:
+          $ref: '#/components/schemas/Effort'
+          description: |
+            How much it reasons. Left out next to a `model`: no effort is sent, and the model's own
+            default applies. Left out without a `model`: the worker's effort.
     ContextTicket:
       type: object
       description: |
