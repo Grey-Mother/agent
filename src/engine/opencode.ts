@@ -1,7 +1,7 @@
 // OpenCode, the harness: its config, the check before it starts, the run itself, and what its
 // event stream says about the run. Written for OpenCode v2 (see the version pinned in the Dockerfile).
 import { spawn } from 'node:child_process';
-import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -772,6 +772,42 @@ export function childEnv(settings: Settings, githubToken: string, planToken: str
   return env;
 }
 
+function reasonFrom(err: unknown): string {
+  const reason: string = err instanceof Error ? err.message : String(err);
+
+  return reason;
+}
+
+/** Removes a log that can still hold a secret, and says so in one warning. Never throws. */
+function removeLog(file: string, reason: string): void {
+  let ending: string = 'so it is removed';
+  try {
+    rmSync(file, { force: true });
+  } catch (err) {
+    const why: string = reasonFrom(err);
+    ending = `and it is still there, as removing it failed too (${why})`;
+  }
+
+  log(`warning: could not hide secrets in ${file}, ${ending}: ${reason}`);
+}
+
+/**
+ * Closes the file OpenCode's stderr went to and hides the secrets in it. Never throws: it runs
+ * when OpenCode has ended, and a log that cannot be rewritten must not cost the run its report.
+ */
+function closeLog(file: string, fd: number, secrets: readonly string[]): void {
+  try {
+    closeSync(fd);
+    // NOTE: hidden only now: a pipe for stderr would keep the run open until every leftover process lets go of it
+    const printed: string = readFileSync(file, 'utf8');
+    const hidden: string = hideSecrets(secrets, printed);
+    writeFileSync(file, hidden);
+  } catch (err) {
+    const reason: string = reasonFrom(err);
+    removeLog(file, reason);
+  }
+}
+
 /** Runs OpenCode headless on the prompt, inside the workspace, until it exits or the timeout hits. */
 export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent): Promise<OpenCodeRun> {
   mkdirSync(settings.outDir, { recursive: true });
@@ -808,12 +844,14 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
       if (trace) process.stdout.write(`${trace}\n`);
     });
 
+    let cleaned: boolean = false;
     const cleanup = (): void => {
+      // NOTE: an OpenCode that cannot start sends both error and close
+      if (cleaned) return;
+      cleaned = true;
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
-      closeSync(stderrFd);
-      // NOTE: hidden only now: a pipe for stderr would keep the run open until every leftover process lets go of it
-      writeFileSync(stderrFile, hideSecrets(secrets, readFileSync(stderrFile, 'utf8')));
+      closeLog(stderrFile, stderrFd, secrets);
     };
     child.on('error', (err) => {
       cleanup();

@@ -2,7 +2,7 @@
 // A stand-in for the OpenCode CLI in tests. It does what a model would have done for the
 // scenario named in FAKE_OPENCODE_SCENARIO, and prints OpenCode's NDJSON events.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const scenario = process.env.FAKE_OPENCODE_SCENARIO ?? 'ok';
@@ -16,6 +16,13 @@ if (process.env.FAKE_OPENCODE_RECORD) {
 
 if (process.env.FAKE_OPENCODE_STARTS) appendFileSync(process.env.FAKE_OPENCODE_STARTS, `${JSON.stringify({ argv: process.argv.slice(2), env: { ...process.env } })}\n`);
 if (process.env.FAKE_STDERR) console.error(process.env.FAKE_STDERR);
+// NOTE: breaks the file the engine sends stderr to, so the engine cannot hide the secrets in it
+if (process.env.FAKE_BREAK_LOG) {
+  const log = join(process.env.OUT_DIR, 'opencode.log');
+  if (process.env.FAKE_BREAK_LOG === 'read-only') chmodSync(log, 0o444);
+  else rmSync(log);
+  if (process.env.FAKE_BREAK_LOG === 'folder') mkdirSync(log);
+}
 // NOTE: a process that outlives OpenCode and keeps its stderr, as a local MCP server can
 if (process.env.FAKE_LEFTOVER) spawn('sleep', [process.env.FAKE_LEFTOVER], { stdio: ['ignore', 'ignore', 'inherit'], detached: true }).unref();
 // NOTE: git runs the command named here on `git status`, with the environment it was given
