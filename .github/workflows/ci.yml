@@ -19,6 +19,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      # The version of the image. The test with the real OpenCode is skipped without it, and fails in CI.
+      - name: Install the OpenCode of the Dockerfile
+        run: |
+          version="$(sed -n 's/^ARG OPENCODE_VERSION=//p' Dockerfile)"
+          npm install -g --allow-scripts=@opencode/cli "@opencode/cli@$version"
+          opencode --version
       - run: npm test
       - run: npm run build
 
