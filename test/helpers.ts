@@ -1,15 +1,16 @@
 // Test helpers: a sandbox folder that stands in for the pod's volumes, and small HTTP servers
 // that stand in for GitHub, the LLM gateway and forge.
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Dirent } from 'node:fs';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { text } from 'stream/consumers';
 import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
 import type { Settings } from '../src/engine/settings.ts';
@@ -94,6 +95,93 @@ export async function mockServer(...routes: Route[]): Promise<MockServer> {
   };
 
   return mock;
+}
+
+/** What a model answers in one step: text, or calls of a tool. */
+export interface ModelAnswer {
+  text?: string;
+  calls?: { name: string; input: object }[];
+}
+
+type Chunk = Record<string, unknown>;
+
+const MESSAGES_PATH: string = '/v1/messages';
+const COMPLETIONS_PATH: string = '/v1/chat/completions';
+
+// NOTE: the events of the Anthropic Messages API, one content block for the text or for each call
+function messagesEvents(model: string, { text: said = '', calls = [] }: ModelAnswer): Chunk[] {
+  const texts: Chunk[][] = said ? [[{ content_block: { type: 'text', text: '' } }, { delta: { type: 'text_delta', text: said } }]] : [];
+  const tools: Chunk[][] = calls.map(({ name, input }) => [{ content_block: { type: 'tool_use', id: `toolu_${randomUUID()}`, name, input: {} } }, { delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } }]);
+  const blocks: Chunk[] = [...texts, ...tools].flatMap(([start, delta], index) => [{ type: 'content_block_start', index, ...start }, { type: 'content_block_delta', index, ...delta }, { type: 'content_block_stop', index }]);
+  const message: Chunk = { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } };
+  const events: Chunk[] = [{ type: 'message_start', message }, ...blocks, { type: 'message_delta', delta: { stop_reason: calls.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } }, { type: 'message_stop' }];
+
+  return events;
+}
+
+// NOTE: the chunks of the OpenAI-compatible API, the last one with the usage
+function completionChunks(model: string, { text: said = '', calls = [] }: ModelAnswer): Chunk[] {
+  const base: Chunk = { id: `chatcmpl-${randomUUID()}`, object: 'chat.completion.chunk', created: 1, model };
+  const tools: Chunk[] = calls.map(({ name, input }, index) => ({ index, id: `call_${randomUUID()}`, type: 'function', function: { name, arguments: JSON.stringify(input) } }));
+  const delta: Chunk = { role: 'assistant', ...(said && { content: said }), ...(tools.length > 0 && { tool_calls: tools }) };
+  const chunks: Chunk[] = [
+    { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
+    { ...base, choices: [{ index: 0, delta: {}, finish_reason: tools.length ? 'tool_calls' : 'stop' }] },
+    { ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+  ];
+
+  return chunks;
+}
+
+function sendStream(res: ServerResponse, lines: string[]): void {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  res.end(lines.map((line) => `${line}\n\n`).join(''));
+}
+
+function sendAnswer(res: ServerResponse, { path, body }: Recorded, answer: ModelAnswer): void {
+  if (path === MESSAGES_PATH) {
+    const lines: string[] = messagesEvents(body.model, answer).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}`);
+    sendStream(res, lines);
+
+    return;
+  }
+
+  const lines: string[] = completionChunks(body.model, answer).map((chunk) => `data: ${JSON.stringify(chunk)}`);
+  sendStream(res, [...lines, 'data: [DONE]']);
+}
+
+/** The LLM gateway for the real OpenCode: offers `models`, serves both APIs as streams, and records what a model was asked. */
+export async function streamingGateway(models: string[], answerOf: (request: Recorded) => ModelAnswer): Promise<Pick<MockServer, 'url' | 'requests' | 'close'>> {
+  const requests: Recorded[] = [];
+  const server: Server = createServer(async (req, res) => {
+    const raw: string = await text(req);
+    const request: Recorded = { method: req.method ?? '', path: req.url ?? '', headers: req.headers, body: raw ? JSON.parse(raw) : undefined };
+    const fixed: Answer | undefined = request.path === '/v1/models' ? { body: { data: models.map((id) => ({ id })) } } : undefined;
+    // NOTE: only a request without a model is the engine's check of the route
+    const refused: Answer | undefined = request.body?.model ? undefined : messagesRoutes(request);
+    const plain: Answer | undefined = fixed ?? refused;
+    const served: boolean = [MESSAGES_PATH, COMPLETIONS_PATH].includes(request.path);
+
+    if (plain || !served) {
+      res.writeHead(plain?.status ?? (plain ? 200 : 404), { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(plain?.body ?? {}));
+
+      return;
+    }
+
+    requests.push(request);
+    const answer: ModelAnswer = answerOf(request);
+    sendAnswer(res, request, answer);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const close = (): Promise<void> =>
+    new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+
+  return { url: `http://127.0.0.1:${port}`, requests, close };
 }
 
 /** The login GitHub shows for what the test App posts. */
