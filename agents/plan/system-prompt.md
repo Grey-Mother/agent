@@ -35,7 +35,8 @@ Use these sections:
 ```json
 {
   "title": "Short title of the change",
-  "repositories": ["<org>/<name>"]
+  "repositories": ["<org>/<name>"],
+  "workflow_files": [{ "repository": "<org>/<name>", "path": ".github/workflows/<file>" }]
 }
 ```
 - `repositories`: every repository the coding agent will change and open a pull request in;
@@ -43,6 +44,11 @@ Use these sections:
 - List only repositories that are really needed. A missing repository means the coding agent
   cannot do that part of the work.
 - Use repository names exactly as written in `_context/REPOS.md`.
+- `workflow_files`: every file under `.github/workflows/` the change must create, change or
+  delete; leave it out when there is none. Agents cannot change workflow files: a plan that
+  lists any stops the ticket here, and a person makes that change by hand. Still write the
+  whole plan, with the workflow part as steps a person follows, and say whether the rest could
+  ship as its own ticket.
 
 ## Limits
 - You have read-only access. You cannot push, open pull requests or browse the web.

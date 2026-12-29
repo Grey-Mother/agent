@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, beforeEach, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from 'node:test';
 import { READ_PERMISSIONS } from '../src/engine/github-app.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
-import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, messagesRoutes, mockServer, sandbox } from './helpers.ts';
-import type { MockServer, Recorded, Sandbox } from './helpers.ts';
+import { captureLog, forgeInstructions, forgeReportAnswer, githubAppRoutes, llmRoutes, messagesRoutes, mockServer, runFake, sandbox } from './helpers.ts';
+import type { Ended, MockServer, Recorded, Sandbox } from './helpers.ts';
 
 let github: MockServer;
 let llm: MockServer;
@@ -410,8 +410,8 @@ test('plan: a run forge records as failed fails, whatever the run itself conclud
   process.env.FAKE_OPENCODE_SCENARIO = 'plan';
   process.env.FAKE_PLAN_JSON = JSON.stringify({ repositories: ['acme/orders'] });
   // What forge does with a succeeded run whose result it cannot use.
-  forgeReport = (request) => forgeReportAnswer(request, request.body.status === 'succeeded' ? { status: 'failed', error: 'invalid code output' } : {});
-  await assert.rejects(run(box.settings()), { message: 'forge recorded the run as failed: invalid code output' });
+  forgeReport = (request) => forgeReportAnswer(request, request.body.status === 'succeeded' ? { status: 'failed', error: 'invalid code output: no pull requests' } : {});
+  await assert.rejects(run(box.settings()), { message: 'forge recorded the run as failed: invalid code output: no pull requests' });
   // The run's own document is unchanged: it is what the run concluded.
   assert.equal(JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8')).status, 'succeeded');
 });
@@ -481,6 +481,83 @@ test('plan: a plan that changes an archived repository, lists one twice or does 
     await assert.rejects(run(box.settings()), message);
     assert.equal(JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8')).status, 'failed');
   }
+});
+
+describe('plan: workflow files', () => {
+  const file: Record<string, string> = { repository: 'acme/orders', path: '.github/workflows/ci.yml' };
+
+  // NOTE: ends a plan run that wrote this plan.json
+  async function endPlan(plan: Record<string, unknown>, extra: Record<string, string> = {}): Promise<Ended> {
+    const box: Sandbox = planSandbox(extra);
+    await prepare(box.settings());
+    const ended: Ended = await runFake(box, { FAKE_OPENCODE_SCENARIO: 'plan', FAKE_PLAN_JSON: JSON.stringify(plan) });
+
+    return ended;
+  }
+
+  test('a plan that changes them makes the run incomplete, names them and keeps the plan, also when it changes repositories', async () => {
+    // NOTE: an archived repository is fine here, as no agent pushes to it
+    const workflow_files: Record<string, string>[] = [
+      { repository: 'ACME/orders', path: '.github/workflows/pr-check.yml' },
+      { repository: 'acme/legacy', path: '.github/workflows/old/ci.yml' },
+    ];
+
+    for (const { plan, repositories } of [
+      { plan: { title: 'CI' }, repositories: {} },
+      { plan: { title: 'CI', repositories: ['acme/orders'] }, repositories: { repositories: ['acme/Orders'] } },
+    ]) {
+      const { document, prompt }: Ended = await endPlan({ ...plan, workflow_files });
+
+      assert.equal(document.status, 'incomplete');
+      assert.equal(
+        document.error,
+        'the plan changes workflow files, which agents cannot change; a person must make this change by hand: acme/Orders .github/workflows/pr-check.yml, acme/legacy .github/workflows/old/ci.yml',
+      );
+      assert.deepEqual(document.result, {
+        title: 'CI',
+        ...repositories,
+        workflow_files: [{ repository: 'acme/Orders', path: '.github/workflows/pr-check.yml' }, { repository: 'acme/legacy', path: '.github/workflows/old/ci.yml' }],
+        artifacts: [{ id: 'artifact-saved' }],
+      });
+      // NOTE: the test's forge refuses a report that does not fit its contract
+      assert.deepEqual(forge.requests.at(-1)?.body, JSON.parse(JSON.stringify(document)));
+      assert.match(prompt, /list those files as\n {2}"workflow_files" in plan\.json/);
+    }
+  });
+
+  test('an empty list is a plan without them', async () => {
+    const withRepository: Ended = await endPlan({ title: 'CI', repositories: ['acme/orders'], workflow_files: [] });
+    const without: Ended = await endPlan({ title: 'CI', workflow_files: [] });
+
+    assert.equal(withRepository.document.status, 'succeeded');
+    assert.deepEqual(withRepository.document.result, { title: 'CI', repositories: ['acme/Orders'], artifacts: [{ id: 'artifact-saved' }] });
+    assert.equal(without.document.status, 'incomplete');
+    assert.match(without.document.error ?? '', /^the plan changes no repository/);
+  });
+
+  test('an entry that cannot be right fails the run', async () => {
+    const long: string = `.github/workflows/${'x'.repeat(1000)}`;
+    const many: Record<string, string>[] = Array.from({ length: 101 }, (_, i) => ({ ...file, path: `.github/workflows/${i}.yml` }));
+    for (const { workflow_files, problem } of [
+      { workflow_files: [{ ...file, repository: 'acme/nope' }], problem: 'unknown repository: acme/nope' },
+      { workflow_files: [{ ...file, path: 'src/app.ts' }], problem: 'not a file under .github/workflows/: src/app.ts' },
+      { workflow_files: [{ ...file, path: '/.github/workflows/ci.yml' }], problem: 'not a file under .github/workflows/: /.github/workflows/ci.yml' },
+      { workflow_files: [{ ...file, path: '.github/workflows/../../src/app.ts' }], problem: 'not a file under .github/workflows/: .github/workflows/../../src/app.ts' },
+      { workflow_files: [{ ...file, path: '.github/workflows/a\\b.yml' }], problem: 'not a file under .github/workflows/: .github/workflows/a\\b.yml' },
+      { workflow_files: [{ ...file, path: long }], problem: `not a file under .github/workflows/: ${long}` },
+      { workflow_files: [file, { ...file, repository: 'acme/Orders' }], problem: 'acme/Orders .github/workflows/ci.yml is listed more than once' },
+      { workflow_files: [{ repository: 'acme/orders' }], problem: 'an entry in "workflow_files" has no repository and path' },
+      { workflow_files: ['.github/workflows/ci.yml'], problem: 'an entry in "workflow_files" has no repository and path' },
+      { workflow_files: '.github/workflows/ci.yml', problem: '"workflow_files" must be a list' },
+      { workflow_files: null, problem: '"workflow_files" must be a list' },
+      { workflow_files: many, problem: '"workflow_files" has more than 100 entries' },
+    ]) {
+      const { document }: Ended = await endPlan({ repositories: ['acme/orders'], workflow_files }, { FORGE_API_URL: '', TICKET_ID: '' });
+
+      assert.equal(document.status, 'failed');
+      assert.equal(document.error, `_output/plan.json is not valid: ${problem}`);
+    }
+  });
 });
 
 test('plan: without forge, a ConfigMap can replace the system prompt and add skills', async () => {
