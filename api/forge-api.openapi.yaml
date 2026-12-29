@@ -31,8 +31,9 @@ info:
        its whole content. Once for each thing, before the report that names it.
     5. `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the run's output document: the final
        status together with all outputs of the run. Forge checks seven fields of its `result`
-       (`repositories`, `artifacts`, `pull_requests`, `reviews`, `risk`), sets the ticket's
-       repositories from a succeeded plan run's, and attaches the run's artifacts to the ticket.
+       (`repositories`, `workflow_files`, `artifacts`, `pull_requests`, `nothing_to_change`,
+       `reviews`, `risk`), sets the ticket's repositories from a succeeded plan run's, and
+       attaches the run's artifacts to the ticket.
        It answers with the run as it recorded it.
 
     A run that forge requested on a person's AI plan has a run code, and the agent container makes

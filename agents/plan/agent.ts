@@ -9,7 +9,7 @@
 //                  A plan that changes files under .github/workflows/ makes the run incomplete too and
 //                  names them in `workflow_files`: no agent can push them, so a person has to.
 import { READ_PERMISSIONS } from '../../src/index.ts';
-import type { AgentType, CatalogEntry, RunArtifact, RunContext } from '../../src/index.ts';
+import type { AgentResult, AgentType, CatalogEntry, RunArtifact, RunContext } from '../../src/index.ts';
 
 export interface PlanResult {
   title: string;
@@ -83,10 +83,9 @@ function checkRepositories(ctx: RunContext, listed: unknown): string[] {
 const nameFile = ({ repository, path }: WorkflowFile): string => `${repository} ${path}`;
 
 // NOTE: why an entry of "workflow_files" cannot be used, or '' when it can; an archived repository is fine, as no agent pushes there
-function workflowFileProblem({ repository, path }: WorkflowFile, found: CatalogEntry | undefined, taken: WorkflowFile[]): string {
-  if (!found) return `unknown repository: ${repository}`;
+function workflowFileProblem({ repository, path }: WorkflowFile, taken: WorkflowFile[]): string {
   if (!isWorkflowPath(path)) return `not a file under .github/workflows/: ${path}`;
-  if (taken.some((file) => file.repository === found.repository && file.path === path)) return `${found.repository} ${path} is listed more than once`;
+  if (taken.some((file) => file.repository === repository && file.path === path)) return `${repository} ${path} is listed more than once`;
   return '';
 }
 
@@ -105,13 +104,48 @@ function checkWorkflowFiles(ctx: RunContext, listed: unknown = []): WorkflowFile
     }
 
     const found: CatalogEntry | undefined = known.get(entry.repository.toLowerCase());
-    const problem: string = workflowFileProblem(entry, found, files);
+    if (!found) {
+      errors.push(`unknown repository: ${entry.repository}`);
+      continue;
+    }
+
+    const file: WorkflowFile = { repository: found.repository, path: entry.path };
+    const problem: string = workflowFileProblem(file, files);
     if (problem) errors.push(problem);
-    else if (found) files.push({ repository: found.repository, path: entry.path });
+    else files.push(file);
   }
 
   if (errors.length) return ctx.fail(`_output/plan.json is not valid: ${errors.join('; ')}`);
   return files;
+}
+
+function readPlanJson(ctx: RunContext): Record<string, unknown> {
+  const planJson: string | null = ctx.readOutputFile('plan.json');
+  if (!planJson?.trim()) return ctx.fail('the agent did not write _output/plan.json');
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(planJson);
+  } catch {
+    ctx.fail('_output/plan.json is not valid JSON');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) ctx.fail('_output/plan.json is not a JSON object');
+
+  return parsed;
+}
+
+function readTitle({ title }: Record<string, unknown>): string {
+  const line: string = typeof title === 'string' ? title.replace(/\s+/g, ' ').trim() : '';
+
+  return line;
+}
+
+// NOTE: the plan is kept, but a success would start a build that cannot push these files
+function workflowStop(result: PlanResult, artifacts: RunArtifact[], files: WorkflowFile[]): AgentResult {
+  const names: string = files.map(nameFile).join(', ');
+  const stopped: AgentResult = { result, artifacts, status: 'incomplete', message: `${WORKFLOW_REASON}: ${names}` };
+
+  return stopped;
 }
 
 const plan: AgentType = {
@@ -155,20 +189,11 @@ const plan: AgentType = {
 
   async result(ctx) {
     const planMd = ctx.readOutputFile('plan.md');
-    const planJson = ctx.readOutputFile('plan.json');
     if (!planMd?.trim()) return ctx.fail('the agent did not write _output/plan.md');
-    if (!planJson?.trim()) return ctx.fail('the agent did not write _output/plan.json');
 
-    let parsed: any;
-    try {
-      parsed = JSON.parse(planJson);
-    } catch {
-      ctx.fail('_output/plan.json is not valid JSON');
-    }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) ctx.fail('_output/plan.json is not a JSON object');
-
+    const parsed: Record<string, unknown> = readPlanJson(ctx);
     const repositories = checkRepositories(ctx, parsed.repositories);
-    const title: string = typeof parsed.title === 'string' ? parsed.title.replace(/\s+/g, ' ').trim() : '';
+    const title: string = readTitle(parsed);
     const workflowFiles: WorkflowFile[] = checkWorkflowFiles(ctx, parsed.workflow_files);
     const result: PlanResult = {
       title,
@@ -179,10 +204,11 @@ const plan: AgentType = {
     // The plan is what the run made: forge keeps its content and gives it to the runs after this one.
     const artifacts: RunArtifact[] = [{ type: 'plan', name: (title || PLAN_NAME).slice(0, MAX_NAME), content: planMd }];
     if (hasWorkflowFiles(workflowFiles)) {
-      const names: string = workflowFiles.map(nameFile).join(', ');
+      const stopped: AgentResult = workflowStop(result, artifacts, workflowFiles);
 
-      return { result, artifacts, status: 'incomplete', message: `${WORKFLOW_REASON}: ${names}` };
+      return stopped;
     }
+
     if (!hasRepositories(repositories)) {
       // The plan itself is kept: it says why nothing changes. But the run must not count as a
       // success, or the next agent would be started with nothing to implement.

@@ -411,6 +411,8 @@ export interface Ended {
   document: OutputDocument;
   log: string;
   prompt: string;
+  // NOTE: what the run was rejected with, which is the pod's termination message; '' for a success
+  rejection: string;
 }
 
 /** Runs the agent container on the fake OpenCode, with `fake` as its FAKE_ variables, which are gone afterwards. */
@@ -420,12 +422,13 @@ export async function runFake(box: Sandbox, fake: Record<string, string>): Promi
   const variables: Record<string, string> = { OPENCODE_CONFIG: join(box.dir, 'etc-opencode', 'opencode.json'), FAKE_OPENCODE_RECORD: record, ...fake };
   Object.assign(process.env, variables);
 
+  let rejection: string = '';
   const log: string = await captureLog(async () => {
     try {
       const settings: Settings = box.settings();
       await run(settings);
-    } catch {
-      // NOTE: a run that did not succeed is rejected; its document says why
+    } catch (error) {
+      rejection = error instanceof Error ? error.message : String(error);
     }
   });
 
@@ -436,7 +439,7 @@ export async function runFake(box: Sandbox, fake: Record<string, string>): Promi
 
   const document: OutputDocument = JSON.parse(readFileSync(join(box.dir, 'out', 'output.json'), 'utf8'));
   const { prompt }: { prompt: string } = JSON.parse(readFileSync(record, 'utf8'));
-  const ended: Ended = { document, log, prompt };
+  const ended: Ended = { document, log, prompt, rejection };
 
   return ended;
 }

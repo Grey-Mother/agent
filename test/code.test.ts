@@ -443,7 +443,7 @@ test('code: a ticket whose pull requests are all merged gets a first build, not 
 });
 
 describe('code: a build with nothing left to change', () => {
-  const IGNORED: RegExp = /WARNING: _output\/nothing-to-change\.md ignored: the run has work or a pull request/;
+  const IGNORED: RegExp = /WARNING: _output\/nothing-to-change\.md ignored: only a first build without work or a pull request can use it/;
   // NOTE: the command of a model that says nothing is left to change
   const sayNothing = (reason: string): string => `mkdir -p _output && printf '${reason}' > _output/nothing-to-change.md`;
 
@@ -453,10 +453,11 @@ describe('code: a build with nothing left to change', () => {
     await prepare(box.settings());
     forge.requests.length = 0;
 
-    const { document, log, prompt }: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok', FAKE_COMMAND: sayNothing('\\n On main since #87 \\n') });
+    const { document, log, prompt, rejection }: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'ok', FAKE_COMMAND: sayNothing('\\n On main since #87 \\n') });
 
     assert.equal(document.status, 'incomplete');
     assert.equal(document.error, 'nothing to change: On main since #87');
+    assert.equal(rejection, 'incomplete: nothing to change: On main since #87');
     assert.deepEqual(document.result, { branch: TICKET_BRANCH, pull_requests: [], unpublished: [], nothing_to_change: { reason: 'On main since #87' } });
     // NOTE: the test's forge refuses a report that does not fit its contract
     assert.deepEqual(forge.requests.map((r) => `${r.method} ${r.body.status}`), ['PATCH running', 'PATCH incomplete']);

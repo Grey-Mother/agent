@@ -14,7 +14,7 @@
 //                  A first build that finds the plan's change already made changes nothing and says why in
 //                  _output/nothing-to-change.md. The run is then incomplete, with result.nothing_to_change.
 import { BRANCH_PREFIX, PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, UNFINISHED_TITLE, WRITE_PERMISSIONS } from '../../src/index.ts';
-import type { AgentType, CloneRequest, ExecResult, PrepareContext, RepoRecord, RunContext, Settings, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
+import type { AgentResult, AgentType, CloneRequest, ExecResult, PrepareContext, RepoRecord, RunContext, Settings, TicketArtifact, TicketPullRequest } from '../../src/index.ts';
 
 // NOTE: a pull request as the run reports it; forge's contract fixes these three fields
 export interface PullRequest {
@@ -430,6 +430,25 @@ function nothingReason(ctx: RunContext): string {
   return reason;
 }
 
+const hasNoWork = ({ pull_requests, unpublished }: CodeResult): boolean => !pull_requests.length && !unpublished.length;
+
+// NOTE: how a first build without work ends when the agent said why, or undefined when the run ends another way
+function nothingToChange(ctx: RunContext, fix: boolean, result: CodeResult): AgentResult | undefined {
+  const reason: string = nothingReason(ctx);
+  if (!reason) return undefined;
+
+  const canStop: boolean = !fix && hasNoWork(result);
+  if (!canStop) {
+    ctx.log(`WARNING: _output/${NOTHING_FILE} ignored: only a first build without work or a pull request can use it`);
+
+    return undefined;
+  }
+
+  const stopped: AgentResult = { result: { ...result, nothing_to_change: { reason } }, status: 'incomplete', message: `nothing to change: ${reason}` };
+
+  return stopped;
+}
+
 const code: AgentType = {
   async prepare(ctx) {
     if (!ctx.task.trim()) ctx.fail('no task: the request gave none and the run\'s input has none');
@@ -581,12 +600,8 @@ const code: AgentType = {
     }
 
     const result: CodeResult = { branch, pull_requests: pullRequests, unpublished };
-    const reason: string = nothingReason(ctx);
-    const canStop: boolean = !fix && !pullRequests.length && !unpublished.length;
-    if (reason && !canStop) ctx.log(`WARNING: _output/${NOTHING_FILE} ignored: the run has work or a pull request`);
-    if (reason && canStop) {
-      return { result: { ...result, nothing_to_change: { reason } }, status: 'incomplete', message: `nothing to change: ${reason}` };
-    }
+    const stopped: AgentResult | undefined = nothingToChange(ctx, fix, result);
+    if (stopped) return stopped;
     if (unpublished.length) {
       return { result, status: 'incomplete', message: `work left unpublished: ${unpublished.map((u) => `${u.repository} ${u.problem}`).join('; ')}` };
     }
