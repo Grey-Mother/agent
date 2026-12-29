@@ -255,17 +255,29 @@ function namedApi(url: string, check: RouteCheck): LlmApi {
   return 'anthropic';
 }
 
+/** The API one model of the run uses, where `api` is the one chooseApi gave: auto sends only Claude models to the Anthropic Messages API. */
+export function apiOf(settings: Settings, model: string, api: LlmApi): LlmApi {
+  const own: LlmApi = isAuto(settings.llmApi) && !isClaude(model) ? 'openai' : api;
+
+  return own;
+}
+
+function logOtherApi(settings: Settings, models: string[], api: LlmApi): void {
+  const others: string[] = models.filter((model) => apiOf(settings, model, api) !== api);
+  if (others.length) log(`LLM API: OpenAI-compatible for ${others.join(', ')}`);
+}
+
 /**
- * The API of the gateway this run uses. The Anthropic Messages API gives the model its own
+ * The API of the gateway for the run's `models`; apiOf says which of them use it. The Anthropic Messages API gives the model its own
  * reasoning back on the next turn, which the OpenAI-compatible one does not: without it a Claude
  * model reasons again from the start between tool calls. OpenCode retries a route the gateway
  * does not have silently until the timeout, so the route is checked first. `retryMs` is the
  * first wait of that check.
  */
-export async function chooseApi(settings: Settings, retryMs: number = ROUTE_CHECK_RETRY_MS): Promise<LlmApi> {
-  const { llmApi, llmModel, llmModelOptions }: Settings = settings;
+export async function chooseApi(settings: Settings, retryMs: number = ROUTE_CHECK_RETRY_MS, models: string[] = [settings.llmModel]): Promise<LlmApi> {
+  const { llmApi, llmModelOptions }: Settings = settings;
   if (isOpenAi(llmApi)) return 'openai';
-  if (isAuto(llmApi) && !isClaude(llmModel)) return 'openai';
+  if (isAuto(llmApi) && !models.some(isClaude)) return 'openai';
   if (isAuto(llmApi) && hasRequestFields(llmModelOptions)) {
     log('LLM API: OpenAI-compatible, as LLM_MODEL_OPTIONS holds request fields (body), which are written for one API: set LLM_API to anthropic when they are for the Anthropic Messages API');
 
@@ -275,6 +287,7 @@ export async function chooseApi(settings: Settings, retryMs: number = ROUTE_CHEC
   const url: string = messagesUrl(settings);
   const check: RouteCheck = await checkMessagesRoute(settings, retryMs);
   const api: LlmApi = isAuto(llmApi) ? autoApi(url, check) : namedApi(url, check);
+  logOtherApi(settings, models, api);
 
   return api;
 }
@@ -320,10 +333,11 @@ function splitEffort(options: Record<string, unknown>, api: LlmApi): SplitOption
   return split;
 }
 
-/** The effort LLM_MODEL_OPTIONS gives the worker, if any. */
+/** The effort LLM_MODEL_OPTIONS gives the worker, if any. `api` is the one chooseApi gave. */
 export function deploymentEffort(settings: Settings, api: LlmApi): string | undefined {
-  const options: Record<string, unknown> = modelOptions(settings, api);
-  const { effort }: SplitOptions = splitEffort(options, api);
+  const own: LlmApi = apiOf(settings, settings.llmModel, api);
+  const options: Record<string, unknown> = modelOptions(settings, own);
+  const { effort }: SplitOptions = splitEffort(options, own);
 
   return effort;
 }
@@ -346,11 +360,15 @@ function withVariants(options: Record<string, unknown>, efforts: string[], api: 
 
 /** One model's entry in the provider of the gateway. */
 function modelEntry(settings: Settings, models: RunModels, api: LlmApi, model: string): Record<string, unknown> {
-  const all: Record<string, unknown> = modelOptions(settings, api, model);
+  const own: LlmApi = apiOf(settings, model, api);
+  const all: Record<string, unknown> = modelOptions(settings, own, model);
   // NOTE: an effort in the entry goes out with every request of the model, also of a subagent that is to have none
-  const { options }: SplitOptions = hasSubagents(models) ? splitEffort(all, api) : { options: all };
+  const { options }: SplitOptions = hasSubagents(models) ? splitEffort(all, own) : { options: all };
   const efforts: string[] = effortsOf(models, model);
-  const entry: Record<string, unknown> = withVariants(options, efforts, api);
+  const extended: Record<string, unknown> = withVariants(options, efforts, own);
+  // NOTE: the provider has the package of the worker's API
+  const differs: boolean = own !== apiOf(settings, models.worker.model, api);
+  const entry: Record<string, unknown> = { ...(differs && { package: PACKAGES[own] }), ...extended };
 
   return entry;
 }
@@ -358,9 +376,10 @@ function modelEntry(settings: Settings, models: RunModels, api: LlmApi, model: s
 /** The gateway as OpenCode's provider, with every model of the run. */
 function gatewayProvider(settings: Settings, models: RunModels, api: LlmApi): Record<string, unknown> {
   const entries: [string, unknown][] = modelNames(models).map((model) => [model, modelEntry(settings, models, api, model)]);
+  const own: LlmApi = apiOf(settings, models.worker.model, api);
   const provider: Record<string, unknown> = {
     name: 'LLM gateway',
-    package: PACKAGES[api],
+    package: PACKAGES[own],
     settings: { baseURL: '{env:LLM_BASE_URL}', apiKey: '{env:LLM_API_KEY}' },
     models: Object.fromEntries(entries),
   };
@@ -521,11 +540,18 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
   return names;
 }
 
+function describeMissing(missing: string[]): string {
+  const names: string = missing.map((model) => `'${model}'`).join(', ');
+  const text: string = missing.length > 1 ? `models ${names} are` : `model ${names} is`;
+
+  return text;
+}
+
 /**
  * OpenCode retries a bad gateway address silently until the timeout, so check first that the
- * gateway answers and offers the model. A wrong address fails in seconds.
+ * gateway answers and offers every model of the run. A wrong address fails in seconds.
  */
-export async function preflight(settings: Settings): Promise<void> {
+export async function preflight(settings: Settings, models: string[]): Promise<void> {
   let status: number;
   let text: string;
   try {
@@ -546,8 +572,9 @@ export async function preflight(settings: Settings): Promise<void> {
     return fail(`the LLM gateway at ${settings.llmBaseUrl} did not return JSON for /models`);
   }
   const ids: string[] = Array.isArray(body?.data) ? body.data.map((m: any) => String(m?.id)) : [];
-  if (!ids.includes(settings.llmModel)) {
-    fail(`model '${settings.llmModel}' is not offered by the LLM gateway at ${settings.llmBaseUrl} (offered: ${ids.join(', ') || 'none'})`);
+  const missing: string[] = models.filter((model) => !ids.includes(model));
+  if (missing.length) {
+    fail(`${describeMissing(missing)} not offered by the LLM gateway at ${settings.llmBaseUrl} (offered: ${ids.join(', ') || 'none'})`);
   }
 }
 

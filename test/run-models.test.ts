@@ -304,5 +304,83 @@ describe('The models of a run', () => {
         assert.deepEqual([lastReport().status, lastReport().error], ['failed', message]);
       });
     }
+
+    describe('on which API of the gateway', () => {
+      const OPENAI: string = '@opencode/ai/providers/openai-compatible';
+      const ANTHROPIC: string = '@opencode/ai/providers/anthropic';
+      const url = (): string => `${gateway.url}/v1/messages`;
+      const routeChecks = (): number => gateway.requests.filter(({ path }) => path === '/v1/messages').length;
+      const packagesOf = (models: Record<string, Entry>): Record<string, string | undefined> => Object.fromEntries(Object.entries(models).map(([name, entry]) => [name, entry.package]));
+      const apiLines = (log: string): string[] => log.split('\n').filter((line) => line.startsWith('[agent] LLM API:'));
+
+      it('auto: a Claude worker with another model beside it uses both, and the efforts go under each one\'s name', async () => {
+        const { models, log }: Started = await start({ effort: 'high', subagents: [{ name: 'a', model: OTHER, effort: 'low' }, { name: 'b', model: SUB }] }, { LLM_API: 'auto' });
+
+        assert.deepEqual(models, {
+          [WORKER]: { variants: [{ id: 'high', settings: { effort: 'high' } }] },
+          [OTHER]: { package: OPENAI, variants: [{ id: 'low', settings: { reasoningEffort: 'low' } }] },
+          [SUB]: {},
+        });
+        assert.deepEqual([routeChecks(), apiLines(log)], [1, [`[agent] LLM API: Anthropic Messages (${url()})`, `[agent] LLM API: OpenAI-compatible for ${OTHER}`]]);
+      });
+
+      it('auto: a worker on another model with Claude subagents checks the route once', async () => {
+        const subagents: object[] = [{ name: 'a', model: SUB, effort: 'low' }, { name: 'b', model: 'claude-worker' }];
+
+        const { models, model }: Started = await start({ model: OTHER, subagents }, { LLM_API: 'auto', ...deployed({ settings: { reasoningEffort: 'medium' } }) });
+
+        assert.deepEqual(models, {
+          [OTHER]: { variants: [{ id: 'medium', settings: { reasoningEffort: 'medium' } }] },
+          [SUB]: { package: ANTHROPIC, variants: [{ id: 'low', settings: { effort: 'low' } }] },
+          [WORKER]: { package: ANTHROPIC },
+        });
+        assert.deepEqual([model, routeChecks()], [`gateway/${OTHER}#medium`, 1]);
+      });
+
+      it('auto: without a Claude model the route is not checked', async () => {
+        const { models, log }: Started = await start({ model: OTHER, subagents: [{ name: 'a', effort: 'low' }] }, { LLM_API: 'auto' });
+
+        assert.deepEqual([packagesOf(models), routeChecks(), apiLines(log)], [{ [OTHER]: undefined }, 0, []]);
+      });
+
+      it('an API the deployment names is the one of every model', async () => {
+        const { models, log }: Started = await start({ subagents: [{ name: 'a', model: OTHER }] }, { LLM_API: 'anthropic' });
+
+        assert.deepEqual([packagesOf(models), apiLines(log)], [{ [WORKER]: undefined, [OTHER]: undefined }, [`[agent] LLM API: Anthropic Messages (${url()})`]]);
+      });
+
+      it('a package of the deployment\'s options wins', async () => {
+        const { models }: Started = await start({ subagents: [{ name: 'a', model: OTHER }] }, { LLM_API: 'auto', ...deployed({ package: 'our-package' }) });
+
+        assert.deepEqual(packagesOf(models), { [WORKER]: 'our-package', [OTHER]: 'our-package' });
+      });
+    });
+
+    for (const { given, subagents, missing } of [
+      { given: 'one model', subagents: [{ name: 'a', model: 'gone' }, { name: 'b', model: 'claude-sub' }], missing: "model 'gone' is" },
+      { given: 'two models', subagents: [{ name: 'a', model: 'gone' }, { name: 'b', model: 'lost' }], missing: "models 'gone', 'lost' are" },
+    ]) {
+      it(`fails before OpenCode starts when the gateway does not offer ${given} of the subagents`, async () => {
+        const record: string = join(box.dir, 'starts.ndjson');
+        const message: string = `${missing} not offered by the LLM gateway at ${gateway.url}/v1 (offered: ${WORKER}, ${SUB}, ${OTHER})`;
+        instructions = forgeInstructions(TASK, {}, { model: WORKER, subagents });
+        await prepare(box.settings());
+        process.env.FAKE_OPENCODE_STARTS = record;
+
+        await assert.rejects(run(box.settings()), { message });
+
+        delete process.env.FAKE_OPENCODE_STARTS;
+        assert.deepEqual([lastReport().status, lastReport().error, existsSync(record)], ['failed', message, false]);
+      });
+    }
+
+    it('fails when the gateway does not answer', async () => {
+      const down: string = 'http://127.0.0.1:1/v1';
+      instructions = forgeInstructions(TASK, {}, { model: OTHER, subagents: [{ name: 'a' }] });
+      box = createBox({ LLM_BASE_URL: down });
+      await prepare(box.settings());
+
+      await assert.rejects(run(box.settings()), { message: `the LLM gateway is not reachable at ${down}: fetch failed` });
+    });
   });
 });

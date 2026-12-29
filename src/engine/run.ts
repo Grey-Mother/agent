@@ -16,7 +16,7 @@ import type { Settings } from './settings.ts';
 import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, postEvents, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
-import { describeModels, readNamedModels, resolveModels } from './run-models.ts';
+import { describeModels, modelNames, readNamedModels, resolveModels } from './run-models.ts';
 import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, LlmApi, NamedModels, OutputDocument, ReportEvent, RunArtifact, RunContext, RunModels, RunTicket, TicketArtifact } from './types.ts';
@@ -126,7 +126,7 @@ function isUndelivered(checked: AgentResult | null): boolean {
 
 interface Decided {
   models: RunModels;
-  // NOTE: the API of the gateway; a run on an AI plan does not use it
+  // NOTE: what chooseApi gave: apiOf says which models use it. A run on an AI plan uses none
   api: LlmApi;
 }
 
@@ -134,7 +134,8 @@ async function decideModels(settings: Settings, planToken: string): Promise<Deci
   const named: NamedModels = readNamedModels(settings);
   // NOTE: a run on an AI plan does not use the gateway, so there is no route to check, and LLM_MODEL_OPTIONS are not for it
   if (planToken) return { models: resolveModels(named), api: 'openai' };
-  const api: LlmApi = await chooseApi(settings);
+  const names: string[] = modelNames(named);
+  const api: LlmApi = await chooseApi(settings, undefined, names);
   const effort: string | undefined = deploymentEffort(settings, api);
   const models: RunModels = resolveModels(named, effort);
 
@@ -175,7 +176,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
   const prompt: string = `${ctx.task}\n\n---\n${context.trimEnd()}\n\n${NARRATION}`;
 
-  if (!planToken) await preflight(settings);
+  if (!planToken) await preflight(settings, modelNames(models));
   if (forgeEnabled(settings)) await reportRunning(settings);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
