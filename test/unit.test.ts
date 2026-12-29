@@ -8,13 +8,14 @@ import { test } from 'node:test';
 import { hasSecret, hideSecrets, hideSecretsIn } from '../src/engine/ai-plan.ts';
 import { credentialHelper, exec } from '../src/engine/exec.ts';
 import { agentTypeDir, loadSpecificAgent } from '../src/engine/agent-type.ts';
-import { createAppJwt, mintToken, READ_PERMISSIONS } from '../src/engine/github-app.ts';
+import { createAppJwt, mintToken, PULL_REQUEST_READ_PERMISSIONS, READ_PERMISSIONS, REVIEW_PERMISSIONS, WRITE_PERMISSIONS } from '../src/engine/github-app.ts';
 import { manualPlan, manualPullRequests, newRunId, renderJob } from '../src/engine/job-template.ts';
 import { cacheWarning, checkMessagesRoute, chooseApi, EventSummary, mcpSecrets, mcpWarnings, modelOptions } from '../src/engine/opencode.ts';
 import { extractOutputDocument } from '../src/engine/output.ts';
 import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
 import { APP_PRIVATE_KEY, captureLog, githubAppRoutes, llmRoutes, mockServer, sandbox } from './helpers.ts';
+import type { Permissions } from '../src/engine/github-app.ts';
 import type { Answer, MockServer } from './helpers.ts';
 import type { Settings } from '../src/engine/settings.ts';
 
@@ -24,6 +25,11 @@ test('the App JWT is signed with the private key and lives 9 minutes', () => {
   assert.deepEqual(JSON.parse(Buffer.from(payload, 'base64url').toString()), { iat: 999_940, exp: 1_000_540, iss: '12345' });
   const verified = createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(createPublicKey(APP_PRIVATE_KEY), signature, 'base64url');
   assert.equal(verified, true);
+});
+
+test('no token of an agent can change workflow files', () => {
+  const all: Permissions[] = [WRITE_PERMISSIONS, READ_PERMISSIONS, REVIEW_PERMISSIONS, PULL_REQUEST_READ_PERMISSIONS];
+  for (const permissions of all) assert.ok(!('workflows' in permissions));
 });
 
 test('mintToken finds an installation on a user account when the owner is not an organization', async () => {

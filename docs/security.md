@@ -72,7 +72,9 @@ what exists. Unpublished work makes a run `incomplete`, whatever the model's fin
   the files that hold a secret it knows, as written. This does not cover the commits the model made
   itself, which are pushed as they are, nor a secret the engine does not know, such as a password
   found in a repository, or one that is encoded. Such a secret is then on GitHub, for everyone who
-  can read the repository. Work that changes `.github/workflows/` is refused by GitHub as a whole.
+  can read the repository. Work that changes `.github/workflows/` is refused by GitHub as a whole:
+  agents' tokens never have the `workflows` permission, because a workflow can expose secrets. Forge
+  stops a ticket at plan when its plan lists such a file, and a person makes that change by hand.
 - **Earlier work can steer the next build.** A build reads the commits an earlier one left on
   `agent/<ticket-id>`. Whoever can push to that branch can put text or code there. The prompt
   says to check it against the plan and to run the tests, which is advice and not a boundary.

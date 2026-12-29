@@ -12,6 +12,7 @@ import { createSign } from 'node:crypto';
 export type Permissions = Record<string, 'read' | 'write'>;
 
 /** Clone, push, open and update pull requests, comment, and read the checks (CI) with their logs. */
+// NOTE: no `workflows`: agents must never change CI, which can expose secrets. Forge stops at plan a ticket whose plan changes .github/workflows/
 export const WRITE_PERMISSIONS: Permissions = {
   contents: 'write',
   pull_requests: 'write',

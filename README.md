@@ -73,7 +73,9 @@ Its private key is the only long-lived GitHub credential in the system.
    **Checks**, **Commit statuses** and **Actions**: Read-only.
    Upgrading an App you already have: add these three and accept them on the installation **before** the new
    image. GitHub refuses a token that asks for a permission the App lacks, so every code run would fail.
-   Add **Workflows**: Read and write only if agents may change `.github/workflows/`.
+   Do not grant **Workflows**: agents cannot change files under `.github/workflows/`, and their tokens
+   never ask for it, so granting it changes nothing. A plan that needs such a change stops at the plan
+   station and names the files; a person makes that change by hand.
 3. Note the App ID and generate a private key (`.pem`).
 4. Install the App on the organization. Agents can read every repository it is installed on,
    so install it only on repositories agents should see.
