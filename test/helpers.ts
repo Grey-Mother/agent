@@ -82,6 +82,7 @@ export async function mockServer(...routes: Route[]): Promise<MockServer> {
 
         return;
       }
+
       res.writeHead(answer?.status ?? (answer ? 200 : 404), { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(answer?.body ?? (answer ? {} : { message: 'Not Found' })));
     });

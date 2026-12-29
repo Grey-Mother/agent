@@ -35,6 +35,7 @@ const MAX_SCREEN: number = 100;
 const MAX_NAME: number = 300;
 const HEAD_CHECK_MS: number = 1_000;
 const SECOND_MS: number = 1_000;
+const FINISH_SETTING: string = 'SCREENSHOTS_FINISH_TIMEOUT';
 // NOTE: where a PNG holds its width, and the bytes up to the end of its height
 const PNG_WIDTH_OFFSET: number = 16;
 const PNG_HEADER_BYTES: number = 24;
@@ -62,9 +63,9 @@ function messageOf(err: unknown): string {
   return message;
 }
 
-function reasonOf(err: unknown, signal: AbortSignal): string {
+function reasonOf(err: unknown, signal: AbortSignal, setting: string = 'SCREENSHOTS_TIMEOUT'): string {
   const said: string = messageOf(err);
-  const reason: string = signal.aborted ? `the time for the screenshots (SCREENSHOTS_TIMEOUT) ran out: ${said}` : said;
+  const reason: string = signal.aborted ? `the time for the screenshots (${setting}) ran out: ${said}` : said;
 
   return reason;
 }
@@ -320,7 +321,11 @@ function checkEntries(job: Types.ScreenshotJob, { entries, reason }: Types.Scree
     const key: string = `${text} ${entry.size}`;
     const name: string = shotName(entry);
     if (seen.has(key)) notes.push({ repository: entry.record.repository, text: `${name} is listed more than once` });
-    else shots.push(readShot(job, entry, text, notes));
+    else {
+      const shot: Types.Screenshot = readShot(job, entry, text, notes);
+      shots.push(shot);
+    }
+
     seen.add(key);
   }
 
@@ -441,7 +446,7 @@ async function rollBack(job: Types.ScreenshotJob, record: Types.RepoRecord, befo
     rmSync(folder, { recursive: true, force: true });
     await read(git, 'reset', '--hard', '--quiet', before);
   } catch (err) {
-    const reason: string = reasonOf(err, signal);
+    const reason: string = reasonOf(err, signal, FINISH_SETTING);
     job.ctx.log(`WARNING: could not take the screenshot commits of ${record.repository} back: ${reason}`);
   }
 }
@@ -485,7 +490,7 @@ async function hasArrived(job: Types.ScreenshotJob, record: Types.RepoRecord, he
 
     return arrived;
   } catch (err) {
-    const reason: string = reasonOf(err, signal);
+    const reason: string = reasonOf(err, signal, FINISH_SETTING);
     job.ctx.log(`WARNING: could not ask whether the screenshot commits of ${record.repository} arrived: ${reason}`);
 
     return false;
@@ -579,7 +584,8 @@ function reasonLine({ shots, imagesUrl, reason }: Types.ScreenshotSection): stri
 }
 
 function sectionOf(input: Types.ScreenshotSection): string {
-  const texts: string[] = input.imagesUrl ? [...new Set(input.shots.map(({ text }) => text))] : [];
+  const all: string[] = input.shots.map(({ text }) => text);
+  const texts: string[] = input.imagesUrl ? [...new Set(all)] : [];
   const tables: string[] = texts.map((text) => pictureTable(input, text));
   const intro: string = hasAny(tables) ? '## Screenshots\nTaken with made-up data.' : '## Screenshots';
   const content: string = [intro, ...tables, reasonLine(input)].filter(Boolean).join('\n\n');
@@ -606,10 +612,16 @@ function withSection(body: string, section: string): string {
   return updated;
 }
 
+function isTextOrNull(value: unknown): value is string | null {
+  const known: boolean = value === null || typeof value === 'string';
+
+  return known;
+}
+
 // NOTE: GitHub has null for an empty text; any other answer would make the update wipe the text people wrote
 function descriptionOf(pullRequest: unknown): string {
   const body: unknown = isRecord(pullRequest) ? pullRequest.body : undefined;
-  if (body !== null && typeof body !== 'string') throw new Error('GitHub did not return the text of the pull request');
+  if (!isTextOrNull(body)) throw new Error('GitHub did not return the text of the pull request');
   const description: string = body ?? '';
 
   return description;
@@ -643,6 +655,9 @@ async function publishIn(job: Types.ScreenshotJob, record: Types.RepoRecord, { s
   const reasons: string[] = notes.filter(isFor(record)).map(textOf);
   const reason: string = joinReasons(...reasons);
   let problem: string = '';
+  // NOTE: the limit of the step that is running, so the reason names the setting that ran out
+  let { signal }: Types.ScreenshotJob = job;
+  let setting: string | undefined;
   try {
     const pullRequest: Types.PullRequestHead | undefined = await findPullRequest(job, record);
     if (!pullRequest) {
@@ -655,10 +670,11 @@ async function publishIn(job: Types.ScreenshotJob, record: Types.RepoRecord, { s
     problem = pushed.problem;
     const imagesUrl: string = pushed.sha && `https://${githubHost}/${repository}/raw/${pushed.sha}/${imagesFolder(job.ctx)}`;
     // NOTE: also when the push used up the shared limit, so images that arrived are shown and missing ones are explained
-    const last: Types.ScreenshotJob = { ...job, signal: finishSignal(job) };
-    await updateSection(last, record, pullRequest.number, { shots, imagesUrl, reason });
+    signal = finishSignal(job);
+    setting = FINISH_SETTING;
+    await updateSection({ ...job, signal }, record, pullRequest.number, { shots, imagesUrl, reason });
   } catch (err) {
-    const why: string = `the screenshots section of ${repository}'s pull request could not be updated: ${reasonOf(err, job.signal)}`;
+    const why: string = `the screenshots section of ${repository}'s pull request could not be updated: ${reasonOf(err, signal, setting)}`;
     problem = joinReasons(problem, why);
   }
 
@@ -768,9 +784,14 @@ export async function publishScreenshots(ctx: Types.RunContext, env: NodeJS.Proc
     const handover: Types.ScreenshotHandover | undefined = readHandover(job);
     if (!handover && !hasAny(planned)) return none;
     // NOTE: a fix that does not touch the UI takes none, and the ones of the earlier round still count
-    if (!handover && isFixRound(ctx)) return nothingTaken(ctx, 'no new screenshots in this fix round');
+    if (!handover && isFixRound(ctx)) {
+      const skipped: Types.Screenshots = nothingTaken(ctx, 'no new screenshots in this fix round');
 
-    const published: Types.Screenshots = await publish(job, handover ?? { entries: [], reason: NO_REASON }, planned);
+      return skipped;
+    }
+
+    const given: Types.ScreenshotHandover = handover ?? { entries: [], reason: NO_REASON };
+    const published: Types.Screenshots = await publish(job, given, planned);
 
     return published;
   } catch (err) {
@@ -834,7 +855,8 @@ export async function screenshotProblem(ctx: Types.RunContext, dir: string): Pro
   }
 
   const contents: Buffer[] = screenshotFiles(ctx).map((file) => readFileSync(file));
-  const ids: Set<string> = new Set(contents.map(blobId));
+  const blobIds: string[] = contents.map(blobId);
+  const ids: Set<string> = new Set(blobIds);
   // NOTE: each line is "<mode> <type> <id>\t<path>"
   const lines: string[] = stdout.split('\0').filter(Boolean);
   const left: string[] = lines.flatMap((line) => {

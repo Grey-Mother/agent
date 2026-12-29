@@ -82,8 +82,10 @@ export async function githubPatch(apiUrl: string, tokenFile: string, path: strin
   const url: string = `${apiUrl}${path}`;
   let problem: string = '';
   for (let attempt: number = 1; attempt <= PATCH_ATTEMPTS; attempt++) {
-    problem = await patchOnce(url, tokenFile, body, limit);
-    if (!problem) return;
+    const failed: string = await patchOnce(url, tokenFile, body, limit);
+    if (!failed) return;
+    // NOTE: a try the limit cut off says nothing about GitHub, so what an earlier one said is kept
+    problem = limit.aborted && problem ? problem : failed;
     if (limit.aborted) fail(`PATCH ${path} stopped after ${attempt} attempt(s): ${problem}`);
     const wait: number = attempt * PATCH_WAIT_MS;
     if (!isLastAttempt(attempt)) await setTimeout(wait);

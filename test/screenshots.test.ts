@@ -1,13 +1,13 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 // NOTE: node:test exists only under that name, so it keeps its prefix
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import type { Answer, Ended, MockServer, Recorded, Sandbox } from './helpers.ts';
 import { screenshotProblem } from '../src/engine/screenshots.ts';
 import type { RunContext } from '../src/engine/types.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { isRecord } from '../src/engine/output.ts';
-import { dirname, join } from 'path';
 import * as Helpers from './helpers.ts';
+import { dirname, join } from 'path';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import assert from 'assert/strict';
@@ -112,9 +112,18 @@ describe('screenshots', () => {
   function forgeRoute(request: Recorded): Answer | undefined {
     const { path }: Recorded = request;
     const artifact: { id: string } | undefined = ticket.find(({ id }) => path === `/v1/artifacts/${id}`);
-    if (isPatch(request)) return reportAnswer(request);
+    if (isPatch(request)) {
+      const reported: Answer = reportAnswer(request);
+
+      return reported;
+    }
+
     if (artifact) return { body: artifact };
-    if (path !== `${RUN_PATH}/instructions`) return saveAnswer(request) ?? Helpers.artifactRoutes(request);
+    if (path !== `${RUN_PATH}/instructions`) {
+      const saved: Answer | undefined = saveAnswer(request) ?? Helpers.artifactRoutes(request);
+
+      return saved;
+    }
 
     const artifacts: object[] = ticket.map(({ id, type, name }) => ({ id, type, name }));
     const answer: Answer = { body: Helpers.forgeInstructions('Do it.', { repositories, artifacts, pull_requests: ticketPulls }) };
@@ -165,7 +174,7 @@ describe('screenshots', () => {
     return made;
   }
 
-  const bothSizes = (): Entry[] => [entry('desktop'), entry('mobile')];
+  const bothSizes: Entry[] = [entry('desktop'), entry('mobile')];
 
   // NOTE: what the model leaves in _output/; its command copies it there while it runs
   function handOver(content: unknown, files: Record<string, Buffer> = {}): string {
@@ -233,7 +242,7 @@ describe('screenshots', () => {
   test('both sizes are pushed as two commits, shown in the pull request and saved in forge', async () => {
     const pushes: string = join(box.dir, 'pushes.txt');
     remoteHook('post-receive', `echo "$old $new" >> ${pushes}`);
-    const ended: Ended = await buildShots(bothSizes());
+    const ended: Ended = await buildShots(bothSizes);
     const sha: string = addCommit();
     const url = (file: string): string => `https://github.com/acme/orders/raw/${sha}/${FOLDER}/${file}`;
     const section: string = [
@@ -283,7 +292,7 @@ describe('screenshots', () => {
     mkdirSync(folder);
     for (const [name, script] of Object.entries(hooks)) writeFileSync(join(folder, name), script, { mode: 0o755 });
 
-    const command: string = `${handOverShots(bothSizes())} && cp ${folder}/* orders/.git/hooks/`;
+    const command: string = `${handOverShots(bothSizes)} && cp ${folder}/* orders/.git/hooks/`;
     const ended: Ended = await build(command);
 
     assert.equal(ended.document.status, 'succeeded');
@@ -292,7 +301,7 @@ describe('screenshots', () => {
 
   test('a push that is refused leaves the clone as it was, forces nothing and is said in the pull request', async () => {
     remoteHook('pre-receive', '! git log -1 --format=%s $new | grep -q screenshots');
-    const ended: Ended = await buildShots(bothSizes());
+    const ended: Ended = await buildShots(bothSizes);
     const { taken, saved, reason }: Summary = summaryOf(ended);
     const status: string = Helpers.gitIn(box, 'workspace/orders', 'status', '--porcelain');
     assert.equal(ended.document.status, 'succeeded');
@@ -308,7 +317,7 @@ describe('screenshots', () => {
 
   test('a GitHub that shows the old head for a moment does not make the run incomplete', async () => {
     const stale: string = 'b'.repeat(40);
-    const command: string = handOverShots(bothSizes());
+    const command: string = handOverShots(bothSizes);
     await prepare(box.settings());
     oldHeads = [stale, stale];
     const ended: Ended = await Helpers.runFake(box, { FAKE_OPENCODE_SCENARIO: 'code', FAKE_BRANCH: BRANCH, FAKE_COMMAND: command });
@@ -391,7 +400,7 @@ describe('screenshots', () => {
   ]) {
     test(`a GitHub that ${name} once gets the section on the next try`, async () => {
       patchAnswers = [{ status }];
-      const ended: Ended = await buildShots(bothSizes());
+      const ended: Ended = await buildShots(bothSizes);
 
       assert.equal(patches().length, 2);
       assert.match(bodies.orders ?? '', /## Screenshots/);
@@ -405,7 +414,7 @@ describe('screenshots', () => {
   ]) {
     test(`a GitHub that ${name} is a warning and a reason, not a failed run`, async () => {
       patchAnswers = answers.map((status) => ({ status }));
-      const ended: Ended = await buildShots(bothSizes());
+      const ended: Ended = await buildShots(bothSizes);
 
       assert.equal(ended.document.status, 'succeeded');
       assert.equal(patches().length, tries);
@@ -415,7 +424,7 @@ describe('screenshots', () => {
   }
 
   test('a publish that takes too long is given up, and the run succeeds', async () => {
-    const command: string = handOverShots(bothSizes());
+    const command: string = handOverShots(bothSizes);
     box.env.SCREENSHOTS_TIMEOUT = '0.001';
     const ended: Ended = await build(command);
 
@@ -429,7 +438,7 @@ describe('screenshots', () => {
     const lock: string = join(box.dir, 'workspace', 'orders', '.git', 'index.lock');
     remoteHook('pre-receive', `git log -1 --format=%s $new | grep -q screenshots || exit 0\ntouch ${lock}\nsleep 6\nexit 1`);
     box.env.SCREENSHOTS_TIMEOUT = '4';
-    const ended: Ended = await buildShots(bothSizes());
+    const ended: Ended = await buildShots(bothSizes);
     const status: string = Helpers.gitIn(box, 'workspace/orders', 'status', '--porcelain');
 
     assert.equal(ended.document.status, 'succeeded');
@@ -444,7 +453,7 @@ describe('screenshots', () => {
   test('a push that is cut off after it arrived counts, and its images are shown', async () => {
     remoteHook('post-receive', 'git log -1 --format=%s $new | grep -q screenshots || exit 0\nsleep 6');
     box.env.SCREENSHOTS_TIMEOUT = '4';
-    const ended: Ended = await buildShots(bothSizes());
+    const ended: Ended = await buildShots(bothSizes);
 
     assert.equal(ended.document.status, 'succeeded');
     assert.deepEqual(summaryOf(ended), { taken: 4, saved: 4, reason: '' });
@@ -611,7 +620,7 @@ describe('screenshots', () => {
     const command: string = handOverShots([entry('desktop')]);
     delete box.env.FORGE_API_URL;
     box.env.BRANCH = BRANCH;
-    const input: object = { version: 1, run_id: 'plan-1', agent_type: 'plan', status: 'succeeded', task: 'Do it.', result: { repositories, artifacts: [{ type: 'plan', name: 'Plan', content: UI_PLAN }] } };
+    const input: object = { version: 1, run_id: randomUUID(), agent_type: 'plan', status: 'succeeded', task: 'Do it.', result: { repositories, artifacts: [{ type: 'plan', name: 'Plan', content: UI_PLAN }] } };
     writeFileSync(join(box.dir, 'input', 'input.json'), JSON.stringify(input));
     const ended: Ended = await build(command);
 
@@ -691,7 +700,7 @@ describe('screenshots', () => {
     { name: 'timed out', scenario: 'hang', extra: { AGENT_TIMEOUT: '3' } },
   ]) {
     test(`a run that ${name} publishes nothing`, async () => {
-      const command: string = `${handOverShots(bothSizes())} && echo x > orders/a.txt && git -C orders add -A && git -C orders commit -qm "Add order status" && git -C orders push -q origin ${BRANCH}`;
+      const command: string = `${handOverShots(bothSizes)} && echo x > orders/a.txt && git -C orders add -A && git -C orders commit -qm "Add order status" && git -C orders push -q origin ${BRANCH}`;
       Object.assign(box.env, extra);
       const ended: Ended = await build(command, { FAKE_OPENCODE_SCENARIO: scenario });
 
