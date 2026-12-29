@@ -44,7 +44,10 @@ secrets, and of a repository the run changes. Why it left one out is in the pull
 ## Where they go
 
 This happens after the model stops and before the [result is checked](output.md), when the run did not fail. The git and GitHub
-calls together get 60 seconds (`SCREENSHOTS_TIMEOUT`).
+calls together get 60 seconds (`SCREENSHOTS_TIMEOUT`). When they run out, asking whether a push arrived and taking
+the commits back get 15 seconds each (`SCREENSHOTS_FINISH_TIMEOUT`), and so do waiting until GitHub shows a push
+and updating the pull request.
+Commits the model did not push itself are never pushed along: the images are then not added to the branch.
 
 1. **The branch, for a moment.** The engine commits the images to `.forge-screenshots/<run-id>/`, removes them in a
    second commit, and pushes both at once. The branch's files are the same as before, and GitHub keeps the first commit.

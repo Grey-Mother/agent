@@ -370,6 +370,77 @@ export interface Screenshots {
   summary?: ScreenshotSummary;
 }
 
+// NOTE: one entry of screenshots.json whose fields can be used; its files are not checked yet
+export interface ScreenshotEntry {
+  record: RepoRecord;
+  screen: string;
+  state: string;
+  size: ImageSize;
+  files: Record<ImageStage, string | null>;
+}
+
+// NOTE: an entry with the bytes of the images that passed the checks
+export interface Screenshot extends ScreenshotEntry {
+  // NOTE: the screen and its state, as forge pairs the images by it
+  text: string;
+  images: Partial<Record<ImageStage, Buffer>>;
+}
+
+// NOTE: why an image is missing; without a repository it is said in every pull request the screenshots go to
+export interface ScreenshotNote {
+  repository?: string;
+  text: string;
+}
+
+export interface ScreenshotHandover {
+  entries: unknown[];
+  reason: string;
+}
+
+export interface CheckedScreenshots {
+  shots: Screenshot[];
+  notes: ScreenshotNote[];
+}
+
+// NOTE: what every step of publishing one run's screenshots needs
+export interface ScreenshotJob {
+  ctx: RunContext;
+  env: NodeJS.ProcessEnv;
+  secrets: readonly string[];
+  // NOTE: the one limit of all git and GitHub calls
+  signal: AbortSignal;
+}
+
+export interface PullRequestHead {
+  number: number;
+  sha: string;
+}
+
+// NOTE: where the images of a repository are: the commit that has them, or why there is none
+export interface PushedScreenshots {
+  sha: string;
+  problem: string;
+}
+
+export interface ScreenshotSection {
+  shots: Screenshot[];
+  // NOTE: what the address of each image starts with; '' when none can be shown
+  imagesUrl: string;
+  reason: string;
+}
+
+// NOTE: the images forge has room for, and why the others are not among them
+export interface PickedScreenshots {
+  artifacts: RunArtifact[];
+  reason: string;
+}
+
+// NOTE: a format forge takes, with how its file starts
+export interface ImageFormat {
+  extension: string;
+  hasSignature(bytes: Buffer): boolean;
+}
+
 /**
  * An agent type: agents/<type>/agent.ts default-exports one of these.
  * Everything else about a run (the pod, credentials, OpenCode, limits, reports) is shared.

@@ -515,7 +515,7 @@ function resultOf(document: OutputDocument): Record<string, unknown> {
   return result;
 }
 
-function artifactsIn(result: unknown): unknown[] {
+export function artifactsIn(result: unknown): unknown[] {
   const list: unknown = isRecord(result) ? result.artifacts : undefined;
   const artifacts: unknown[] = Array.isArray(list) ? list : [];
 

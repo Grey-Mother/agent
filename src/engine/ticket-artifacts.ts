@@ -2,8 +2,8 @@
 // Forge holds each artifact's content. Prepare reads it and writes it to a file, so the agent
 // reads a file and never has to call forge itself.
 import type { ArtifactContent, ArtifactType, TicketArtifact } from './types.ts';
-import { cleanArtifactName, isText } from './output.ts';
 import { fromDataUrl, imageExtensionOf } from './images.ts';
+import { cleanArtifactName, isText } from './output.ts';
 import { mkdirSync, writeFileSync } from 'fs';
 import type { Settings } from './settings.ts';
 import { join } from 'path';

@@ -75,6 +75,9 @@ export interface Settings {
   saveTimeoutSeconds: number;
   /** Seconds the engine may take for the git and GitHub calls that publish a run's screenshots. */
   screenshotsTimeoutSeconds: number;
+  // NOTE: has its own limit, as the one above may be what ran out
+  /** Seconds each of the last steps may take: asking whether a push arrived, taking the commits back, waiting until GitHub shows them, updating the pull request. */
+  screenshotsFinishTimeoutSeconds: number;
 
   opencodeBin: string;
   /** System-level OpenCode config. It wins over any opencode.json inside a cloned repository. */
@@ -178,6 +181,9 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   const screenshotsTimeoutSeconds: number = Number(get('SCREENSHOTS_TIMEOUT', '60'));
   if (!Number.isFinite(screenshotsTimeoutSeconds) || screenshotsTimeoutSeconds <= 0) fail('SCREENSHOTS_TIMEOUT must be a positive number of seconds');
 
+  const screenshotsFinishTimeoutSeconds: number = Number(get('SCREENSHOTS_FINISH_TIMEOUT', '15'));
+  if (!Number.isFinite(screenshotsFinishTimeoutSeconds) || screenshotsFinishTimeoutSeconds <= 0) fail('SCREENSHOTS_FINISH_TIMEOUT must be a positive number of seconds');
+
   const workspace = get('WORKSPACE', '/workspace');
   const extraAgents = get('AGENT_TYPES_DIR');
   return {
@@ -214,6 +220,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     timeoutSeconds,
     saveTimeoutSeconds,
     screenshotsTimeoutSeconds,
+    screenshotsFinishTimeoutSeconds,
     opencodeBin: get('OPENCODE_BIN', 'opencode'),
     opencodeSystemDir: get('OC_SYSTEM_DIR', '/etc/opencode'),
     gitAuthorName: get('GIT_AUTHOR_NAME', 'grey-mother-agent'),

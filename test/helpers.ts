@@ -48,6 +48,8 @@ export function shownIn(events: RunEvent[]): Shown[] {
 }
 
 export const NO_ANSWER: number = 0;
+// NOTE: as an answer's status: the connection is closed without one
+export const DROPPED: number = -1;
 // NOTE: how forge answers a batch it saved
 const EVENTS_SAVED: number = 204;
 const EVENTS_PATH: RegExp = /^\/v1\/tickets\/[^/]+\/runs\/[^/]+\/events$/;
@@ -74,6 +76,11 @@ export async function mockServer(...routes: Route[]): Promise<MockServer> {
       for (const route of routes) {
         answer = route(recorded);
         if (answer) break;
+      }
+      if (answer?.status === DROPPED) {
+        req.socket.destroy();
+
+        return;
       }
       res.writeHead(answer?.status ?? (answer ? 200 : 404), { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(answer?.body ?? (answer ? {} : { message: 'Not Found' })));
@@ -158,7 +165,12 @@ function isImageArtifact({ type }: Record<string, unknown>): boolean {
 
 // NOTE: why forge answers 400 to an artifact, or '' when it takes it: an image says what it shows, and nothing else does
 function artifactProblem(body: Record<string, unknown>): string {
-  if (!isImageArtifact(body)) return body.image === undefined ? '' : 'image is only for an artifact of type image';
+  if (!isImageArtifact(body)) {
+    const unexpected: string = body.image === undefined ? '' : 'image is only for an artifact of type image';
+
+    return unexpected;
+  }
+
   if (!closed(body.image, IMAGE)) return 'image is not in the shape forge checks';
   const problem: string = PNG_URL(body.content) ? '' : 'content is not a data URL of a PNG within the limit';
 

@@ -547,6 +547,7 @@ const code: AgentType = {
         // would go through .git/config, which the model can edit.
         problem = 'has commits that were not pushed';
       }
+
       const leftBehind: string = await screenshotProblem(ctx, dir);
       problem = [problem, leftBehind].filter(Boolean).join(' and ');
       // Reported, not enforced: a run may answer every finding without a change worth making.

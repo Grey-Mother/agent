@@ -1,9 +1,10 @@
 // GitHub REST calls with a short-lived token.
-import { readFileSync } from 'node:fs';
 import { setTimeout } from 'timers/promises';
+import { readFileSync } from 'node:fs';
 import { fail } from './log.ts';
 
 const PATCH_ATTEMPTS: number = 3;
+const PATCH_WAIT_MS: number = 1_000;
 const SERVER_ERROR: number = 500;
 
 export interface CatalogEntry {
@@ -73,7 +74,7 @@ async function patchOnce(url: string, tokenFile: string, body: object, limit: Ab
     return problem;
   }
 
-  return fail(answer);
+  fail(answer);
 }
 
 /** PATCH <apiUrl><path> with the token in `tokenFile`, in up to 3 tries. Fails when GitHub does not take it. */
@@ -83,8 +84,9 @@ export async function githubPatch(apiUrl: string, tokenFile: string, path: strin
   for (let attempt: number = 1; attempt <= PATCH_ATTEMPTS; attempt++) {
     problem = await patchOnce(url, tokenFile, body, limit);
     if (!problem) return;
-    const wait: number = attempt * 1000;
-    if (!isLastAttempt(attempt)) await setTimeout(wait, undefined, { signal: limit });
+    if (limit.aborted) fail(`PATCH ${path} stopped after ${attempt} attempt(s): ${problem}`);
+    const wait: number = attempt * PATCH_WAIT_MS;
+    if (!isLastAttempt(attempt)) await setTimeout(wait);
   }
 
   fail(`PATCH ${path} failed after ${PATCH_ATTEMPTS} attempts: ${problem}`);

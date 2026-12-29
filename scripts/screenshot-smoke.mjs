@@ -1,7 +1,7 @@
-// The Dockerfile runs this as the node user: the image build fails when Chromium cannot take a screenshot.
-import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+// NOTE: the Dockerfile runs this as the node user: the image build fails when Chromium cannot take a screenshot
 import { chromium } from '/usr/local/lib/node_modules/playwright/index.mjs';
+import { createServer } from 'http';
+import assert from 'assert/strict';
 
 const PNG = '89504e470d0a1a0a';
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
@@ -20,6 +20,7 @@ try {
     assert.deepEqual({ width: image.readUInt32BE(16), height: image.readUInt32BE(20) }, viewport);
     await page.close();
   }
+
   console.log(`Chromium ${browser.version()} takes screenshots`);
 } finally {
   await browser?.close();

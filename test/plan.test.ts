@@ -272,6 +272,7 @@ test('plan: a ticket with 50 artifacts starts, and its images reach the agent as
     'data:image/png;base64,iVBOR',
     `data:image/png;base64,${text}`,
   ];
+
   const images: object[] = contents.map((_, i) => ({ id: `i${i}`, type: 'image', name: `Image ${i}` }));
   const plans: { id: string }[] = Array.from({ length: 44 }, (_, i) => ({ id: `p${i}`, type: 'plan', name: 'Plan' }));
   instructions = forgeInstructions(TASK, { artifacts: [...images, ...plans] });

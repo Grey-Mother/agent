@@ -1,60 +1,84 @@
-// The screenshots of a UI change, from the files the model leaves in _output/ to the pull request and forge.
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 // NOTE: node:test exists only under that name, so it keeps its prefix
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import type { Answer, Ended, MockServer, Recorded, Sandbox } from './helpers.ts';
+import { screenshotProblem } from '../src/engine/screenshots.ts';
+import type { RunContext } from '../src/engine/types.ts';
 import { prepare } from '../src/engine/prepare.ts';
+import { isRecord } from '../src/engine/output.ts';
 import { dirname, join } from 'path';
 import * as Helpers from './helpers.ts';
+import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import assert from 'assert/strict';
 
-interface Entry {
-  repository: string;
-  screen: string;
-  state: string;
-  size: string;
-  before: string | null;
-  after: string | null;
-}
-
-interface Summary {
-  taken: number;
-  saved: number;
-  reason: string;
-}
-
-const START: string = '<!-- forge:screenshots:start -->';
-const END: string = '<!-- forge:screenshots:end -->';
-const BRANCH: string = `agent/${Helpers.TICKET_ID}`;
-const FOLDER: string = `.forge-screenshots/${Helpers.RUN_IDS.code}`;
-const RUN_PATH: string = `/v1/tickets/${Helpers.TICKET_ID}/runs/${Helpers.RUN_IDS.code}`;
-const REMOTE: string = 'remotes/acme/orders.git';
-const ADD: string = 'chore: add screenshots for the pull request';
-const REMOVE: string = 'chore: remove the screenshots again';
-const UI_PLAN: string = '## Goal\nDo it.\n\n## UI changes\n| Repository | Screen | State | How to reach it | Sizes |\n|---|---|---|---|---|\n| acme/orders | Orders | one order | /orders | desktop, phone |\n\n## Risks\nNone\n';
-const PLAIN_PLAN: string = '## Goal\nDo it.\n\n## UI changes\nNone\n\n## Risks\nMany\n';
-const PULL: RegExp = /^\/repos\/acme\/(orders|types)\/pulls\/12$/;
-const PULLS: RegExp = /^\/repos\/acme\/(orders|types)\/pulls\?/;
-
 describe('screenshots', () => {
+  interface Entry {
+    repository: string;
+    screen: string;
+    state: string;
+    size: string;
+    before: string | null;
+    after: string | null;
+  }
+
+  interface Summary {
+    taken: number;
+    saved: number;
+    reason: string;
+  }
+
+  const START: string = '<!-- forge:screenshots:start -->';
+  const END: string = '<!-- forge:screenshots:end -->';
+  const BRANCH: string = `agent/${Helpers.TICKET_ID}`;
+  const FOLDER: string = `.forge-screenshots/${Helpers.RUN_IDS.code}`;
+  const RUN_PATH: string = `/v1/tickets/${Helpers.TICKET_ID}/runs/${Helpers.RUN_IDS.code}`;
+  const REMOTE: string = 'remotes/acme/orders.git';
+  const ADD: string = 'chore: add screenshots for the pull request';
+  const REMOVE: string = 'chore: remove the screenshots again';
+  const SAVED: string = 'chore: unfinished work of a build that stopped';
+  const UI_PLAN: string = '## Goal\nDo it.\n\n## UI changes\n| Repository | Screen | State | How to reach it | Sizes |\n|---|---|---|---|---|\n| acme/orders | Orders | one order | /orders | desktop, phone |\n\n## Risks\nNone\n';
+  const PLAIN_PLAN: string = '## Goal\nDo it.\n\n## UI changes\nNone\n\n## Risks\nMany\n';
+  const PULL: RegExp = /^\/repos\/acme\/(orders|types)\/pulls\/12$/;
+  const PULLS: RegExp = /^\/repos\/acme\/(orders|types)\/pulls\?/;
+
+  // NOTE: what a run's result and a request to forge hold of the screenshots
+  interface Result {
+    screenshots: Summary;
+    artifacts: unknown[];
+    unpublished: unknown[];
+    unsaved_artifacts: unknown[];
+    pull_requests: unknown[];
+  }
+
+  interface SentImage {
+    type: string;
+    name: string;
+    content: string;
+    image: { stage: string; screen: string; size: string };
+  }
+
   let github: MockServer;
   let forge: MockServer;
   let llm: MockServer;
   let box: Sandbox;
-  /** The text of each repository's pull request, as GitHub has it. */
+  // NOTE: the text of each repository's pull request, as GitHub has it
   let bodies: Record<string, string>;
-  /** The ticket's artifacts, with their content. */
+  // NOTE: with their content, which forge answers per artifact
   let ticket: { id: string; type: string; name: string; content: string }[];
   let ticketPulls: object[];
   let repositories: string[];
-  /** What GitHub answers to the next PATCH calls instead of taking them. */
+  // NOTE: what GitHub answers to the next PATCH calls instead of taking them
   let patchAnswers: Answer[];
-  /** What GitHub shows as the head of a pull request, before what it really is. */
+  // NOTE: what GitHub shows as the head of a pull request, before what it really is
   let oldHeads: string[];
   let saveAnswer: (request: Recorded) => Answer | undefined;
   let reportAnswer: (request: Recorded) => Answer;
 
+  const isPatch = ({ method }: Recorded): boolean => method === 'PATCH';
+  const isPost = ({ method }: Recorded): boolean => method === 'POST';
+  const isString = (value: unknown): value is string => typeof value === 'string';
+  const isResult = (value: unknown): value is Result => isRecord(value);
   const headOf = (name: string): string => Helpers.gitIn(box, `remotes/acme/${name}.git`, 'rev-parse', `refs/heads/${BRANCH}`);
 
   function pullsOf(name: string): object[] {
@@ -66,13 +90,14 @@ describe('screenshots', () => {
     return pulls;
   }
 
-  function pullRoute({ method, path, body }: Recorded): Answer | undefined {
+  function pullRoute(request: Recorded): Answer | undefined {
+    const { path, body }: Recorded = request;
     const [, listed]: (string | undefined)[] = PULLS.exec(path) ?? [];
     if (listed) return { body: pullsOf(listed) };
     const [, name]: (string | undefined)[] = PULL.exec(path) ?? [];
     if (!name) return undefined;
 
-    if (method === 'PATCH') {
+    if (isPatch(request)) {
       const refused: Answer | undefined = patchAnswers.shift();
       if (refused) return refused;
       bodies[name] = body.body;
@@ -85,9 +110,9 @@ describe('screenshots', () => {
   }
 
   function forgeRoute(request: Recorded): Answer | undefined {
-    const { method, path }: Recorded = request;
+    const { path }: Recorded = request;
     const artifact: { id: string } | undefined = ticket.find(({ id }) => path === `/v1/artifacts/${id}`);
-    if (method === 'PATCH') return reportAnswer(request);
+    if (isPatch(request)) return reportAnswer(request);
     if (artifact) return { body: artifact };
     if (path !== `${RUN_PATH}/instructions`) return saveAnswer(request) ?? Helpers.artifactRoutes(request);
 
@@ -114,13 +139,17 @@ describe('screenshots', () => {
     github.requests.length = 0;
     forge.requests.length = 0;
     bodies = { orders: 'What it does.', types: 'The types.' };
-    ticket = [{ id: 'plan-1', type: 'plan', name: 'Plan', content: UI_PLAN }];
+    ticket = [{ id: randomUUID(), type: 'plan', name: 'Plan', content: UI_PLAN }];
     ticketPulls = [];
     repositories = ['acme/orders'];
     patchAnswers = [];
     oldHeads = [];
     saveAnswer = () => undefined;
     reportAnswer = (request) => Helpers.forgeReportAnswer(request);
+  });
+
+  afterEach(() => {
+    rmSync(box.dir, { recursive: true, force: true });
   });
 
   const image = (file: string): Buffer => {
@@ -143,7 +172,7 @@ describe('screenshots', () => {
     const folder: string = join(box.dir, 'handover');
     rmSync(folder, { recursive: true, force: true });
     mkdirSync(join(folder, 'screenshots'), { recursive: true });
-    const text: string = typeof content === 'string' ? content : JSON.stringify(content);
+    const text: string = isString(content) ? content : JSON.stringify(content);
     writeFileSync(join(folder, 'screenshots.json'), text);
     for (const [name, bytes] of Object.entries(files)) writeFileSync(join(folder, 'screenshots', name), bytes);
     const command: string = `mkdir -p _output && cp -RP ${folder}/. _output/`;
@@ -166,10 +195,31 @@ describe('screenshots', () => {
     return ended;
   }
 
-  const resultOf = ({ document }: Ended): Record<string, any> => document.result as Record<string, any>;
+  async function buildShots(entries: Entry[], files: Record<string, Buffer> = {}, reason: string = ''): Promise<Ended> {
+    const command: string = handOverShots(entries, files, reason);
+    const ended: Ended = await build(command);
+
+    return ended;
+  }
+
+  // NOTE: a hook of the remote, which stands in for GitHub; it runs for the model's push too
+  function remoteHook(name: string, script: string): void {
+    const folder: string = join(box.dir, REMOTE, 'hooks');
+    const file: string = join(folder, name);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(file, `#!/bin/sh\nread old new ref\n${script}\n`, { mode: 0o755 });
+  }
+
+  function resultOf({ document }: Ended): Result {
+    const { result }: { result?: unknown } = document;
+    assert.ok(isResult(result));
+
+    return result;
+  }
+
   const summaryOf = (ended: Ended): Summary => resultOf(ended).screenshots;
-  const imagesSent = (): Record<string, any>[] => forge.requests.filter(({ method }) => method === 'POST').map(({ body }) => body);
-  const patches = (): Recorded[] => github.requests.filter(({ method }) => method === 'PATCH');
+  const imagesSent = (): SentImage[] => forge.requests.filter(isPost).map(({ body }) => body);
+  const patches = (): Recorded[] => github.requests.filter(isPatch);
   const titles = (name: string = 'orders'): string[] => Helpers.gitIn(box, `remotes/acme/${name}.git`, 'log', '--format=%s', `main..${BRANCH}`).split('\n');
   const addCommit = (name: string = 'orders'): string => Helpers.gitIn(box, `remotes/acme/${name}.git`, 'rev-parse', `${BRANCH}~1`);
   const filesAt = (ref: string, name: string = 'orders'): string[] => Helpers.gitIn(box, `remotes/acme/${name}.git`, 'ls-tree', '-r', '--name-only', ref).split('\n');
@@ -181,8 +231,9 @@ describe('screenshots', () => {
   }
 
   test('both sizes are pushed as two commits, shown in the pull request and saved in forge', async () => {
-    const ended: Ended = await build(handOverShots(bothSizes()));
-
+    const pushes: string = join(box.dir, 'pushes.txt');
+    remoteHook('post-receive', `echo "$old $new" >> ${pushes}`);
+    const ended: Ended = await buildShots(bothSizes());
     const sha: string = addCommit();
     const url = (file: string): string => `https://github.com/acme/orders/raw/${sha}/${FOLDER}/${file}`;
     const section: string = [
@@ -197,8 +248,13 @@ describe('screenshots', () => {
       `| Phone (390x844) | ![Orders, phone, before](${url('2-before.png')}) | ![Orders, phone, after](${url('2-after.png')}) |`,
       END,
     ].join('\n');
+
     assert.equal(ended.document.status, 'succeeded');
     assert.deepEqual(titles(), [REMOVE, ADD, 'Add order status']);
+    // NOTE: the model's push and one of the engine, so the head of the branch never has the images
+    const [, ...engine]: string[] = readFileSync(pushes, 'utf8').trim().split('\n');
+    const model: string = Helpers.gitIn(box, REMOTE, 'rev-parse', `${BRANCH}~2`);
+    assert.deepEqual(engine, [`${model} ${headOf('orders')}`]);
     assert.deepEqual(filesAt(sha), [`${FOLDER}/1-after.png`, `${FOLDER}/1-before.png`, `${FOLDER}/2-after.png`, `${FOLDER}/2-before.png`, 'README.md', 'status.txt']);
     assert.deepEqual(filesAt(BRANCH), ['README.md', 'status.txt']);
     assert.equal(bodies.orders, `What it does.\n\n${section}\n`);
@@ -211,6 +267,7 @@ describe('screenshots', () => {
       { type: 'image', name: 'Screenshot before: Orders, one order (phone)', image: { stage: 'before', screen, size: 'mobile' }, bytes: image('mobile-before.png') },
       { type: 'image', name: 'Screenshot after: Orders, one order (phone)', image: { stage: 'after', screen, size: 'mobile' }, bytes: image('mobile-after.png') },
     ]);
+
     assert.deepEqual(summaryOf(ended), { taken: 4, saved: 4, reason: '' });
     assert.equal(resultOf(ended).artifacts.length, 4);
   });
@@ -221,19 +278,21 @@ describe('screenshots', () => {
       'pre-commit': '#!/bin/sh\n! git log -1 --format=%s | grep -q "Add order status"\n',
       'pre-push': '#!/bin/sh\n! git log -1 --format=%s | grep -q screenshots\n',
     };
+
     const folder: string = join(box.dir, 'hooks');
     mkdirSync(folder);
     for (const [name, script] of Object.entries(hooks)) writeFileSync(join(folder, name), script, { mode: 0o755 });
-    const ended: Ended = await build(`${handOverShots(bothSizes())} && cp ${folder}/* orders/.git/hooks/`);
+
+    const command: string = `${handOverShots(bothSizes())} && cp ${folder}/* orders/.git/hooks/`;
+    const ended: Ended = await build(command);
 
     assert.equal(ended.document.status, 'succeeded');
     assert.deepEqual(titles(), [REMOVE, ADD, 'Add order status']);
   });
 
   test('a push that is refused leaves the clone as it was, forces nothing and is said in the pull request', async () => {
-    const refuse: string = `printf '#!/bin/sh\\nread old new ref; git log -1 --format=%%s $new | grep -q screenshots && exit 1; exit 0\\n' > ${box.dir}/${REMOTE}/hooks/pre-receive && chmod +x ${box.dir}/${REMOTE}/hooks/pre-receive`;
-    const ended: Ended = await build(`${handOverShots(bothSizes())} && ${refuse}`);
-
+    remoteHook('pre-receive', '! git log -1 --format=%s $new | grep -q screenshots');
+    const ended: Ended = await buildShots(bothSizes());
     const { taken, saved, reason }: Summary = summaryOf(ended);
     const status: string = Helpers.gitIn(box, 'workspace/orders', 'status', '--porcelain');
     assert.equal(ended.document.status, 'succeeded');
@@ -242,6 +301,7 @@ describe('screenshots', () => {
     assert.equal(status, '');
     assert.equal(existsSync(join(box.dir, 'workspace', 'orders', '.forge-screenshots')), false);
     assert.deepEqual({ taken, saved }, { taken: 4, saved: 4 });
+    // NOTE: the rest is git's own text, which differs with its version
     assert.match(reason, /^the images could not be added to the branch of acme\/orders: git push failed/);
     assert.equal(bodies.orders, `What it does.\n\n${START}\n## Screenshots\n\nThe images could not be added to the branch, so they are not shown here. The run's report says why.\n${END}\n`);
   });
@@ -261,7 +321,8 @@ describe('screenshots', () => {
     repositories = ['acme/orders', 'acme/types'];
     const push: string = `echo x > types/x.txt && git -C types add -A && git -C types commit -qm "feat: types" && git -C types push -q origin ${BRANCH}`;
     const shots: Entry[] = [entry('desktop'), entry('mobile', { repository: 'acme/types', screen: 'Types' })];
-    const ended: Ended = await build(`${handOverShots(shots)} && ${push}`);
+    const command: string = `${handOverShots(shots)} && ${push}`;
+    const ended: Ended = await build(command);
 
     assert.equal(ended.document.status, 'succeeded');
     assert.deepEqual(filesAt(addCommit()), [`${FOLDER}/1-after.png`, `${FOLDER}/1-before.png`, 'README.md', 'status.txt']);
@@ -274,7 +335,7 @@ describe('screenshots', () => {
 
   test('a repository without a pull request gets no commits, and its images are still saved', async () => {
     delete bodies.orders;
-    const ended: Ended = await build(handOverShots([entry('desktop')]));
+    const ended: Ended = await buildShots([entry('desktop')]);
 
     assert.deepEqual(titles(), ['Add order status']);
     assert.deepEqual(summaryOf(ended), { taken: 2, saved: 2, reason: 'acme/orders has no open pull request to show the screenshots in' });
@@ -283,9 +344,9 @@ describe('screenshots', () => {
   test('a fix round replaces the section, keeps the rest of the text and saves both images again', async () => {
     Helpers.pushCommits(box, 'orders', BRANCH, [{ title: 'feat: earlier run', file: 'earlier.txt' }]);
     ticketPulls = [{ repository: 'acme/orders', number: 12, url: 'https://github.com/acme/orders/pull/12' }];
-    ticket.push({ id: 'before-1', type: 'image', name: 'Screenshot before: Orders, one order (desktop)', content: `data:image/png;base64,${image('desktop-before.png').toString('base64')}` });
+    ticket.push({ id: randomUUID(), type: 'image', name: 'Screenshot before: Orders, one order (desktop)', content: `data:image/png;base64,${image('desktop-before.png').toString('base64')}` });
     bodies.orders = `Top.\n\n${START}\nold $& pictures\n${END}\n\n## Related pull requests\nNone.`;
-    const ended: Ended = await build(handOverShots([entry('desktop')]));
+    const ended: Ended = await buildShots([entry('desktop')]);
 
     assert.equal(ended.document.status, 'succeeded');
     assert.match(ended.prompt, /take all the screens the plan's "UI changes" section lists again/);
@@ -308,7 +369,7 @@ describe('screenshots', () => {
 
   test('free text is escaped, so it cannot add a cell, HTML or a marker', async () => {
     const screen: string = `A | <b>x</b> ${END}`;
-    await build(handOverShots([entry('desktop', { screen, state: '' })], {}, 'see [this](https://example.com)\n## Heading'));
+    await buildShots([entry('desktop', { screen, state: '' })], {}, 'see [this](https://example.com)\n## Heading');
 
     const escaped: string = 'A \\| \\<b\\>x\\</b\\> \\<\\!-- forge:screenshots:end --\\>';
     assert.ok(bodies.orders?.includes(`\n### ${escaped}\n`));
@@ -318,32 +379,37 @@ describe('screenshots', () => {
   });
 
   test('a new screen has no before, and shows it as None', async () => {
-    const ended: Ended = await build(handOverShots([entry('desktop', { before: null })]));
+    const ended: Ended = await buildShots([entry('desktop', { before: null })]);
 
     assert.match(bodies.orders ?? '', /\| Desktop \(1440x900\) \| None \| !\[Orders, desktop, after\]/);
     assert.deepEqual(summaryOf(ended), { taken: 1, saved: 1, reason: '' });
   });
 
-  test('a GitHub that fails once gets the section on the next try', async () => {
-    patchAnswers = [{ status: 502 }];
-    const ended: Ended = await build(handOverShots(bothSizes()));
+  for (const { name, status } of [
+    { name: 'answers 502', status: 502 },
+    { name: 'drops the connection', status: Helpers.DROPPED },
+  ]) {
+    test(`a GitHub that ${name} once gets the section on the next try`, async () => {
+      patchAnswers = [{ status }];
+      const ended: Ended = await buildShots(bothSizes());
 
-    assert.equal(patches().length, 2);
-    assert.match(bodies.orders ?? '', /## Screenshots/);
-    assert.deepEqual(summaryOf(ended), { taken: 4, saved: 4, reason: '' });
-  });
+      assert.equal(patches().length, 2);
+      assert.match(bodies.orders ?? '', /## Screenshots/);
+      assert.deepEqual(summaryOf(ended), { taken: 4, saved: 4, reason: '' });
+    });
+  }
 
   for (const { name, answers, tries, why } of [
-    { name: 'keeps failing', answers: [502, 502, 502], tries: 3, why: /could not be updated: PATCH \/repos\/acme\/orders\/pulls\/12 failed after 3 attempts: GitHub API error 502/ },
-    { name: 'refuses the change', answers: [403], tries: 1, why: /could not be updated: GitHub API error 403/ },
+    { name: 'keeps failing', answers: [502, 502, 502], tries: 3, why: 'PATCH /repos/acme/orders/pulls/12 failed after 3 attempts: GitHub API error 502: {}' },
+    { name: 'refuses the change', answers: [403], tries: 1, why: 'GitHub API error 403: {}' },
   ]) {
     test(`a GitHub that ${name} is a warning and a reason, not a failed run`, async () => {
       patchAnswers = answers.map((status) => ({ status }));
-      const ended: Ended = await build(handOverShots(bothSizes()));
+      const ended: Ended = await buildShots(bothSizes());
 
       assert.equal(ended.document.status, 'succeeded');
       assert.equal(patches().length, tries);
-      assert.match(summaryOf(ended).reason, why);
+      assert.deepEqual(summaryOf(ended), { taken: 4, saved: 4, reason: `the screenshots section of acme/orders's pull request could not be updated: ${why}` });
       assert.match(ended.log, /WARNING: screenshots: /);
     });
   }
@@ -354,8 +420,75 @@ describe('screenshots', () => {
     const ended: Ended = await build(command);
 
     assert.equal(ended.document.status, 'succeeded');
-    assert.match(summaryOf(ended).reason, /the time for the screenshots \(SCREENSHOTS_TIMEOUT\) ran out/);
+    // NOTE: the call that was cut off differs with the speed of the machine
+    assert.match(summaryOf(ended).reason, /^the screenshots section of acme\/orders's pull request could not be updated: the time for the screenshots \(SCREENSHOTS_TIMEOUT\) ran out: /);
     assert.deepEqual(titles(), ['Add order status']);
+  });
+
+  test('a push that is cut off before it arrives is taken back, also with the lock of a git that was stopped', async () => {
+    const lock: string = join(box.dir, 'workspace', 'orders', '.git', 'index.lock');
+    remoteHook('pre-receive', `git log -1 --format=%s $new | grep -q screenshots || exit 0\ntouch ${lock}\nsleep 6\nexit 1`);
+    box.env.SCREENSHOTS_TIMEOUT = '4';
+    const ended: Ended = await buildShots(bothSizes());
+    const status: string = Helpers.gitIn(box, 'workspace/orders', 'status', '--porcelain');
+
+    assert.equal(ended.document.status, 'succeeded');
+    assert.deepEqual(summaryOf(ended), { taken: 4, saved: 4, reason: 'the images could not be added to the branch of acme/orders: the time for the screenshots (SCREENSHOTS_TIMEOUT) ran out: The operation was aborted' });
+    assert.deepEqual(titles(), ['Add order status']);
+    assert.equal(Helpers.gitIn(box, 'workspace/orders', 'rev-parse', 'HEAD'), headOf('orders'));
+    assert.equal(status, '');
+    assert.equal(existsSync(lock), false);
+    assert.match(bodies.orders ?? '', /The images could not be added to the branch, so they are not shown here/);
+  });
+
+  test('a push that is cut off after it arrived counts, and its images are shown', async () => {
+    remoteHook('post-receive', 'git log -1 --format=%s $new | grep -q screenshots || exit 0\nsleep 6');
+    box.env.SCREENSHOTS_TIMEOUT = '4';
+    const ended: Ended = await buildShots(bothSizes());
+
+    assert.equal(ended.document.status, 'succeeded');
+    assert.deepEqual(summaryOf(ended), { taken: 4, saved: 4, reason: '' });
+    assert.deepEqual(titles(), [REMOVE, ADD, 'Add order status']);
+    assert.ok(bodies.orders?.includes(`/raw/${addCommit()}/`));
+  });
+
+  for (const { name, script, problem, left, commits } of [
+    { name: 'with a change that is not committed', script: 'echo x > left.txt', problem: 'the clone has changes that were not committed', left: 'left.txt', commits: [SAVED, 'Add order status'] },
+    { name: 'on another branch', script: 'echo x > left.txt; git checkout -q -b other', problem: `the clone is on other, not on ${BRANCH}`, left: 'left.txt', commits: ['Add order status'] },
+    { name: 'with a commit that was not pushed', script: 'git commit -q --allow-empty -m "feat: forgotten"', problem: 'the last commit of the clone is not the last one of its branch on GitHub', left: 'status.txt', commits: ['feat: forgotten', 'Add order status'] },
+  ]) {
+    test(`a clone ${name} is left alone, and the run is incomplete as without screenshots`, async () => {
+      const clone: string = join(box.dir, 'workspace', 'orders');
+      // NOTE: runs once, right after the model's push
+      remoteHook('post-receive', `unset $(git rev-parse --local-env-vars)\ncd ${clone} && ${script}`);
+      const ended: Ended = await buildShots([entry('desktop')]);
+
+      assert.equal(ended.document.status, 'incomplete');
+      assert.deepEqual(summaryOf(ended), { taken: 2, saved: 2, reason: `the images could not be added to the branch of acme/orders: ${problem}` });
+      // NOTE: a run that is incomplete saves its work afterwards, as it always did
+      assert.deepEqual(titles(), commits);
+      assert.equal(existsSync(join(clone, left)), true);
+    });
+  }
+
+  test('a secret in the texts of a screenshot is hidden everywhere', async () => {
+    const ended: Ended = await buildShots([entry('desktop', { screen: 'Key sk-virtual', state: 'with sk-virtual' })], {}, 'phone: sk-virtual expired');
+    const sent: string = JSON.stringify(imagesSent());
+
+    assert.equal(imagesSent().length, 2);
+    assert.ok(!sent.includes('sk-virtual'));
+    assert.match(bodies.orders ?? '', /### Key /);
+    assert.ok(!bodies.orders?.includes('sk-virtual'));
+    assert.match(summaryOf(ended).reason, /^phone: \[token\] expired$/);
+  });
+
+  test('a GitHub that does not answer with the text of the pull request keeps it', async () => {
+    delete bodies.orders;
+    bodies = new Proxy(bodies, { has: () => true });
+    const ended: Ended = await buildShots([entry('desktop')]);
+
+    assert.equal(patches().length, 0);
+    assert.deepEqual(summaryOf(ended), { taken: 2, saved: 2, reason: "the screenshots section of acme/orders's pull request could not be updated: GitHub did not return the text of the pull request" });
   });
 
   for (const { name, content, files, why } of [
@@ -368,11 +501,12 @@ describe('screenshots', () => {
     { name: 'a file with a secret', content: { screenshots: [entry('desktop', { before: null })] }, files: { 'desktop-after.png': Helpers.testPng(1440, 'KEY=sk-virtual') }, why: 'Orders, one order (desktop), after: the file holds a secret of this run' },
     { name: 'a path out of the folder', content: { screenshots: [entry('desktop', { before: null, after: '../../secret.png' })] }, files: {}, why: 'Orders, one order (desktop), after: the file is not a plain file name' },
     { name: 'a repository the run does not change', content: { screenshots: [entry('desktop', { repository: 'acme/other' })] }, files: {}, why: 'Orders, one order: its repository is not one this run changes' },
+    { name: 'an entry without any file', content: { screenshots: [entry('desktop', { before: null, after: null })] }, files: {}, why: 'Orders, one order (desktop): it names neither a before nor an after image' },
     { name: 'a size it does not know', content: { screenshots: [entry('phone')] }, files: {}, why: 'entry 1 of _output/screenshots.json needs repository, screen, state, size (desktop or mobile), before and after' },
   ]) {
     test(`${name}: the run succeeds, and the report and the pull request say why`, async () => {
-      const ended: Ended = await build(handOver(content, files));
-
+      const command: string = handOver(content, files);
+      const ended: Ended = await build(command);
       const shown: string = (bodies.orders ?? '').replaceAll('\\', '');
       assert.equal(ended.document.status, 'succeeded');
       assert.deepEqual(summaryOf(ended), { taken: 0, saved: 0, reason: why });
@@ -393,14 +527,14 @@ describe('screenshots', () => {
   });
 
   test('an image of exactly the largest size is sent', async () => {
-    const ended: Ended = await build(handOverShots([entry('desktop', { before: null })], { 'desktop-after.png': Helpers.testPng(1440, 'x', 786414) }));
+    const ended: Ended = await buildShots([entry('desktop', { before: null })], { 'desktop-after.png': Helpers.testPng(1440, 'x', 786414) });
 
     assert.deepEqual(imagesSent().map(({ content }) => content.length), [1048574]);
     assert.deepEqual(summaryOf(ended), { taken: 1, saved: 1, reason: '' });
   });
 
   test('a screen that is listed twice is used once', async () => {
-    const ended: Ended = await build(handOverShots([entry('desktop'), entry('desktop')]));
+    const ended: Ended = await buildShots([entry('desktop'), entry('desktop')]);
 
     assert.deepEqual(summaryOf(ended), { taken: 2, saved: 2, reason: 'Orders, one order (desktop) is listed more than once' });
   });
@@ -416,8 +550,8 @@ describe('screenshots', () => {
       entry('desktop', { screen: `${long}2`, state: '' }),
       entry('mobile', { screen: `${long}2`, state: '' }),
     ];
-    await build(handOverShots(shots));
 
+    await buildShots(shots);
     const second: string = `${'y'.repeat(96)} (2)`;
     const screens: string[] = imagesSent().map((sent) => sent.image.screen);
     assert.deepEqual(screens, ['Orders, empty', 'Orders, full', exact, long, second, second].flatMap((text) => [text, text]));
@@ -429,10 +563,9 @@ describe('screenshots', () => {
     { held: 47, saved: 0, skipped: 'S1, one order (desktop), S2, one order (desktop), S3, one order (desktop), S4, one order (desktop), S5, one order (desktop), S6, one order (desktop)' },
   ]) {
     test(`a ticket with ${held} artifacts gets ${saved} of 12 images, never half a pair`, async () => {
-      ticket = Array.from({ length: held }, (_, i) => ({ id: `plan-${i}`, type: 'plan', name: 'Plan', content: UI_PLAN }));
+      ticket = Array.from({ length: held }, () => ({ id: randomUUID(), type: 'plan', name: 'Plan', content: UI_PLAN }));
       const shots: Entry[] = Array.from({ length: 6 }, (_, i) => entry('desktop', { screen: `S${i + 1}` }));
-      const ended: Ended = await build(handOverShots(shots));
-
+      const ended: Ended = await buildShots(shots);
       const reason: string = skipped && `not saved in forge, as screenshots leave a ticket at most 48 artifacts: ${skipped}`;
       assert.equal(ended.document.status, 'succeeded');
       assert.deepEqual(summaryOf(ended), { taken: 12, saved, reason });
@@ -441,32 +574,33 @@ describe('screenshots', () => {
   }
 
   for (const { status, why } of [
-    { status: 400, why: /^forge did not save the artifact "Screenshot after: Orders, one order \(desktop\)"/ },
-    { status: 500, why: /^forge POST \/v1\/artifacts failed after 3 attempts: HTTP 500/ },
+    { status: 400, why: 'forge did not save the artifact "Screenshot after: Orders, one order (desktop)": POST /v1/artifacts returned 400: {"description":"no"}' },
+    { status: 500, why: 'forge POST /v1/artifacts failed after 3 attempts: HTTP 500: {"description":"no"}' },
+    { status: Helpers.DROPPED, why: 'forge POST /v1/artifacts failed after 3 attempts: fetch failed' },
   ]) {
-    test(`an image forge answers ${status} to is a reason, not a failed run, and the ones before it stay`, async () => {
+    test(`an image forge answers ${status} to (${Helpers.DROPPED}: not at all) is a reason, not a failed run, and the ones before it stay`, async () => {
       let count: number = 0;
-      saveAnswer = ({ method }) => {
-        if (method === 'POST') count += 1;
-        const refused: Answer | undefined = count > 1 ? { status, body: { description: 'no' } } : undefined;
+      const isLater = (sent: number): boolean => sent > 1;
+      saveAnswer = (request) => {
+        if (isPost(request)) count += 1;
+        const refused: Answer | undefined = isLater(count) ? { status, body: { description: 'no' } } : undefined;
 
         return refused;
       };
-      const ended: Ended = await build(handOverShots([entry('desktop')]));
 
-      const { taken, saved, reason }: Summary = summaryOf(ended);
+      const ended: Ended = await buildShots([entry('desktop')]);
+
       assert.equal(ended.document.status, 'succeeded');
-      assert.deepEqual({ taken, saved }, { taken: 2, saved: 1 });
-      assert.match(reason, why);
+      assert.deepEqual(summaryOf(ended), { taken: 2, saved: 1, reason: why });
       assert.equal(resultOf(ended).artifacts.length, 1);
     });
   }
 
   test('a ticket people filled meanwhile takes the report without the images, still as a success', async () => {
     reportAnswer = (request) => (request.body.result?.artifacts ? { status: 409, body: { description: 'full' } } : Helpers.forgeReportAnswer(request));
-    await build(handOverShots([entry('desktop')]));
+    await buildShots([entry('desktop')]);
 
-    const { status, result, error }: Record<string, any> = forge.requests.at(-1)?.body;
+    const { status, result, error }: { status: string; result: Result; error?: string } = forge.requests.at(-1)?.body;
     assert.equal(status, 'succeeded');
     assert.equal(error, undefined);
     assert.equal(result.unsaved_artifacts.length, 2);
@@ -503,7 +637,7 @@ describe('screenshots', () => {
     { name: 'a ticket without a plan', plan: '' },
   ]) {
     test(`${name}: no commits, no section and no word in the report`, async () => {
-      ticket = plan ? [{ id: 'plan-1', type: 'plan', name: 'Plan', content: plan }] : [];
+      ticket = plan ? [{ id: randomUUID(), type: 'plan', name: 'Plan', content: plan }] : [];
       const ended: Ended = await build('true');
 
       assert.equal(ended.document.status, 'succeeded');
@@ -513,7 +647,7 @@ describe('screenshots', () => {
   }
 
   test('the latest plan decides', async () => {
-    ticket.push({ id: 'plan-2', type: 'plan', name: 'Plan 2', content: PLAIN_PLAN });
+    ticket.push({ id: randomUUID(), type: 'plan', name: 'Plan 2', content: PLAIN_PLAN });
     const ended: Ended = await build('true');
 
     assert.equal('screenshots' in resultOf(ended), false);
@@ -525,8 +659,8 @@ describe('screenshots', () => {
   ]) {
     test(`an image ${name} makes the run incomplete, and is named`, async () => {
       const commit: string = `mkdir -p $(dirname orders/${where}) && cp _output/screenshots/desktop-after.png orders/${where}`;
-      const ended: Ended = await build(`${handOverShots([entry('desktop')])} && ${commit}`);
-
+      const command: string = `${handOverShots([entry('desktop')])} && ${commit}`;
+      const ended: Ended = await build(command);
       const problem: string = `still has screenshot files in its branch: ${where}`;
       assert.equal(ended.document.status, 'incomplete');
       assert.deepEqual(resultOf(ended).unpublished, [{ repository: 'acme/orders', problem }]);
@@ -536,7 +670,7 @@ describe('screenshots', () => {
 
   test('an image of an earlier run that was committed is found too', async () => {
     const earlier: Buffer = image('desktop-before.png');
-    ticket.push({ id: 'image-1', type: 'image', name: 'Screenshot', content: `data:image/png;base64,${earlier.toString('base64')}` });
+    ticket.push({ id: randomUUID(), type: 'image', name: 'Screenshot', content: `data:image/png;base64,${earlier.toString('base64')}` });
     const ended: Ended = await build('cp _input/artifacts/2-image.png orders/logo.png');
 
     assert.equal(ended.document.error, 'work left unpublished: acme/orders still has screenshot files in its branch: logo.png');
@@ -545,18 +679,33 @@ describe('screenshots', () => {
   test('a PNG that belongs to the change passes', async () => {
     const logo: string = join(box.dir, 'logo.png');
     writeFileSync(logo, Helpers.testPng(64, 'logo'));
-    const ended: Ended = await build(`${handOverShots([entry('desktop')])} && cp ${logo} orders/logo.png`);
+    const command: string = `${handOverShots([entry('desktop')])} && cp ${logo} orders/logo.png`;
+    const ended: Ended = await build(command);
 
     assert.equal(ended.document.status, 'succeeded');
     assert.deepEqual(filesAt(BRANCH), ['README.md', 'logo.png', 'status.txt']);
   });
 
-  test('a run that failed publishes nothing', async () => {
-    const command: string = `${handOverShots(bothSizes())} && echo x > orders/a.txt && git -C orders add -A && git -C orders commit -qm "Add order status" && git -C orders push -q origin ${BRANCH}`;
-    const ended: Ended = await build(command, { FAKE_OPENCODE_SCENARIO: 'error' });
+  for (const { name, scenario, extra } of [
+    { name: 'failed', scenario: 'error', extra: {} },
+    { name: 'timed out', scenario: 'hang', extra: { AGENT_TIMEOUT: '3' } },
+  ]) {
+    test(`a run that ${name} publishes nothing`, async () => {
+      const command: string = `${handOverShots(bothSizes())} && echo x > orders/a.txt && git -C orders add -A && git -C orders commit -qm "Add order status" && git -C orders push -q origin ${BRANCH}`;
+      Object.assign(box.env, extra);
+      const ended: Ended = await build(command, { FAKE_OPENCODE_SCENARIO: scenario });
 
-    assert.equal(ended.document.status, 'failed');
-    assertNothingPublished();
+      assert.equal(ended.document.status, 'failed');
+      assertNothingPublished();
+    });
+  }
+
+  test('a branch that could not be checked for screenshots is a problem, not a pass', async () => {
+    const git = async (): Promise<{ code: number; stdout: string; stderr: string }> => ({ code: 128, stdout: '', stderr: 'fatal: bad object HEAD\n' });
+    const ctx: Partial<RunContext> = { git };
+    const problem: string = await screenshotProblem(ctx as RunContext, 'orders');
+
+    assert.equal(problem, 'could not be checked for screenshot files: fatal: bad object HEAD');
   });
 });
 

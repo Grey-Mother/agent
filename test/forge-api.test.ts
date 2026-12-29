@@ -96,7 +96,6 @@ test('forge: when only screenshots have no room, the report is sent again withou
   const sent: OutputDocument = document({ branch: 'agent/x', pull_requests: [], screenshots: summary, artifacts: [saved(1), saved(2)] });
   const full: Route = (request) => (request.body.result.artifacts ? { status: 409, body: { description: 'Ticket has 50 artifacts' } } : forgeReportAnswer(request));
   const { requests, recorded }: Reported = await report(sent, full, true);
-
   const reason: string = 'phone: timed out; forge did not attach the run\'s 2 artifact(s) to the ticket (409: {"description":"Ticket has 50 artifacts"})';
   assert.deepEqual(recorded, { status: 'succeeded' });
   assert.equal(requests.length, 2);
