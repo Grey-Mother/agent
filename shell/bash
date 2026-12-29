@@ -1,4 +1,5 @@
 #!/bin/sh
-# NOTE: the shell OpenCode runs the model's commands in: the normal one, without the token of the AI plan
+# NOTE: the shell OpenCode runs the model's commands in: the normal one, without the tokens of the AI plan and of forge's MCP servers
 unset CLAUDE_CODE_OAUTH_TOKEN
+for name in $(env | sed -n 's/^\(FORGE_MCP_TOKEN_[0-9][0-9]*\)=.*/\1/p'); do unset "$name"; done
 exec /bin/bash "$@"

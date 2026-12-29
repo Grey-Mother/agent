@@ -355,3 +355,18 @@ export interface AgentType {
   /** agent container: a readable summary of the result for the log. */
   show?(ctx: RunContext, result: unknown): string;
 }
+
+// NOTE: an MCP server forge gave this run: it is called with the header `<header>: <prefix><token>`
+export interface ForgeMcpServer {
+  name: string;
+  url: string;
+  header: string;
+  prefix: string;
+  token: string;
+}
+
+export interface ForgeMcp {
+  servers: ForgeMcpServer[];
+  // NOTE: every token of the answer, of a skipped server too, to be hidden
+  tokens: string[];
+}

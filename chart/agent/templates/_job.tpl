@@ -4,8 +4,9 @@ The Job template: one agent run = one Job with two containers.
                     needs, clones repositories, writes the organization context.
   agent  (main)  -> OpenCode. Holds only the short-lived token, the LLM gateway key, the tokens
                     of the MCP servers you added (run.agent.extraEnv, and with several
-                    organizations the run's own organization's Secret) and, for a run on an AI
-                    plan, the token of that plan, which it gets from forge.
+                    organizations the run's own organization's Secret) and what it gets from forge:
+                    the tokens of the MCP servers saved there and, for a run on an AI plan, the
+                    token of that plan.
 
 Whoever starts a run fills in the placeholders and creates the Job:
   __RUN_ID__      the Job's name. Lowercase letters, digits, dashes; at most 63 characters.
@@ -13,6 +14,7 @@ Whoever starts a run fills in the placeholders and creates the Job:
   __MODEL__       a model name the LLM gateway offers.
   __TICKET_ID__   the ticket the run belongs to, or nothing.
   __RUN_CODE__    what forge swaps for the token of an AI plan, or nothing.
+  __MCP_CODE__    what forge swaps for the run's MCP servers and their tokens, or nothing.
   __GITHUB_ORG__  only with several organizations (github.organizations): the login, in lower
                   case, of the one the run's ticket belongs to. It is always written after a
                   name the chart fixes, and in the agent type's ConfigMap after the type and a
@@ -157,6 +159,7 @@ spec:
             - name: LLM_API_KEY
               valueFrom: { secretKeyRef: { name: {{ .Values.llm.keySecret.name }}, key: {{ .Values.llm.keySecret.key }} } }
             - { name: RUN_CODE, value: "__RUN_CODE__" }
+            - { name: MCP_CODE, value: "__MCP_CODE__" }
             - { name: AGENT_TIMEOUT, value: {{ .Values.run.timeoutSeconds | quote }} }
             - { name: FORGE_API_URL, value: {{ .Values.forge.url | quote }} }
             {{- with .Values.run.agent.extraEnv }}

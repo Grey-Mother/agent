@@ -1,12 +1,17 @@
 import { artifactRoutes, forgeInstructions, forgeReportAnswer, githubAppRoutes, mockServer, RUN_IDS, sandbox, streamingGateway, TICKET_ID } from './helpers.ts';
 import type { Answer, MockServer, ModelAnswer, Recorded, Sandbox, StreamingGateway } from './helpers.ts';
+import type { ForgeMcpServer, RunModels, SubagentSetting } from '../src/engine/types.ts';
+import { childEnv, runOpenCode, writeOpenCodeConfig } from '../src/engine/opencode.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { after, afterEach, before, describe, it } from 'node:test';
-import type { SubagentSetting } from '../src/engine/types.ts';
+import type { Settings } from '../src/engine/settings.ts';
 import type { SpawnSyncReturns } from 'child_process';
 import { prepare } from '../src/engine/prepare.ts';
 import { run } from '../src/engine/run.ts';
 import { spawnSync } from 'child_process';
+import type { AddressInfo } from 'net';
+import { createServer } from 'http';
+import type { Server } from 'http';
 import assert from 'assert/strict';
 import { join } from 'path';
 
@@ -166,6 +171,36 @@ describe('The real OpenCode', () => {
       });
     });
   }
+
+  // NOTE: OpenCode pastes {env:NAME} into the config's JSON text, which the engine's escaping counts on
+  it('calls an MCP server of forge with its token as it is', { skip, timeout: TIMEOUT_MS }, async () => {
+    const token: string = 'made-up-"quote"-\\back\\n-{env:HOME}-token';
+    const received: unknown[] = [];
+    const mcp: Server = createServer((request, response) => {
+      received.push(request.headers['x-api-key']);
+      response.writeHead(401).end();
+    });
+
+    await new Promise<void>((resolve) => mcp.listen(0, '127.0.0.1', resolve));
+    const address: AddressInfo | string | null = mcp.address();
+    assert.ok(typeof address === 'object' && address);
+    const { port }: AddressInfo = address;
+    const servers: ForgeMcpServer[] = [{ name: 'docs', url: `http://127.0.0.1:${port}/mcp`, header: 'X-API-Key', prefix: 'Key ', token }];
+    const box: Sandbox = sandbox('plan', { LLM_BASE_URL: `${gateway.url}/v1`, OPENCODE_BIN: 'opencode', LLM_MODEL: WORKER, AGENT_TIMEOUT: '90' });
+    const settings: Settings = box.settings();
+    const models: RunModels = { worker: { model: WORKER }, subagents: [] };
+    subagents = [];
+    for (const name of Object.keys(process.env).filter((variable) => variable.startsWith('OPENCODE'))) delete process.env[name];
+    Object.assign(process.env, { OPENCODE_CONFIG: join(box.dir, 'etc-opencode', 'opencode.json'), OPENCODE_DISABLE_MODELS_FETCH: '1' });
+
+    const env: NodeJS.ProcessEnv = childEnv(settings, '', '', servers);
+    const names: string[] = writeOpenCodeConfig(settings, [], env, '', models, 'openai', servers);
+    await runOpenCode(settings, models.worker, TASK, env, names, '', [token], () => undefined);
+    mcp.closeAllConnections();
+    mcp.close();
+
+    assert.deepEqual([...new Set(received)], [`Key ${token}`]);
+  });
 
   it('sends a Claude worker and another model to their own APIs', { skip, timeout: TIMEOUT_MS }, async () => {
     subagents = [{ name: 'with_effort', model: OTHER, effort: 'low' }, { name: 'without_effort', model: OTHER }];

@@ -10,7 +10,7 @@ import { fail, log } from './log.ts';
 import { isRecord, isText } from './output.ts';
 import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import type { AgentModel, DecidedModels, LlmApi, LlmApiSetting, McpCount, NamedModels, PermissionRule, ReportEvent, RouteCheck, RouteState, RunModels, ScriptCall, SplitOptions, ToolPart, ToolState, Usage } from './types.ts';
+import type { AgentModel, DecidedModels, ForgeMcpServer, LlmApi, LlmApiSetting, McpCount, NamedModels, PermissionRule, ReportEvent, RouteCheck, RouteState, RunModels, ScriptCall, SplitOptions, ToolPart, ToolState, Usage } from './types.ts';
 import { effortsOf, hasSubagents, modelNames, modelReference, readNamedModels, resolveModels } from './run-models.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
@@ -52,6 +52,8 @@ const PLAN_DENIED: readonly string[] = ['execute', 'automation_*', 'generate_*',
 const SKILL_ID = /^[a-z0-9][a-z0-9._-]*$/;
 /** The key of the ConfigMap agent-<type> that holds the MCP servers of this agent type. */
 const MCP_FILE = 'mcp.json';
+// NOTE: shell/bash unsets every variable with this prefix
+const MCP_TOKEN_VARIABLE: string = 'FORGE_MCP_TOKEN_';
 /**
  * How long one MCP call may take, unless the server's own entry says otherwise. OpenCode's own
  * default is 12 hours, so one call that hangs would use up the whole run.
@@ -494,18 +496,57 @@ function warnUnsetVariables(text: string, env: NodeJS.ProcessEnv): void {
   }
 }
 
-/**
- * The MCP servers of this agent type, by name, from the ConfigMap agent-<type>. Undefined when
- * there are none. What a server's entry may hold is OpenCode's business and is not checked here.
- */
-function readMcpServers(settings: Settings, env: NodeJS.ProcessEnv): Record<string, unknown> | undefined {
-  const file: string = join(settings.configDir, MCP_FILE);
-  if (!existsSync(file)) return undefined;
-  const text: string = readFileSync(file, 'utf8');
-  const servers: Record<string, unknown> = parseMcpServers(file, text);
-  const names: string[] = Object.keys(servers);
+function mcpVariable(index: number): string {
+  const variable: string = `${MCP_TOKEN_VARIABLE}${index}`;
+
+  return variable;
+}
+
+// NOTE: the config names the variable of the token and never holds its value
+function forgeEntry({ url, header, prefix }: ForgeMcpServer, index: number): Record<string, unknown> {
+  const variable: string = mcpVariable(index);
+  const headers: Record<string, string> = { [header]: `${prefix}{env:${variable}}` };
+  const entry: Record<string, unknown> = { type: 'remote', url, oauth: false, headers };
+
+  return entry;
+}
+
+// NOTE: OpenCode pastes {env:NAME} into the JSON text of its config, so the value is written as JSON writes it
+function mcpVariables(servers: readonly ForgeMcpServer[]): NodeJS.ProcessEnv {
+  const entries: [string, string][] = servers.map(({ token }, index) => [mcpVariable(index), JSON.stringify(token).slice(1, -1)]);
+  const variables: NodeJS.ProcessEnv = Object.fromEntries(entries);
+
+  return variables;
+}
+
+// NOTE: forge's server wins on a name clash
+function mergeMcpServers(helm: Record<string, unknown>, forge: readonly ForgeMcpServer[]): Record<string, unknown> | undefined {
+  const entries: [string, unknown][] = forge.map((server, index) => [server.name, forgeEntry(server, index)]);
+  const added: Record<string, unknown> = Object.fromEntries(entries);
+  const merged: Record<string, unknown> = { ...helm, ...added };
+  const names: string[] = Object.keys(merged);
   if (!names.length) return undefined;
-  log(`MCP servers: ${names.join(', ')}`);
+  const fromForge: string[] = Object.keys(added);
+  const replaced: string[] = fromForge.filter((name) => Object.hasOwn(helm, name));
+  const note: string = fromForge.length ? ` (from forge: ${fromForge.join(', ')})` : '';
+
+  for (const name of replaced) log(`note: forge's MCP server ${name} replaces the one of the Helm values`);
+  const listed: string = names.join(', ');
+  log(`MCP servers: ${listed}${note}`);
+
+  return merged;
+}
+
+/**
+ * The run's MCP servers by name: those of this agent type, from the ConfigMap agent-<type>, and
+ * those of forge. Undefined when there are none. What a Helm entry may hold is OpenCode's business
+ * and is not checked here.
+ */
+function readMcpServers(settings: Settings, env: NodeJS.ProcessEnv, forge: readonly ForgeMcpServer[]): Record<string, unknown> | undefined {
+  const file: string = join(settings.configDir, MCP_FILE);
+  const text: string = existsSync(file) ? readFileSync(file, 'utf8') : '{}';
+  const helm: Record<string, unknown> = parseMcpServers(file, text);
+  const servers: Record<string, unknown> | undefined = mergeMcpServers(helm, forge);
   warnUnsetVariables(text, env);
 
   return servers;
@@ -547,18 +588,20 @@ function onPlan(settings: Settings, config: OpenCodeConfig, models: RunModels): 
 /**
  * Writes OpenCode's config: updates off (user level), provider with the run's models, subagents,
  * MCP servers and permissions (system level). `env` is the environment OpenCode will run with, `api` the API of the gateway
- * (chooseApi). Returns the names of the MCP servers.
+ * (chooseApi), `forgeServers` the MCP servers forge gave. Returns the names of the MCP servers.
  */
-export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string, models: RunModels, api: LlmApi): string[] {
+export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string, models: RunModels, api: LlmApi, forgeServers: readonly ForgeMcpServer[] = []): string[] {
   mkdirSync(userConfigDir(settings), { recursive: true });
   mkdirSync(settings.opencodeSystemDir, { recursive: true });
   writeFileSync(join(userConfigDir(settings), 'opencode.json'), JSON.stringify({ $schema: 'https://opencode.ai/config.json', update: 'disable' }, null, 2));
-  const mcpServers: Record<string, unknown> | undefined = readMcpServers(settings, env);
+  const mcpServers: Record<string, unknown> | undefined = readMcpServers(settings, env, forgeServers);
   const provider: string = planToken ? PLAN_PROVIDER : PROVIDER;
   const config: OpenCodeConfig = {
     $schema: 'https://opencode.ai/config.json',
     model: `${PROVIDER}/${settings.llmModel}`,
     snapshots: false,
+    // NOTE: shell/bash keeps forge's tokens from the model's commands
+    ...(forgeServers.length && { shell: SHELL_FILE }),
     // NOTE: a server's own timeout wins over this one
     ...(mcpServers && { mcp: { timeout: { execution: MCP_EXECUTION_TIMEOUT_MS }, servers: mcpServers } }),
     providers: { [PROVIDER]: gatewayProvider(settings, models, api) },
@@ -907,8 +950,8 @@ export interface OpenCodeRun {
   mcpSummary: string;
 }
 
-/** The environment OpenCode and the commands it runs get; shell/bash keeps the token of an AI plan from the commands. */
-export function childEnv(settings: Settings, githubToken: string, planToken: string): NodeJS.ProcessEnv {
+/** The environment OpenCode and the commands it runs get; shell/bash keeps the tokens of an AI plan and of forge's MCP servers from the commands. */
+export function childEnv(settings: Settings, githubToken: string, planToken: string, forgeServers: readonly ForgeMcpServer[] = []): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: settings.home,
@@ -918,7 +961,9 @@ export function childEnv(settings: Settings, githubToken: string, planToken: str
     GH_PROMPT_DISABLED: '1',
     GH_NO_UPDATE_NOTIFIER: '1',
     OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: '1',
+    ...mcpVariables(forgeServers),
   };
+  delete env.MCP_CODE;
   if (githubToken) {
     env.GH_TOKEN = githubToken;
     env.GH_HOST = settings.githubHost;

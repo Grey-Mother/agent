@@ -4,16 +4,24 @@
 //   GET   /v1/artifacts/{artifactId}                        the content of an artifact of the ticket
 //   POST  /v1/artifacts                                     save something the run made, with its content
 //   GET   /v1/tickets/{ticketId}/runs/{runId}/ai-credentials/claude  the token of the AI plan, for a run with a run code
+//   GET   /v1/tickets/{ticketId}/runs/{runId}/mcp-servers            the run's MCP servers and tokens, for a run with an MCP code
 //   POST  /v1/tickets/{ticketId}/runs/{runId}/events        what the agent did, every few seconds while it works
 //   PATCH /v1/tickets/{ticketId}/runs/{runId}               {"status": "running"}, then the output document,
 //                                                           whose result.artifacts forge attaches to the ticket
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
 // remembering to make them.
-import type { Effort, OutputDocument, RunArtifact, RunEvent, RunStatus, SubagentSetting, TicketPullRequest } from './types.ts';
+import type { Effort, ForgeMcp, ForgeMcpServer, OutputDocument, RunArtifact, RunEvent, RunStatus, SubagentSetting, TicketPullRequest } from './types.ts';
 import { checkSubagentNames, isOptionalEffort, isOptionalModel, isSubagentSetting } from './run-models.ts';
 import { isListOf, isRecord, isSucceeded, isText, parseJson } from './output.ts';
 import type { Settings } from './settings.ts';
 import { Fatal, fail, log } from './log.ts';
+import { formsOf, hideSecrets } from './ai-plan.ts';
+
+// NOTE: forge's answer with a run's MCP servers, before its entries are checked
+interface McpAnswer {
+  servers: unknown[];
+  unavailable: unknown[];
+}
 
 // NOTE: an artifact of the ticket as the instructions list it, without its content
 export interface ArtifactReference {
@@ -76,6 +84,17 @@ const ARTIFACT_ID: RegExp = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 // NOTE: what forge asks an agent to send as the user who makes a request; the run routes take no user
 const AGENT_USER: Record<string, string> = { 'X-User-Id': '*' };
 const RUN_CODE_HEADER: string = 'X-Run-Code';
+const MCP_CODE_HEADER: string = 'X-Mcp-Code';
+const CODE_HEADERS: readonly string[] = [RUN_CODE_HEADER, MCP_CODE_HEADER];
+const MCP_NAME: RegExp = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+// NOTE: OpenCode reads {env:NAME} and {file:path} anywhere in its config, so a URL or a prefix takes no brace
+const MCP_URL: RegExp = /^https:\/\/[^\s\x00-\x1F\x7F#\\{}]+$/i;
+const MCP_URL_MAX: number = 2048;
+const MCP_HEADER: RegExp = /^[A-Za-z0-9_-]{1,100}$/;
+const MCP_PREFIX: RegExp = /^[A-Za-z0-9 _-]{0,32}$/;
+// NOTE: forge's rule; a shorter token could not be hidden
+const MCP_TOKEN: RegExp = /^[\x21-\x7E]{8,4096}$/;
+const MCP_REASON_MAX: number = 300;
 // NOTE: the answers of a run report that are followed by one more report
 const BAD_REQUEST: number = 400;
 const NOT_FOUND: number = 404;
@@ -92,10 +111,10 @@ export function checkForge(settings: Settings): void {
 }
 
 // NOTE: every call carries the run's ID as X-Request-Id: forge requires it, and its logs follow a run by it
-// NOTE: an answer to a run code can hold the token of the AI plan, so only its status is told
+// NOTE: an answer to a code of the run can hold tokens, so only its status is told
 async function describeFailure(res: Response, headers: Record<string, string>): Promise<string> {
   const status: string = `HTTP ${res.status}`;
-  if (RUN_CODE_HEADER in headers) return status;
+  if (CODE_HEADERS.some((name) => name in headers)) return status;
 
   const text: string = await res.text();
   const failure: string = `${status}: ${text.slice(0, 300)}`;
@@ -257,6 +276,109 @@ export async function fetchPlanToken(settings: Settings): Promise<string> {
   if (!res.ok || !isText(token)) return fail(refusal);
 
   return token;
+}
+
+function isMatch(value: unknown, pattern: RegExp): value is string {
+  const match: boolean = isText(value) && pattern.test(value);
+
+  return match;
+}
+
+function isShortUrl(url: string): boolean {
+  const short: boolean = url.length <= MCP_URL_MAX;
+
+  return short;
+}
+
+// NOTE: OpenCode could read the file a {file:path} in the pasted token names
+function isPlainText(token: string): boolean {
+  const plain: boolean = !token.includes('{file:');
+
+  return plain;
+}
+
+function isMcpServer(value: unknown): value is ForgeMcpServer {
+  if (!isRecord(value)) return false;
+  const { name, url, header, prefix, token }: Record<string, unknown> = value;
+  const named: boolean = isMatch(name, MCP_NAME) && isMatch(header, MCP_HEADER) && isMatch(prefix, MCP_PREFIX);
+  const usable: boolean = named && isMatch(url, MCP_URL) && isShortUrl(url) && isMatch(token, MCP_TOKEN) && isPlainText(token);
+
+  return usable;
+}
+
+function isMcpAnswer(value: unknown): value is McpAnswer {
+  const answer: boolean = isRecord(value) && Array.isArray(value.servers) && Array.isArray(value.unavailable);
+
+  return answer;
+}
+
+// NOTE: a name that does not fit the rule is not printed, as it can be anything, a token too
+function mcpNameOf(value: unknown): string {
+  const name: unknown = isRecord(value) ? value.name : undefined;
+  const shown: string = isMatch(name, MCP_NAME) ? name : '(no usable name)';
+
+  return shown;
+}
+
+function mcpTokenOf(value: unknown): string {
+  const token: unknown = isRecord(value) ? value.token : undefined;
+  const text: string = isText(token) ? token : '';
+
+  return text;
+}
+
+function warnUnavailable(entry: unknown, tokens: readonly string[]): void {
+  const reason: unknown = isRecord(entry) ? entry.reason : undefined;
+  const said: string = isText(reason) ? reason : 'forge gave no reason';
+  const line: string = hideSecrets(tokens, said).replace(/\s+/g, ' ').slice(0, MCP_REASON_MAX);
+  const name: string = mcpNameOf(entry);
+
+  log(`warning: the MCP server ${name} is left out: ${line}`);
+}
+
+function readMcpAnswer({ servers, unavailable }: McpAnswer): ForgeMcp {
+  // NOTE: with the JSON form, as OpenCode's environment holds it: a line that repeats that one escapes it again
+  const tokens: string[] = servers.map(mcpTokenOf).filter(Boolean).flatMap(formsOf);
+  const usable: ForgeMcpServer[] = servers.filter(isMcpServer);
+  const skipped: unknown[] = servers.filter((server) => !isMcpServer(server));
+  for (const server of skipped) {
+    const name: string = mcpNameOf(server);
+    log(`warning: forge's entry for the MCP server ${name} is not usable: it is left out`);
+  }
+
+  for (const entry of unavailable) warnUnavailable(entry, tokens);
+  const answer: ForgeMcp = { servers: usable, tokens };
+
+  return answer;
+}
+
+function noMcpServers(why: string): ForgeMcp {
+  log(`warning: forge gave no MCP servers (${why}): the run goes on without them`);
+  const none: ForgeMcp = { servers: [], tokens: [] };
+
+  return none;
+}
+
+// NOTE: asked before the run reports running, as the MCP code stops working then. It never fails the run
+export async function fetchMcpServers(settings: Settings): Promise<ForgeMcp> {
+  const path: string = `${runPath(settings)}/mcp-servers`;
+
+  log(`forge: GET ${path}`);
+
+  try {
+    const res: Response = await request(settings, 'GET', path, undefined, { [MCP_CODE_HEADER]: settings.mcpCode });
+    const text: string = await res.text();
+    const body: unknown = parseJson(text);
+    const why: string = res.ok ? `HTTP ${res.status} without the two lists` : `HTTP ${res.status}`;
+    const answer: ForgeMcp = res.ok && isMcpAnswer(body) ? readMcpAnswer(body) : noMcpServers(why);
+
+    return answer;
+  } catch (err) {
+    const reason: string = err instanceof Error ? err.message : String(err);
+    const none: ForgeMcp = noMcpServers(reason);
+
+    return none;
+  }
 }
 
 /** The content of an artifact of the ticket: a plan's Markdown, a design, a data set, or a link. */

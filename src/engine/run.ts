@@ -14,13 +14,13 @@ import type { OpenCodeRun } from './opencode.ts';
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, parseJson, printOutputDocument, readIfExists, readRepos, withArtifacts } from './output.ts';
 import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import { NoPlanToken, checkForge, fetchPlanToken, isMissed, isTicketPullRequest, postEvents, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
+import { NoPlanToken, checkForge, fetchMcpServers, fetchPlanToken, isMissed, isTicketPullRequest, postEvents, reportEnded, reportRunning, forgeEnabled, saveArtifacts } from './forge-api.ts';
 import type { ForgeRun, SavedArtifacts } from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
 import { describeModels, modelNames } from './run-models.ts';
 import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
-import type { AgentResult, AgentType, DecidedModels, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
+import type { AgentResult, AgentType, DecidedModels, ForgeMcp, ForgeMcpServer, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
 
 function isTicketArtifact(value: unknown): value is TicketArtifact {
   const artifact: boolean = isRecord(value) && isArtifactType(value.type) && isText(value.name) && isText(value.file);
@@ -100,7 +100,7 @@ function readGithubToken(settings: Settings): string {
 
 // NOTE: every secret the engine knows of in this container, but the plan's token, which it asks for later
 function readSecrets(settings: Settings): string[] {
-  const secrets: string[] = [readGithubToken(settings), settings.llmApiKey, settings.runCode, ...mcpSecrets(settings, process.env)];
+  const secrets: string[] = [readGithubToken(settings), settings.llmApiKey, settings.runCode, settings.mcpCode, ...mcpSecrets(settings, process.env)];
 
   return secrets;
 }
@@ -116,6 +116,14 @@ async function configureGit(settings: Settings, env: NodeJS.ProcessEnv): Promise
   if (existsSync(settings.githubTokenFile)) {
     await set(`credential.https://${settings.githubHost}.helper`, credentialHelper(settings.githubHost, settings.githubTokenFile));
   }
+}
+
+async function fetchForgeMcp(settings: Settings): Promise<ForgeMcp> {
+  const asks: boolean = Boolean(settings.mcpCode) && forgeEnabled(settings);
+  const none: ForgeMcp = { servers: [], tokens: [] };
+  const answer: ForgeMcp = asks ? await fetchMcpServers(settings) : none;
+
+  return answer;
 }
 
 // NOTE: the check could not run, or it found work that did not reach a pull request
@@ -135,14 +143,14 @@ interface Outcome {
   fallback_reason?: OutputDocument['fallback_reason'];
 }
 
-async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, secrets: readonly string[], report: ReportEvent): Promise<Outcome> {
+async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: readonly ForgeMcpServer[], secrets: readonly string[], report: ReportEvent): Promise<Outcome> {
   for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
     if (!value) fail(`${name} is required`);
   }
   const githubToken: string = readGithubToken(settings);
   // NOTE: the model can make git run a command of its own (.git/config), so the engine's git never holds the plan's token
   const env = childEnv(settings, githubToken, '');
-  const opencodeEnv = childEnv(settings, githubToken, planToken);
+  const opencodeEnv = childEnv(settings, githubToken, planToken, forgeServers);
   const ctx = createContext(settings, startedAt, env, secrets);
   if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, TASK_FILE)})`);
   mkdirSync(settings.outDir, { recursive: true });
@@ -150,7 +158,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   await configureGit(settings, env);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
   const { models, api }: DecidedModels = await decideModels(settings, planToken);
-  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, models, api);
+  const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, models, api, forgeServers);
   log(`type=${settings.agentType} ${describeModels(models)} skills=[${skills.join(' ')}]`);
 
   // The prompt: the task, the facts of this run, and the request to say what it does. Standing rules live in the system prompt.
@@ -256,7 +264,9 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
     secrets = readSecrets(settings);
     const planToken: string = settings.runCode ? await fetchPlanToken(settings) : '';
     secrets = [planToken, ...secrets];
-    outcome = await work(agent, settings, startedAt, planToken, secrets, report);
+    const { servers, tokens }: ForgeMcp = await fetchForgeMcp(settings);
+    secrets = [...tokens, ...secrets];
+    outcome = await work(agent, settings, startedAt, planToken, servers, secrets, report);
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
     const details: string = hideSecrets(secrets, errorMessage(err));

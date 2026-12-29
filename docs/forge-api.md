@@ -33,7 +33,8 @@ remembering to make them.
 | 4 | `POST /v1/artifacts` | agent | After the result was checked, once for each thing the run made, such as the plan |
 | 5 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | Last. Its `status` is `succeeded`, `incomplete` or `failed` |
 
-A run with a run code makes one more: see [On a person's AI plan](#on-a-persons-ai-plan). And while
+A run with a run code makes one more, see [On a person's AI plan](#on-a-persons-ai-plan), and so does a
+run with an MCP code, see [MCP servers from forge](#mcp-servers-from-forge). And while
 OpenCode works, the run sends forge what the agent does: see [The events of a run](#the-events-of-a-run).
 
 Every call carries the header `X-Request-Id` with the run's ID. Forge requires it on all of
@@ -126,6 +127,27 @@ code stops working once the run is `running`.
   then requests a new run on the gateway.
 - **Any other answer without a token** fails the run as usual. A network error or a 5xx is tried 3 times
   first.
+
+## MCP servers from forge
+
+Admins can save remote MCP servers in forge. Forge then sends an `mcp_code` with its request for a
+run, the Job has it as `MCP_CODE` (`__MCP_CODE__` in the [Job template](job-template.md)), and the
+agent container calls, before it reports `running`:
+
+```
+GET /v1/tickets/{ticketId}/runs/{runId}/mcp-servers        X-Mcp-Code: <the code>
+{ "servers": [{ "name": "acme-docs", "url": "https://mcp.acme.example/mcp",
+                "header": "Authorization", "prefix": "Bearer ", "token": "..." }],
+  "unavailable": [{ "name": "old-docs", "reason": "Forge cannot read its token: an admin has to save it again" }] }
+```
+
+- The code stops working once the run is `running`.
+- Each server is added to OpenCode next to the servers of the Helm values. **On the same name, forge's
+  server wins**, and the log says so.
+- **It never fails the run.** A refusal, a network error or an answer that does not fit is one warning
+  in the log, and the run goes on without these servers. A server with a bad entry, and one under
+  `unavailable`, is left out with a warning that names it. `reason` is text for people.
+- Without a code, as with a forge that has no MCP servers, nothing is asked.
 
 ## The events of a run
 
@@ -302,8 +324,8 @@ part of every path. Whoever creates the Job passes them in (`__TICKET_ID__` and 
 the Job template; `--ticket` and `--run-id` in the launcher). They are forge's own IDs, and
 both are UUIDs.
 
-Only the call for a plan's token carries a credential, the run code: forge does not ask for one on the
-other routes. Forge runs in the
+Only the calls for a plan's token and for the MCP servers carry a credential, a code of the run: forge
+does not ask for one on the other routes. Forge runs in the
 same namespace as the agent pods and is not exposed outside the cluster, so what limits who can
 make these calls is the network, not a token. See [security.md](security.md) for what that
 leaves open.

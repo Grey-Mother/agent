@@ -186,6 +186,8 @@ run:
 # line for a server that did not connect, refused its token or has an entry OpenCode skipped.
 # With github.organizations, what is set here is for every organization: keep an MCP server that
 # belongs to one organization under organizations.<organization>.agents instead.
+# Servers can also be saved in forge, which gives each run its own. On the same name, forge's server
+# wins over one set here.
 agents: {}
 
 # Organization docs every agent can read in _context/ (architecture notes, conventions).

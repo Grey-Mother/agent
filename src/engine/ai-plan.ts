@@ -34,7 +34,7 @@ function isSecret(value: string): boolean {
 }
 
 // NOTE: OpenCode's lines are hidden before they are parsed, so a value is also looked for as JSON writes it
-function formsOf(secret: string): string[] {
+export function formsOf(secret: string): string[] {
   const inJson: string = JSON.stringify(secret).slice(1, -1);
   const forms: string[] = [secret, inJson];
 
