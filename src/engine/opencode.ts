@@ -1,7 +1,7 @@
 // OpenCode, the harness: its config, the check before it starts, the run itself, and what its
 // event stream says about the run. Written for OpenCode v2 (see the version pinned in the Dockerfile).
 import { spawn } from 'node:child_process';
-import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,7 +10,8 @@ import { fail, log } from './log.ts';
 import { isRecord, isText } from './output.ts';
 import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import type { LlmApi, LlmApiSetting, McpCount, PermissionRule, ReportEvent, RouteCheck, RouteState, ScriptCall, ToolPart, ToolState, Usage } from './types.ts';
+import type { AgentModel, DecidedModels, LlmApi, LlmApiSetting, McpCount, NamedModels, PermissionRule, ReportEvent, RouteCheck, RouteState, RunModels, ScriptCall, SplitOptions, ToolPart, ToolState, Usage } from './types.ts';
+import { effortsOf, hasSubagents, modelNames, modelReference, readNamedModels, resolveModels } from './run-models.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
 const PROVIDER = 'gateway';
@@ -19,6 +20,8 @@ const PACKAGES: Record<LlmApi, string> = {
   openai: '@opencode/ai/providers/openai-compatible',
   anthropic: '@opencode/ai/providers/anthropic',
 };
+/** The setting each package reads the effort from. Claude Code's provider, for a run on an AI plan, takes the Anthropic one. */
+const EFFORT_SETTINGS: Record<LlmApi, string> = { openai: 'reasoningEffort', anthropic: 'effort' };
 /** The headers OpenCode's Anthropic package sends, so the check of the route asks the gateway the same way. */
 const ANTHROPIC_VERSION = '2023-06-01';
 const ROUTE_CHECK_TIMEOUT_MS = 15_000;
@@ -216,10 +219,15 @@ export async function checkMessagesRoute(settings: Settings, retryMs: number = R
   return exhausted;
 }
 
+function variantsIn(options: Record<string, unknown>): unknown[] {
+  const variants: unknown[] = Array.isArray(options.variants) ? options.variants : [];
+
+  return variants;
+}
+
 // NOTE: `body` holds request fields as one API spells them, so options written before a run could change API stay with the one they were written for
 function hasRequestFields(options: Record<string, unknown>): boolean {
-  const variants: unknown[] = Array.isArray(options.variants) ? options.variants : [];
-  const inVariant: boolean = variants.some((variant) => isRecord(variant) && isFilled(variant.body));
+  const inVariant: boolean = variantsIn(options).some((variant) => isRecord(variant) && isFilled(variant.body));
   const found: boolean = isFilled(options.body) || inVariant;
 
   return found;
@@ -247,17 +255,29 @@ function namedApi(url: string, check: RouteCheck): LlmApi {
   return 'anthropic';
 }
 
+/** The API one model of the run uses, where `api` is the one chooseApi gave: auto sends only Claude models to the Anthropic Messages API. */
+export function apiOf(settings: Settings, model: string, api: LlmApi): LlmApi {
+  const own: LlmApi = isAuto(settings.llmApi) && !isClaude(model) ? 'openai' : api;
+
+  return own;
+}
+
+function logOtherApi(settings: Settings, models: string[], api: LlmApi): void {
+  const others: string[] = models.filter((model) => apiOf(settings, model, api) !== api);
+  if (others.length) log(`LLM API: OpenAI-compatible for ${others.join(', ')}`);
+}
+
 /**
- * The API of the gateway this run uses. The Anthropic Messages API gives the model its own
+ * The API of the gateway for the run's `models`; apiOf says which of them use it. The Anthropic Messages API gives the model its own
  * reasoning back on the next turn, which the OpenAI-compatible one does not: without it a Claude
  * model reasons again from the start between tool calls. OpenCode retries a route the gateway
  * does not have silently until the timeout, so the route is checked first. `retryMs` is the
  * first wait of that check.
  */
-export async function chooseApi(settings: Settings, retryMs: number = ROUTE_CHECK_RETRY_MS): Promise<LlmApi> {
-  const { llmApi, llmModel, llmModelOptions }: Settings = settings;
+export async function chooseApi(settings: Settings, retryMs: number = ROUTE_CHECK_RETRY_MS, models: string[] = [settings.llmModel]): Promise<LlmApi> {
+  const { llmApi, llmModelOptions }: Settings = settings;
   if (isOpenAi(llmApi)) return 'openai';
-  if (isAuto(llmApi) && !isClaude(llmModel)) return 'openai';
+  if (isAuto(llmApi) && !models.some(isClaude)) return 'openai';
   if (isAuto(llmApi) && hasRequestFields(llmModelOptions)) {
     log('LLM API: OpenAI-compatible, as LLM_MODEL_OPTIONS holds request fields (body), which are written for one API: set LLM_API to anthropic when they are for the Anthropic Messages API');
 
@@ -267,6 +287,7 @@ export async function chooseApi(settings: Settings, retryMs: number = ROUTE_CHEC
   const url: string = messagesUrl(settings);
   const check: RouteCheck = await checkMessagesRoute(settings, retryMs);
   const api: LlmApi = isAuto(llmApi) ? autoApi(url, check) : namedApi(url, check);
+  logOtherApi(settings, models, api);
 
   return api;
 }
@@ -282,17 +303,146 @@ function withEffort(options: Record<string, unknown>): Record<string, unknown> {
 }
 
 /**
- * Returns the options of the run's model entry. Values from LLM_MODEL_OPTIONS take precedence.
+ * Returns the options of one model's entry, the worker's by default. Values from LLM_MODEL_OPTIONS take precedence.
  * On the OpenAI-compatible API, prompt caching is turned on for Claude models: Claude caches only
  * what a request marks with cache_control, and OpenCode cannot detect Claude behind such a
  * gateway. On the Anthropic Messages API OpenCode marks the requests itself.
  */
-export function modelOptions(settings: Settings, api: LlmApi = 'openai'): Record<string, unknown> {
+export function modelOptions(settings: Settings, api: LlmApi = 'openai', model: string = settings.llmModel): Record<string, unknown> {
   const options = settings.llmModelOptions;
   if (isAnthropic(api)) return withEffort(options);
-  if (!isClaude(settings.llmModel)) return options;
+  if (!isClaude(model)) return options;
   const compatibility = (options.compatibility ?? {}) as Record<string, unknown>;
   return { ...options, compatibility: { cacheFormat: 'anthropic', ...compatibility } };
+}
+
+/** Takes the effort out of a model's options, and returns both. */
+function splitEffort(options: Record<string, unknown>, api: LlmApi): SplitOptions {
+  const name: string = EFFORT_SETTINGS[api];
+  const { settings: given, ...others }: Record<string, unknown> = options;
+  if (!isRecord(given)) return { options };
+  const { [name]: effort, ...kept }: Record<string, unknown> = given;
+  if (!isText(effort)) return { options };
+  const split: SplitOptions = { options: { ...others, ...(isFilled(kept) && { settings: kept }) }, effort };
+
+  return split;
+}
+
+/** The effort LLM_MODEL_OPTIONS gives the worker, if any. `api` is the one chooseApi gave. */
+function deploymentEffort(settings: Settings, api: LlmApi): string | undefined {
+  const own: LlmApi = apiOf(settings, settings.llmModel, api);
+  const options: Record<string, unknown> = modelOptions(settings, own);
+  const { effort }: SplitOptions = splitEffort(options, own);
+
+  return effort;
+}
+
+/** Decides the model and the effort of every agent of the run, and the API of the gateway. */
+export async function decideModels(settings: Settings, planToken: string): Promise<DecidedModels> {
+  const named: NamedModels = readNamedModels(settings);
+  if (planToken) {
+    // NOTE: a run on an AI plan does not use the gateway, so there is no route to check, and LLM_MODEL_OPTIONS are not for it
+    const models: RunModels = resolveModels(named);
+
+    return { models, api: 'openai' };
+  }
+
+  const names: string[] = modelNames(named);
+  const api: LlmApi = await chooseApi(settings, ROUTE_CHECK_RETRY_MS, names);
+  const effort: string | undefined = deploymentEffort(settings, api);
+  const models: RunModels = resolveModels(named, effort);
+
+  return { models, api };
+}
+
+// NOTE: each package ignores the other one's name for the effort, without an error, so a variant gets the name its model's API reads
+function withOwnEffort(variant: unknown, api: LlmApi): unknown {
+  if (!isRecord(variant) || !isRecord(variant.settings)) return variant;
+  const name: string = EFFORT_SETTINGS[api];
+  const { effort, reasoningEffort, ...others }: Record<string, unknown> = variant.settings;
+  const level: unknown = variant.settings[name] ?? effort ?? reasoningEffort;
+  if (!isText(level)) return variant;
+  const renamed: Record<string, unknown> = { ...variant, settings: { ...others, [name]: level } };
+
+  return renamed;
+}
+
+/**
+ * Adds a variant for each effort the run uses with this model. OpenCode has none of its own for
+ * these models, and starts a subagent whose variant it does not know on the worker's model and
+ * effort, without an error. A variant of LLM_MODEL_OPTIONS wins over the one with the same id.
+ */
+function withVariants(options: Record<string, unknown>, efforts: string[], api: LlmApi): Record<string, unknown> {
+  // NOTE: a model used without an effort keeps its options exactly as the deployment wrote them
+  if (!efforts.length) return options;
+  const given: unknown[] = variantsIn(options).map((variant) => withOwnEffort(variant, api));
+  const ids: unknown[] = given.map((variant) => (isRecord(variant) ? variant.id : undefined));
+  const missing: string[] = efforts.filter((effort) => !ids.includes(effort));
+  const added: object[] = missing.map((effort) => ({ id: effort, settings: { [EFFORT_SETTINGS[api]]: effort } }));
+  const extended: Record<string, unknown> = { ...options, variants: [...given, ...added] };
+
+  return extended;
+}
+
+function isWorkerApi(settings: Settings, { worker }: RunModels, api: LlmApi, own: LlmApi): boolean {
+  const same: boolean = own === apiOf(settings, worker.model, api);
+
+  return same;
+}
+
+/** One model's entry in the provider of the gateway. */
+function modelEntry(settings: Settings, models: RunModels, api: LlmApi, model: string): Record<string, unknown> {
+  const own: LlmApi = apiOf(settings, model, api);
+  const all: Record<string, unknown> = modelOptions(settings, own, model);
+  // NOTE: an effort in the entry goes out with every request of the model, also of a subagent that is to have none
+  const { options }: SplitOptions = hasSubagents(models) ? splitEffort(all, own) : { options: all };
+  const efforts: string[] = effortsOf(models, model);
+  const extended: Record<string, unknown> = withVariants(options, efforts, own);
+  // NOTE: the provider has the package of the worker's API
+  const inherited: boolean = isWorkerApi(settings, models, api, own);
+  const entry: Record<string, unknown> = { ...(!inherited && { package: PACKAGES[own] }), ...extended };
+
+  return entry;
+}
+
+/** The gateway as OpenCode's provider, with every model of the run. */
+function gatewayProvider(settings: Settings, models: RunModels, api: LlmApi): Record<string, unknown> {
+  const entries: [string, unknown][] = modelNames(models).map((model) => [model, modelEntry(settings, models, api, model)]);
+  const own: LlmApi = apiOf(settings, models.worker.model, api);
+  const provider: Record<string, unknown> = {
+    name: 'LLM gateway',
+    package: PACKAGES[own],
+    settings: { baseURL: '{env:LLM_BASE_URL}', apiKey: '{env:LLM_API_KEY}' },
+    models: Object.fromEntries(entries),
+  };
+
+  return provider;
+}
+
+/** Claude Code as OpenCode's provider, with every model of the run. LLM_MODEL_OPTIONS are for the gateway only. */
+function planProvider(models: RunModels): Record<string, unknown> {
+  const entries: [string, unknown][] = modelNames(models).map((model) => {
+    const efforts: string[] = effortsOf(models, model);
+    const entry: Record<string, unknown> = withVariants({}, efforts, 'anthropic');
+
+    return [model, entry];
+  });
+
+  const provider: Record<string, unknown> = { models: Object.fromEntries(entries) };
+
+  return provider;
+}
+
+// NOTE: every entry names its model: OpenCode starts an agent without one on the worker's model and effort
+function agentEntries(provider: string, models: RunModels): Record<string, unknown> {
+  const entries: [string, unknown][] = models.subagents.map((subagent) => [
+    subagent.name,
+    { description: `The agent ${subagent.name} of this run's instructions`, mode: 'subagent', model: modelReference(provider, subagent) },
+  ]);
+
+  const agents: Record<string, unknown> = Object.fromEntries(entries);
+
+  return agents;
 }
 
 /**
@@ -365,6 +515,7 @@ interface OpenCodeConfig {
   model: string;
   mcp?: { servers: Record<string, unknown>; timeout: object };
   providers: Record<string, unknown>;
+  agents?: Record<string, unknown>;
   permissions: PermissionRule[];
   [setting: string]: unknown;
 }
@@ -378,7 +529,7 @@ function withoutCodeMode(servers: Record<string, unknown>): Record<string, unkno
 }
 
 /** What a run on an AI plan changes in OpenCode's config. */
-function onPlan(settings: Settings, config: OpenCodeConfig): OpenCodeConfig {
+function onPlan(settings: Settings, config: OpenCodeConfig, models: RunModels): OpenCodeConfig {
   const { mcp, permissions }: OpenCodeConfig = config;
   const denied: PermissionRule[] = PLAN_DENIED.map((action) => ({ action, resource: '*', effect: 'deny' }));
   const planned: OpenCodeConfig = {
@@ -386,7 +537,7 @@ function onPlan(settings: Settings, config: OpenCodeConfig): OpenCodeConfig {
     model: `${PLAN_PROVIDER}/${settings.llmModel}`,
     shell: SHELL_FILE,
     ...(mcp && { mcp: { ...mcp, servers: withoutCodeMode(mcp.servers) } }),
-    providers: { [PLAN_PROVIDER]: { models: { [settings.llmModel]: {} } } },
+    providers: { [PLAN_PROVIDER]: planProvider(models) },
     permissions: [...permissions, ...denied],
   };
 
@@ -394,32 +545,27 @@ function onPlan(settings: Settings, config: OpenCodeConfig): OpenCodeConfig {
 }
 
 /**
- * Writes OpenCode's config: updates off (user level), provider, MCP servers and permissions
- * (system level). `env` is the environment OpenCode will run with, `api` the API of the gateway
+ * Writes OpenCode's config: updates off (user level), provider with the run's models, subagents,
+ * MCP servers and permissions (system level). `env` is the environment OpenCode will run with, `api` the API of the gateway
  * (chooseApi). Returns the names of the MCP servers.
  */
-export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string, api: LlmApi = 'openai'): string[] {
+export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRule[], env: NodeJS.ProcessEnv, planToken: string, models: RunModels, api: LlmApi): string[] {
   mkdirSync(userConfigDir(settings), { recursive: true });
   mkdirSync(settings.opencodeSystemDir, { recursive: true });
   writeFileSync(join(userConfigDir(settings), 'opencode.json'), JSON.stringify({ $schema: 'https://opencode.ai/config.json', update: 'disable' }, null, 2));
   const mcpServers: Record<string, unknown> | undefined = readMcpServers(settings, env);
+  const provider: string = planToken ? PLAN_PROVIDER : PROVIDER;
   const config: OpenCodeConfig = {
     $schema: 'https://opencode.ai/config.json',
     model: `${PROVIDER}/${settings.llmModel}`,
     snapshots: false,
     // NOTE: a server's own timeout wins over this one
     ...(mcpServers && { mcp: { timeout: { execution: MCP_EXECUTION_TIMEOUT_MS }, servers: mcpServers } }),
-    providers: {
-      [PROVIDER]: {
-        name: 'LLM gateway',
-        package: PACKAGES[api],
-        settings: { baseURL: '{env:LLM_BASE_URL}', apiKey: '{env:LLM_API_KEY}' },
-        models: { [settings.llmModel]: modelOptions(settings, api) },
-      },
-    },
+    providers: { [PROVIDER]: gatewayProvider(settings, models, api) },
+    ...(hasSubagents(models) && { agents: agentEntries(provider, models) }),
     permissions: [...baseRules(settings), ...typeRules],
   };
-  const written: OpenCodeConfig = planToken ? onPlan(settings, config) : config;
+  const written: OpenCodeConfig = planToken ? onPlan(settings, config, models) : config;
 
   writeFileSync(join(settings.opencodeSystemDir, 'opencode.json'), JSON.stringify(written, null, 2));
 
@@ -428,11 +574,24 @@ export function writeOpenCodeConfig(settings: Settings, typeRules: PermissionRul
   return names;
 }
 
+function isSeveral(names: string[]): boolean {
+  const several: boolean = names.length > 1;
+
+  return several;
+}
+
+function describeMissing(missing: string[]): string {
+  const names: string = missing.map((model) => `'${model}'`).join(', ');
+  const text: string = isSeveral(missing) ? `models ${names} are` : `model ${names} is`;
+
+  return text;
+}
+
 /**
  * OpenCode retries a bad gateway address silently until the timeout, so check first that the
- * gateway answers and offers the model. A wrong address fails in seconds.
+ * gateway answers and offers every model of the run. A wrong address fails in seconds.
  */
-export async function preflight(settings: Settings): Promise<void> {
+export async function preflight(settings: Settings, models: string[]): Promise<void> {
   let status: number;
   let text: string;
   try {
@@ -453,8 +612,9 @@ export async function preflight(settings: Settings): Promise<void> {
     return fail(`the LLM gateway at ${settings.llmBaseUrl} did not return JSON for /models`);
   }
   const ids: string[] = Array.isArray(body?.data) ? body.data.map((m: any) => String(m?.id)) : [];
-  if (!ids.includes(settings.llmModel)) {
-    fail(`model '${settings.llmModel}' is not offered by the LLM gateway at ${settings.llmBaseUrl} (offered: ${ids.join(', ') || 'none'})`);
+  const missing: string[] = models.filter((model) => !ids.includes(model));
+  if (missing.length) {
+    fail(`${describeMissing(missing)} not offered by the LLM gateway at ${settings.llmBaseUrl} (offered: ${ids.join(', ') || 'none'})`);
   }
 }
 
@@ -772,14 +932,53 @@ export function childEnv(settings: Settings, githubToken: string, planToken: str
   return env;
 }
 
+function reasonFrom(err: unknown): string {
+  const reason: string = err instanceof Error ? err.message : String(err);
+
+  return reason;
+}
+
+/** Removes a log that can still hold a secret, and says so in one warning. Never throws. */
+function removeLog(file: string, reason: string): void {
+  let ending: string = 'so it is removed';
+  try {
+    rmSync(file, { force: true });
+  } catch (err) {
+    const why: string = reasonFrom(err);
+    ending = `and it is still there, as removing it failed too (${why})`;
+  }
+
+  log(`warning: could not hide secrets in ${file}, ${ending}: ${reason}`);
+}
+
+/**
+ * Closes the file OpenCode's stderr went to and hides the secrets in it. Never throws: it runs
+ * when OpenCode has ended, and a log that cannot be rewritten must not cost the run its report.
+ */
+function closeLog(file: string, fd: number, secrets: readonly string[]): void {
+  try {
+    closeSync(fd);
+    // NOTE: hidden only now: a pipe for stderr would keep the run open until every leftover process lets go of it
+    const printed: string = readFileSync(file, 'utf8');
+    const hidden: string = hideSecrets(secrets, printed);
+    writeFileSync(file, hidden);
+  } catch (err) {
+    const reason: string = reasonFrom(err);
+    removeLog(file, reason);
+  }
+}
+
 /** Runs OpenCode headless on the prompt, inside the workspace, until it exits or the timeout hits. */
-export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent): Promise<OpenCodeRun> {
+export function runOpenCode(settings: Settings, worker: AgentModel, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent): Promise<OpenCodeRun> {
   mkdirSync(settings.outDir, { recursive: true });
   const events = new EventSummary(settings.llmModel, mcpServers, report, settings.workspace);
   const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
   const stderrFile: string = join(settings.outDir, 'opencode.log');
   const stderrFd = openSync(stderrFile, 'w');
-  const args = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', `${planToken ? PLAN_PROVIDER : PROVIDER}/${settings.llmModel}`, '--title', settings.runId, prompt];
+  // NOTE: the effort goes here, as OpenCode drops one in the config's own model
+  const provider: string = planToken ? PLAN_PROVIDER : PROVIDER;
+  const model: string = modelReference(provider, worker);
+  const args: string[] = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', model, '--title', settings.runId, prompt];
 
   return new Promise((resolve, reject) => {
     // Its own process group, so the timeout stops OpenCode together with everything it started.
@@ -808,12 +1007,14 @@ export function runOpenCode(settings: Settings, prompt: string, env: NodeJS.Proc
       if (trace) process.stdout.write(`${trace}\n`);
     });
 
+    let cleaned: boolean = false;
     const cleanup = (): void => {
+      // NOTE: an OpenCode that cannot start sends both error and close
+      if (cleaned) return;
+      cleaned = true;
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
-      closeSync(stderrFd);
-      // NOTE: hidden only now: a pipe for stderr would keep the run open until every leftover process lets go of it
-      writeFileSync(stderrFile, hideSecrets(secrets, readFileSync(stderrFile, 'utf8')));
+      closeLog(stderrFile, stderrFd, secrets);
     };
     child.on('error', (err) => {
       cleanup();

@@ -9,11 +9,11 @@
 //                                                           whose result.artifacts forge attaches to the ticket
 // All calls are made by the engine, outside OpenCode, so they never depend on the model
 // remembering to make them.
-import { Fatal, fail, log } from './log.ts';
-import { isListOf, isRecord, isSucceeded, isText } from './output.ts';
-import { MODEL } from './settings.ts';
-import type { OutputDocument, RunArtifact, RunEvent, RunStatus, TicketPullRequest } from './types.ts';
+import type { Effort, OutputDocument, RunArtifact, RunEvent, RunStatus, SubagentSetting, TicketPullRequest } from './types.ts';
+import { checkSubagentNames, isOptionalEffort, isOptionalModel, isSubagentSetting } from './run-models.ts';
+import { isListOf, isRecord, isSucceeded, isText, parseJson } from './output.ts';
 import type { Settings } from './settings.ts';
+import { Fatal, fail, log } from './log.ts';
 
 // NOTE: an artifact of the ticket as the instructions list it, without its content
 export interface ArtifactReference {
@@ -35,6 +35,10 @@ export interface InstructionsTicket {
 export interface RunInstructions {
   // NOTE: left out when the ticket's pipeline sets none: the run keeps the model of its deployment
   model?: string;
+  // NOTE: left out when the pipeline sets none, or when the model does not support the one it sets
+  effort?: Effort;
+  // NOTE: the station's checks and advisors; an older forge sends no list
+  subagents?: SubagentSetting[];
   context: { ticket: InstructionsTicket };
   task: string;
   // NOTE: forge always sends it; without one the run keeps the agent type's own system prompt
@@ -150,17 +154,6 @@ async function refusal(res: Response): Promise<string> {
   return why;
 }
 
-// NOTE: undefined for a body that is not JSON, so each caller decides what that means
-function parseJson(text: string): unknown {
-  try {
-    const value: unknown = JSON.parse(text);
-
-    return value;
-  } catch {
-    return undefined;
-  }
-}
-
 function isOptionalText(value: unknown): value is string | undefined {
   const optional: boolean = value === undefined || isText(value);
 
@@ -169,13 +162,6 @@ function isOptionalText(value: unknown): value is string | undefined {
 
 function isOptionalListOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] | undefined {
   const optional: boolean = value === undefined || isListOf(value, isItem);
-
-  return optional;
-}
-
-// NOTE: the model's name reaches OpenCode's arguments and the log, so anything but one plain word is refused
-function isOptionalModel(value: unknown): value is string | undefined {
-  const optional: boolean = value === undefined || (isText(value) && MODEL.test(value));
 
   return optional;
 }
@@ -209,6 +195,8 @@ function isRunInstructions(value: unknown): value is RunInstructions {
     isRecord(value) &&
     isText(value.task) &&
     isOptionalModel(value.model) &&
+    isOptionalEffort(value.effort) &&
+    isOptionalListOf(value.subagents, isSubagentSetting) &&
     isOptionalText(value.system_prompt) &&
     isRecord(value.context) &&
     isInstructionsTicket(value.context.ticket);
@@ -242,9 +230,11 @@ export async function fetchInstructions(settings: Settings): Promise<RunInstruct
   if (!isRunInstructions(body)) fail(`forge GET ${path} did not return instructions the engine can read: it needs a task and a context with the ticket's repositories`);
 
   const instructions: RunInstructions = body;
+  const { subagents = [] }: RunInstructions = instructions;
   const listed: number = instructions.context.ticket.artifacts?.length ?? 0;
 
   if (listed > MAX_TICKET_ARTIFACTS) fail(`forge GET ${path} lists ${listed} artifacts for the ticket; a ticket holds at most ${MAX_TICKET_ARTIFACTS}`);
+  checkSubagentNames(subagents);
 
   return instructions;
 }

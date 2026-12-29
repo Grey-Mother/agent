@@ -109,6 +109,23 @@ export function extractOutputDocument(podLog: string): string {
   return last;
 }
 
+export function readIfExists(file: string): string | null {
+  const text: string | null = existsSync(file) ? readFileSync(file, 'utf8') : null;
+
+  return text;
+}
+
+// NOTE: undefined for text that is not JSON, so each caller decides what that means
+export function parseJson(text: string): unknown {
+  try {
+    const value: unknown = JSON.parse(text);
+
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
 export function readRepos(metaDir: string): RepoRecord[] {
   const file = join(metaDir, 'repos.json');
   if (!existsSync(file)) return [];

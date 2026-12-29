@@ -59,6 +59,52 @@ export interface RunTicket {
   reference_repositories?: string[];
 }
 
+/** How much a model reasons, as forge names it. */
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** A subagent as forge names it. What it leaves out is decided by resolveModels. */
+export interface SubagentSetting {
+  name: string;
+  model?: string;
+  effort?: Effort;
+}
+
+/** One agent's model and effort. A left-out effort means that none is sent, so the model's own default applies. */
+export interface AgentModel {
+  model: string;
+  // NOTE: text, as the effort of LLM_MODEL_OPTIONS can be a level forge does not know
+  effort?: string;
+}
+
+export interface SubagentModel extends AgentModel {
+  name: string;
+}
+
+/** The models of a run as forge and the deployment name them. */
+export interface NamedModels {
+  worker: AgentModel;
+  subagents: SubagentSetting[];
+}
+
+/** The same, with the model and the effort of every subagent decided. */
+export interface RunModels {
+  worker: AgentModel;
+  subagents: SubagentModel[];
+}
+
+/** The models of a run, and the API of the gateway they use. */
+export interface DecidedModels {
+  models: RunModels;
+  // NOTE: what chooseApi gave: apiOf says which models use it. A run on an AI plan uses none
+  api: LlmApi;
+}
+
+/** A model's options with the effort taken out of them. */
+export interface SplitOptions {
+  options: Record<string, unknown>;
+  effort?: string;
+}
+
 // NOTE: what a run starts from, whether forge or the run's input ConfigMap gave it
 export interface RunStart {
   task: string;
@@ -66,6 +112,10 @@ export interface RunStart {
   systemPrompt: string;
   // NOTE: empty when the source names none: the run then keeps the model of its deployment
   model: string;
+  // NOTE: empty when the source names none: the run then keeps the effort of its deployment
+  effort: Effort | '';
+  // NOTE: the checks and advisors the worker can start; empty when the source names none
+  subagents: SubagentSetting[];
   ticket: Omit<RunTicket, 'artifacts'>;
   artifacts: ArtifactContent[];
 }

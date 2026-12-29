@@ -130,7 +130,7 @@ Messages API, `<baseUrl>/messages`, when the gateway serves it, as LiteLLM does.
 its own reasoning back on the next turn. Over the OpenAI-compatible API it does not, and reasons
 again from the start between tool calls. A run checks the route when it starts and says which
 API it uses, and why, on the `LLM API` line of its log. Every other model uses the
-OpenAI-compatible API. `llm.api` sets one of the two for all runs: use `openai` if your gateway,
+OpenAI-compatible API, also next to a Claude model in the same run. `llm.api` sets one of the two for all runs: use `openai` if your gateway,
 or the provider behind it, refuses a request over the Anthropic Messages API
 (see [chart/agent/values.yaml](chart/agent/values.yaml)).
 
@@ -148,6 +148,11 @@ default behind a gateway:
 - **The reasoning level** (`settings.reasoningEffort`, for both APIs). OpenCode sends none, so the
   model's own default applies. When a run's log stands still for minutes between two tool calls,
   the model is reasoning: `reasoning_tokens` in the run's usage says how much.
+
+These options apply to every model of a run, its subagents' too, so a `limit` must fit them all. The
+reasoning level is the exception: in a run with subagents it is only the worker's default, and the
+`effort` of forge's instructions wins over it. Do not write a level in `body`: it goes out with
+every request of every model, and wins over forge's.
 
 If your gateway is not LiteLLM in the namespace `litellm`, set `networkPolicy.llm` so agent pods
 may reach it.
@@ -191,7 +196,7 @@ nothing to install. Finished runs are kept for 24 hours:
 | Connect an MCP server (extra tools for the agent) | Set `agents.<type>.mcpServers.<name>`, and pass its token from a Secret with `run.agent.extraEnv`. See the comments in [values.yaml](chart/agent/values.yaml). After the run, the `MCP calls:` line in the pod log says how often the agent used each server, and an `MCP warning:` line what went wrong with one | No |
 | Give agents your architecture notes and conventions | Set `context.<name>.md` | No |
 | Work in more than one GitHub organization | Set `github.organizations` and create a GitHub App Secret per organization. See [Several GitHub organizations](#several-github-organizations) | No |
-| Use another model | The default is `claude-opus-5-6`. With forge: set the `model` in forge's pipeline file, which wins. Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
+| Use another model | The default is `claude-opus-5-6`. With forge: set the `model` in forge's pipeline file, which wins. Each check and advisor can have its own `model` and `effort` there ([docs/forge-api.md](docs/forge-api.md#the-models-of-a-run)). Without, or when the pipeline names none: `--model`, or `llm.defaultModel` | No |
 | Give agents another toolchain (Go, Python, a JDK ...) | Build an image `FROM ghcr.io/grey-mother/agent/tags:<version>` and set `image.repository` and `image.tag` | Yes |
 | Add an agent type | Add `agents/<type>/` ([docs/agent-types.md](docs/agent-types.md)) | Yes |
 

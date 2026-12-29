@@ -17,6 +17,15 @@ The tests run both containers of a run on your machine. A fake OpenCode binary
 (`test/fixtures/fake-opencode.mjs`) plays the model, and small HTTP servers play GitHub, the
 LLM gateway and forge. No cluster, no keys and no network are needed.
 
+`test/real-opencode.test.ts` starts the real OpenCode against a fake gateway, to check which model
+and effort each agent's requests have. It needs the version the Dockerfile pins and is skipped when
+that is not installed; in CI it fails instead. To install it:
+
+```bash
+version="$(sed -n 's/^ARG OPENCODE_VERSION=//p' Dockerfile)"
+npm install -g --allow-scripts=@opencode/cli "@opencode/cli@$version"
+```
+
 ## How the code is organized
 
 - `src/engine/` is the shared engine. It has **no npm dependencies**, on purpose: the prepare

@@ -54,8 +54,9 @@ llm:
   #   auto       a run on a Claude model (a name with "claude" in it) uses the Anthropic Messages
   #              API, <baseUrl>/messages, when the gateway shows that it serves it, as LiteLLM
   #              does. Every other run uses the OpenAI-compatible API, and so does a run whose
-  #              modelOptions hold request fields (`body`, see below). A run's log says which API
-  #              it uses and why, on its "LLM API" line.
+  #              modelOptions hold request fields (`body`, see below). In a run whose subagents
+  #              have models of their own, this is decided for each model. A run's log says which
+  #              API it uses and why, on its "LLM API" lines.
   #   openai     always the OpenAI-compatible API
   #   anthropic  always the Anthropic Messages API; a run fails at its start when the gateway
   #              does not serve it or gives no answer. For a Claude model your gateway offers
@@ -78,10 +79,12 @@ llm:
     key: LLM_API_KEY
   # The model a run uses when nothing else names one. A model name your gateway offers.
   # Two things win over it: --model of the launcher, and with forge the model the run's
-  # instructions name (the ticket's pipeline). The gateway must offer that one too.
+  # instructions name (the ticket's pipeline). The gateway must offer that one too, and every
+  # model the instructions name for a subagent.
   defaultModel: claude-opus-5-6
-  # Extra OpenCode options for the model: the entry of the run's model in OpenCode's config, so
-  # they apply to whichever model a run uses. The ones worth knowing:
+  # Extra OpenCode options for the model: the entry of each model of the run in OpenCode's config,
+  # so they apply to whichever models a run uses, its subagents' too. The exception is
+  # settings.reasoningEffort, see below. The ones worth knowing:
   # - compatibility.cacheFormat: for the OpenAI-compatible API only (over the Anthropic Messages
   #   API OpenCode caches by itself). Prompt caching is on by default for models with "claude" in
   #   their name. To turn it on for a Claude model your gateway offers under another name:
@@ -90,23 +93,27 @@ llm:
   #   tokens. Near that size it replaces the conversation with a summary, and the agent then
   #   reads the same files again. Give the model's real size when it is larger:
   #     modelOptions: { limit: { context: 1000000, input: 1000000 } }
+  #   Every model of a run gets it, so it must fit the smallest.
   #   limit.output (32,000 when not set) is the most one answer may take, reasoning included.
   # - settings.reasoningEffort: OpenCode sends no reasoning level, so the model's own default
   #   applies. A run whose log stands still for minutes between two tool calls is reasoning, and
   #   reasoning_tokens in its usage line says how much. To send a level, one your gateway accepts
   #   for the model (the same setting works for both APIs):
   #     modelOptions: { settings: { reasoningEffort: low } }
+  #   With forge, the effort of the run's instructions wins over it. In a run with subagents it is
+  #   the worker's only: a subagent with a model of its own and no effort gets none.
   # - body (also inside variants): fields added to every request as they are, so they are
   #   written for one API: reasoning_effort for the OpenAI-compatible one is output_config.effort
   #   for the Anthropic Messages one. Nothing translates them. With `api: auto`, a run that has
   #   any stays on the OpenAI-compatible API; write them for the Anthropic Messages API and set
-  #   `api: anthropic` to move it.
+  #   `api: anthropic` to move it. An effort in here goes out with every request of every model and
+  #   wins over the one of the run's instructions: write it in settings.reasoningEffort instead.
   modelOptions: {}
 
 # Forge: the Grey-Mother API, which runs get their instructions from and report to
 # (api/forge-api.openapi.yaml). For example http://forge.grey-mother.svc:3000
-# With forge, a run's task, system prompt and model come from the ticket's pipeline in forge:
-# its system prompt replaces agents.<type>.systemPrompt below, and its model llm.defaultModel.
+# With forge, a run's task, system prompt, models and efforts come from the ticket's pipeline in
+# forge: its system prompt replaces agents.<type>.systemPrompt below, and its model llm.defaultModel.
 # Leave url empty to run without forge: the input then comes from the run's ConfigMap and the
 # output document is printed in the pod log.
 forge:

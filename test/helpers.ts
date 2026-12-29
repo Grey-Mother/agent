@@ -1,15 +1,16 @@
 // Test helpers: a sandbox folder that stands in for the pod's volumes, and small HTTP servers
 // that stand in for GitHub, the LLM gateway and forge.
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Dirent } from 'node:fs';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { text } from 'stream/consumers';
 import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
 import type { Settings } from '../src/engine/settings.ts';
@@ -94,6 +95,164 @@ export async function mockServer(...routes: Route[]): Promise<MockServer> {
   };
 
   return mock;
+}
+
+/** What a model answers in one step: text, or calls of a tool. */
+export interface ModelAnswer {
+  text?: string;
+  calls?: { name: string; input: object }[];
+}
+
+type Chunk = Record<string, unknown>;
+
+/** The gateway for the real OpenCode, which keeps the requests a model answered. */
+export type StreamingGateway = Pick<MockServer, 'url' | 'requests' | 'close'>;
+
+const MESSAGES_PATH: string = '/v1/messages';
+const COMPLETIONS_PATH: string = '/v1/chat/completions';
+
+export function isMessages({ path }: Recorded): boolean {
+  const messages: boolean = path === MESSAGES_PATH;
+
+  return messages;
+}
+
+function isCompletions({ path }: Recorded): boolean {
+  const completions: boolean = path === COMPLETIONS_PATH;
+
+  return completions;
+}
+
+function isModelList({ path }: Recorded): boolean {
+  const list: boolean = path === '/v1/models';
+
+  return list;
+}
+
+/** The report of a run's state to forge. */
+export function isReport({ method }: Recorded): boolean {
+  const report: boolean = method === 'PATCH';
+
+  return report;
+}
+
+/** The gateway's list of the models it offers. */
+export function offers(models: string[]): (request: Recorded) => Answer | undefined {
+  const data: object[] = models.map((id) => ({ id }));
+  const route = (request: Recorded): Answer | undefined => (isModelList(request) ? { body: { data } } : undefined);
+
+  return route;
+}
+
+function isArtifacts({ path }: Recorded): boolean {
+  const artifacts: boolean = path === '/v1/artifacts';
+
+  return artifacts;
+}
+
+/** Forge's answer to a saved artifact. */
+export function artifactRoutes(request: Recorded): Answer | undefined {
+  const id: string = randomUUID();
+  const answer: Answer | undefined = isArtifacts(request) ? { status: 201, body: { id } } : undefined;
+
+  return answer;
+}
+
+// NOTE: the events of the Anthropic Messages API, one content block for the text or for each call
+function messagesEvents(model: string, { text: said = '', calls = [] }: ModelAnswer): Chunk[] {
+  const texts: Chunk[][] = said ? [[{ content_block: { type: 'text', text: '' } }, { delta: { type: 'text_delta', text: said } }]] : [];
+  const tools: Chunk[][] = calls.map(({ name, input }) => [{ content_block: { type: 'tool_use', id: `toolu_${randomUUID()}`, name, input: {} } }, { delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } }]);
+  const blocks: Chunk[] = [...texts, ...tools].flatMap(([start, delta], index) => [{ type: 'content_block_start', index, ...start }, { type: 'content_block_delta', index, ...delta }, { type: 'content_block_stop', index }]);
+  const message: Chunk = { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } };
+  const events: Chunk[] = [{ type: 'message_start', message }, ...blocks, { type: 'message_delta', delta: { stop_reason: calls.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } }, { type: 'message_stop' }];
+
+  return events;
+}
+
+// NOTE: the chunks of the OpenAI-compatible API, the last one with the usage
+function completionChunks(model: string, { text: said = '', calls = [] }: ModelAnswer): Chunk[] {
+  const base: Chunk = { id: `chatcmpl-${randomUUID()}`, object: 'chat.completion.chunk', created: 1, model };
+  const tools: Chunk[] = calls.map(({ name, input }, index) => ({ index, id: `call_${randomUUID()}`, type: 'function', function: { name, arguments: JSON.stringify(input) } }));
+  const delta: Chunk = { role: 'assistant', ...(said && { content: said }), ...(tools.length && { tool_calls: tools }) };
+  const chunks: Chunk[] = [
+    { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
+    { ...base, choices: [{ index: 0, delta: {}, finish_reason: tools.length ? 'tool_calls' : 'stop' }] },
+    { ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+  ];
+
+  return chunks;
+}
+
+function sendStream(res: ServerResponse, lines: string[]): void {
+  const stream: string = lines.map((line) => `${line}\n\n`).join('');
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  res.end(stream);
+}
+
+function sendAnswer(res: ServerResponse, request: Recorded, answer: ModelAnswer): void {
+  const { body }: Recorded = request;
+  if (isMessages(request)) {
+    const lines: string[] = messagesEvents(body.model, answer).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}`);
+    sendStream(res, lines);
+
+    return;
+  }
+
+  const chunks: string[] = completionChunks(body.model, answer).map((chunk) => `data: ${JSON.stringify(chunk)}`);
+  const lines: string[] = [...chunks, 'data: [DONE]'];
+  sendStream(res, lines);
+}
+
+async function readRequest(req: IncomingMessage): Promise<Recorded> {
+  const { method = '', url: path = '', headers }: IncomingMessage = req;
+  const raw: string = await text(req);
+  const body: Recorded['body'] = raw ? JSON.parse(raw) : undefined;
+  const request: Recorded = { method, path, headers, body };
+
+  return request;
+}
+
+// NOTE: only a request without a model is the engine's check of the route
+function isForModel(request: Recorded): boolean {
+  const known: boolean = isMessages(request) || isCompletions(request);
+  const asks: boolean = known && Boolean(request.body?.model);
+
+  return asks;
+}
+
+function sendPlain(res: ServerResponse, { status = 200, body = {} }: Answer): void {
+  const sent: string = JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(sent);
+}
+
+/** The LLM gateway for the real OpenCode: offers `models`, serves both APIs as streams, and records what a model was asked. */
+export async function streamingGateway(models: string[], answerOf: (request: Recorded) => ModelAnswer): Promise<StreamingGateway> {
+  const requests: Recorded[] = [];
+  const list: (request: Recorded) => Answer | undefined = offers(models);
+  const server: Server = createServer(async (req, res) => {
+    const request: Recorded = await readRequest(req);
+    if (!isForModel(request)) {
+      const plain: Answer = list(request) ?? messagesRoutes(request) ?? { status: 404 };
+      sendPlain(res, plain);
+
+      return;
+    }
+
+    requests.push(request);
+    const answer: ModelAnswer = answerOf(request);
+    sendAnswer(res, request, answer);
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const close = (): Promise<void> =>
+    new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+
+  return { url: `http://127.0.0.1:${port}`, requests, close };
 }
 
 /** The login GitHub shows for what the test App posts. */
