@@ -1,5 +1,5 @@
 # The agent image, the same for every agent type and for both containers of a run:
-# the engine + OpenCode + git + gh + a Node.js toolchain.
+# the engine + OpenCode + git + gh + a Node.js toolchain + a headless Chromium.
 #
 #   docker build -t agent:dev .
 #
@@ -50,6 +50,22 @@ RUN npm install -g --allow-scripts=@opencode/cli,@anthropic-ai/claude-code \
  && claude --version \
  && corepack enable
 
+# The headless browser for the screenshots of UI changes (docs/screenshots.md), with the libraries and
+# fonts it needs. Playwright fixes the Chromium it runs. CHROMIUM_VERSION only names it: the build
+# fails when they differ.
+ARG PLAYWRIGHT_VERSION=1.66.1
+ARG CHROMIUM_VERSION=161.0.8219.4
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+RUN npm install -g playwright@${PLAYWRIGHT_VERSION} \
+ && playwright install --with-deps --only-shell chromium \
+ && installed="$(jq -r '.browsers[] | select(.name == "chromium-headless-shell").browserVersion' \
+      "$(find /usr/local/lib/node_modules/playwright -path '*playwright-core/browsers.json')")" \
+ && if [ "$installed" != "$CHROMIUM_VERSION" ]; then \
+      echo "Playwright ${PLAYWRIGHT_VERSION} runs Chromium ${installed}, not CHROMIUM_VERSION=${CHROMIUM_VERSION}" >&2; exit 1; \
+    fi \
+ && chmod -R a+rX /opt/playwright \
+ && rm -rf /var/lib/apt/lists/*
+
 # /opt/agent/src = the engine. /opt/agent/agents/<type> = hooks, system prompt and skills of
 # each agent type. /opt/agent/shell/bash = the shell of the model's commands. The engine has no
 # npm dependencies, so there is no node_modules to copy.
@@ -75,3 +91,7 @@ ENV HOME=/home/node \
     DISABLE_AUTOUPDATER=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 WORKDIR /workspace
+
+# The build fails when Chromium cannot take a screenshot. The mount keeps the script out of the image.
+RUN --mount=type=bind,source=scripts/screenshot-smoke.mjs,target=/opt/screenshot-smoke.mjs \
+    node /opt/screenshot-smoke.mjs

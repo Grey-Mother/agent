@@ -17,9 +17,11 @@ import type { Settings } from './settings.ts';
 import * as ForgeApi from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
 import { describeModels, modelNames } from './run-models.ts';
+import { publishScreenshots, saveScreenshots } from './screenshots.ts';
 import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, DecidedModels, ForgeMcp, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
+import type { Screenshots } from './types.ts';
 
 function isTicketArtifact(value: unknown): value is TicketArtifact {
   const artifact: boolean = isRecord(value) && isArtifactType(value.type) && isText(value.name) && isText(value.file);
@@ -140,6 +142,8 @@ interface Outcome {
   result?: unknown;
   usage?: OutputDocument['usage'];
   fallback_reason?: OutputDocument['fallback_reason'];
+  // NOTE: the result has no artifact but screenshots
+  onlyScreenshots?: boolean;
 }
 
 async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: ForgeMcp['servers'], secrets: readonly string[], report: ReportEvent): Promise<Outcome> {
@@ -197,6 +201,10 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   // NOTE: before the check, whose calls to GitHub can take the time that is left until the pod's limit
   if (runError) await saveWork(ctx, env, secrets);
 
+  // NOTE: before the check, which then covers the commits this makes. A run that failed publishes nothing
+  const publishes: boolean = Boolean(agent.screenshots) && !runError;
+  const screenshots: Screenshots = publishes ? await publishScreenshots(ctx, env, secrets) : { artifacts: [] };
+
   // The agent type checks what really exists. It does not rely on what the model says it did.
   let checked: AgentResult | null = null;
   let checkError = '';
@@ -215,7 +223,10 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   const made: RunArtifact[] = runError ? [] : (checked?.artifacts ?? []);
   const safe: RunArtifact[] = hideSecretsIn(secrets, made);
   const saved: Saved = await saveMade(settings, safe);
-  const result: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, saved.artifacts);
+  // NOTE: after the run's other artifacts, and only when there is a result to name them in
+  const delivered: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, saved.artifacts);
+  const result: unknown = await saveScreenshots(settings, screenshots, delivered);
+  const onlyScreenshots: boolean = !saved.artifacts.length;
   if (runError) {
     // The run failed, but still report what got done (for example pull requests already opened).
     return { ...base, status: 'failed', error: runError, message: runError, result };
@@ -237,6 +248,7 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
     ...(!isSucceeded(status) && { error: checked.message }),
     message: checked.message ?? '',
     result,
+    onlyScreenshots,
   };
 }
 
@@ -303,7 +315,7 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
     // The log and forge still get the document.
   }
   printOutputDocument(document);
-  const recorded: ForgeApi.ForgeRun | null = ForgeApi.forgeEnabled(settings) ? await ForgeApi.reportEnded(settings, document) : null;
+  const recorded: ForgeApi.ForgeRun | null = ForgeApi.forgeEnabled(settings) ? await ForgeApi.reportEnded(settings, document, outcome.onlyScreenshots) : null;
 
   if (document.status === 'succeeded') {
     // NOTE: forge has the last word on a run it could not use

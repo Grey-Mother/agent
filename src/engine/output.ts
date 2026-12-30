@@ -8,7 +8,7 @@ export const OUTPUT_BEGIN_MARK = '===== AGENT OUTPUT BEGIN';
 export const OUTPUT_END_MARK = '===== AGENT OUTPUT END';
 
 // NOTE: a Record, so a type added to ArtifactType stops this compiling until it is listed here
-const ARTIFACT_TYPES: Record<ArtifactType, true> = { plan: true, design: true, data: true, link: true };
+const ARTIFACT_TYPES: Record<ArtifactType, true> = { plan: true, design: true, data: true, link: true, image: true };
 
 const RUN_STATUSES: readonly unknown[] = ['succeeded', 'incomplete', 'failed'];
 
@@ -69,6 +69,12 @@ export function withArtifacts(result: unknown, artifacts: readonly unknown[]): u
   const withList: Record<string, unknown> = { ...result, artifacts };
 
   return withList;
+}
+
+export function joinReasons(...reasons: string[]): string {
+  const joined: string = reasons.filter(Boolean).join('; ');
+
+  return joined;
 }
 
 export function parseOutputDocument(text: string, where: string): OutputDocument {

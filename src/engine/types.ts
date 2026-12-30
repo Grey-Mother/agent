@@ -6,15 +6,29 @@ import type { Settings } from './settings.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
 
-export type ArtifactType = 'plan' | 'design' | 'data' | 'link';
+export type ArtifactType = 'plan' | 'design' | 'data' | 'link' | 'image';
+
+export type ImageStage = 'before' | 'after';
+// NOTE: forge also knows tablet, which no run takes; people read mobile as "phone"
+export type ImageSize = 'desktop' | 'mobile';
+
+/** What an image artifact shows. Forge pairs a before and an after of one run by screen and size. */
+export interface ArtifactImage {
+  stage: ImageStage;
+  // NOTE: 1 to 100 characters
+  screen: string;
+  size: ImageSize;
+}
 
 // NOTE: something a run made, with its whole content; the engine saves it in forge and reports its id in result.artifacts
 export interface RunArtifact {
   type: ArtifactType;
   // NOTE: 1 to 300 characters
   name: string;
-  // NOTE: the whole artifact, at most 1 MB; a link's content is its link
+  // NOTE: the whole artifact, at most 1 MB; a link's content is its link, an image's a data URL
   content: string;
+  // NOTE: forge needs it for an image and refuses it for any other type
+  image?: ArtifactImage;
 }
 
 // NOTE: a pull request of the run's ticket, as forge lists it
@@ -339,11 +353,101 @@ export interface AgentResult {
   artifacts?: RunArtifact[];
 }
 
+/** What a run did about screenshots of its UI change: result.screenshots. */
+export interface ScreenshotSummary {
+  // NOTE: the images the engine could use
+  taken: number;
+  // NOTE: the images forge saved
+  saved: number;
+  // NOTE: why some are missing, or ''
+  reason: string;
+}
+
+export interface Screenshots {
+  // NOTE: the images to save in forge
+  artifacts: RunArtifact[];
+  // NOTE: left out when the ticket has no UI change
+  summary?: ScreenshotSummary;
+}
+
+// NOTE: one entry of screenshots.json whose fields can be used; its files are not checked yet
+export interface ScreenshotEntry {
+  record: RepoRecord;
+  screen: string;
+  state: string;
+  size: ImageSize;
+  files: Record<ImageStage, string | null>;
+}
+
+// NOTE: an entry with the bytes of the images that passed the checks
+export interface Screenshot extends ScreenshotEntry {
+  // NOTE: the screen and its state, as forge pairs the images by it
+  text: string;
+  images: Partial<Record<ImageStage, Buffer>>;
+}
+
+// NOTE: why an image is missing; without a repository it is said in every pull request the screenshots go to
+export interface ScreenshotNote {
+  repository?: string;
+  text: string;
+}
+
+export interface ScreenshotHandover {
+  entries: unknown[];
+  reason: string;
+}
+
+export interface CheckedScreenshots {
+  shots: Screenshot[];
+  notes: ScreenshotNote[];
+}
+
+// NOTE: what every step of publishing one run's screenshots needs
+export interface ScreenshotJob {
+  ctx: RunContext;
+  env: NodeJS.ProcessEnv;
+  secrets: readonly string[];
+  // NOTE: the one limit of all git and GitHub calls
+  signal: AbortSignal;
+}
+
+export interface PullRequestHead {
+  number: number;
+  sha: string;
+}
+
+// NOTE: where the images of a repository are: the commit that has them, or why there is none
+export interface PushedScreenshots {
+  sha: string;
+  problem: string;
+}
+
+export interface ScreenshotSection {
+  shots: Screenshot[];
+  // NOTE: what the address of each image starts with; '' when none can be shown
+  imagesUrl: string;
+  reason: string;
+}
+
+// NOTE: the images forge has room for, and why the others are not among them
+export interface PickedScreenshots {
+  artifacts: RunArtifact[];
+  reason: string;
+}
+
+// NOTE: a format forge takes, with how its file starts
+export interface ImageFormat {
+  extension: string;
+  hasSignature(bytes: Buffer): boolean;
+}
+
 /**
  * An agent type: agents/<type>/agent.ts default-exports one of these.
  * Everything else about a run (the pod, credentials, OpenCode, limits, reports) is shared.
  */
 export interface AgentType {
+  /** The engine publishes the screenshots the agent hands over (docs/screenshots.md). Default: false. */
+  screenshots?: boolean;
   /** prepare container: decide which tokens to mint and what to clone. */
   prepare(ctx: PrepareContext): Promise<void>;
   /** agent container: extra OpenCode permission rules for this type. */

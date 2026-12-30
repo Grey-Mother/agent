@@ -15,7 +15,7 @@ function isOk({ code }: ExecResult): boolean {
   return ok;
 }
 
-function isWritten({ access }: RepoRecord): boolean {
+export function isWritten({ access }: RepoRecord): boolean {
   const written: boolean = access === 'write';
 
   return written;
@@ -42,7 +42,7 @@ function failureOf(command: string, { code, stdout, stderr }: ExecResult): Error
   return failure;
 }
 
-async function read(git: Git, command: string, ...args: string[]): Promise<string> {
+export async function read(git: Git, command: string, ...args: string[]): Promise<string> {
   const result: ExecResult = await git(command, ...args);
   if (!isOk(result)) throw failureOf(command, result);
   const output: string = result.stdout.trim();

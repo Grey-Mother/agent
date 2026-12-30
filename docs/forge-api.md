@@ -30,7 +30,7 @@ remembering to make them.
 | 1 | `GET /v1/tickets/{ticketId}/runs/{runId}/instructions` | prepare | Before any token is minted. Every agent type makes it |
 | 2 | `GET /v1/artifacts/{artifactId}` | prepare | Right after call 1, once for each artifact of the ticket |
 | 3 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with `{"status": "running"}` | agent | After the LLM gateway answered and offers every model of the run, or with the token of an AI plan, before OpenCode starts |
-| 4 | `POST /v1/artifacts` | agent | After the result was checked, once for each thing the run made, such as the plan |
+| 4 | `POST /v1/artifacts` | agent | After the result was checked, once for each thing the run made, such as the plan or a screenshot |
 | 5 | `PATCH /v1/tickets/{ticketId}/runs/{runId}` with the [output document](output.md) | agent | Last. Its `status` is `succeeded`, `incomplete` or `failed` |
 
 A run with a run code makes one more, see [On a person's AI plan](#on-a-persons-ai-plan), and so does a
@@ -84,7 +84,7 @@ as it is.
 The engine refuses instructions it cannot use, and stops the run: a `model` that is not one
 plain word, an `effort` that is not one of the five, a subagent whose `name` is not one plain word
 or is the name of one of OpenCode's own agents (`build`, `plan`, `compaction`, `title`, `summary`,
-`general`, `explore`), an artifact id that is not one, or more than 20 artifacts.
+`general`, `explore`), an artifact id that is not one, or more than 50 artifacts.
 
 Forge answers 404 when the run has no instructions: it does not know the run, the run has
 already ended, or its ticket is done or cancelled. The run then fails before any token is
@@ -234,21 +234,21 @@ Forge stores `result.parts` with the rest of the result, and does not act on it 
 ## Artifacts
 
 An artifact is something a run made or uses, with its whole content: a plan's Markdown, a
-design, a data set, or a link, whose content is its link. Forge holds the content. People
+design, a data set, a link, whose content is its link, or an image, whose content is a data URL. Forge holds the content. People
 attach artifacts to a ticket, and so do runs.
 
 **What a run gets.** `context.ticket.artifacts` lists the ticket's artifacts without their
 content. The prepare container reads each one (call 2) and writes it to a file:
 
 - `_input/artifacts/<n>-<type>.md` (`.txt` for data and for a link, whose file holds its address),
-  numbered in the ticket's order, the oldest first.
+  numbered in the ticket's order, the oldest first. An image is decoded: `_input/artifacts/3-image.png`, or `.jpg` or `.webp`.
 - `_input/artifacts.md` lists them (type, name, file), and the agent's prompt gets a line about it.
 - A ticket without artifacts adds nothing: no file and no line in the prompt.
 
 So the agent reads files and never calls forge itself. An artifact forge does not return, or
 one over forge's 1 MB, stops the run in prepare. A `link` whose content is not an `http://` or
 `https://` address is filed as `data`, because the agent is told that a link's file holds an
-address.
+address. So is an `image` whose content is not a base64 data URL of a PNG, JPEG or WebP image.
 
 **What a run hands over.** An agent type returns what the run made from its `result` hook
 ([agent-types.md](agent-types.md)), with its content. The engine saves each one in forge first
@@ -257,11 +257,14 @@ artifact.
 
 ```
 POST /v1/artifacts   { "type": "plan", "name": "Order status", "content": "## Goal\n..." }   -> 201 { "id": "9c2f4b1e-...", ... }
+POST /v1/artifacts   { "type": "image", "name": "Screenshot after: Orders, one open order (phone)", "content": "data:image/png;base64,...",
+                       "image": { "stage": "after", "screen": "Orders, one open order", "size": "mobile" } }   -> 201 { "id": "4e7d0c9a-...", ... }
 PATCH .../runs/{id}  { "status": "succeeded", "result": { "artifacts": [{ "id": "9c2f4b1e-..." }] } }
 ```
 
 Forge attaches each one to the ticket in the transaction that records the report. Of the
-built-in types only **plan** hands one over: its plan, as an artifact of type `plan`. Forge
+built-in types **plan** hands over its plan, as an artifact of type `plan`, and **code** the
+[screenshots](screenshots.md) of a UI change, as artifacts of type `image`. Forge
 puts the content of the ticket's latest plan in the build task, and lists it for every later
 run.
 
@@ -269,7 +272,8 @@ run.
   artifact, the run ends as `failed` with forge's answer as the reason, and the rest of its
   result is still reported: without the plan on the ticket, the next run would have nothing to
   follow. The artifacts forge saved before that one are still named in the report, so they are
-  attached and not left behind.
+  attached and not left behind. A screenshot is different: one that forge does not save is a warning and
+  the `reason` in `result.screenshots`, and the run's status stays.
 - A run that failed for another reason (a timeout, a model error) hands over nothing: a plan
   cut short must not become the ticket's plan.
 - An artifact that was saved but whose report never arrived stays in forge, attached to no
@@ -287,7 +291,7 @@ them, and an item with a missing, wrong or extra field makes it refuse the whole
 | Field | An item has exactly | Sent by |
 |---|---|---|
 | `result.repositories` | a string `owner/name`. One or more, none twice | plan |
-| `result.artifacts` | `id`, of an artifact the run saved with call 4. At most 20 | plan |
+| `result.artifacts` | `id`, of an artifact the run saved with call 4. At most 50 | plan, code |
 | `result.pull_requests` | `repository`, `number`, `url` (`https://`) | code |
 | `result.reviews` | `repository`, `number`, `verdict` | review |
 | `result.risk` | `level` (`R0` to `R3`), `reason`. One object, not a list | none of the built-in types |
@@ -306,11 +310,13 @@ Everything else in the result belongs to the agent type.
 **A refused report is followed by one more,** because a run forge has no end for stays open
 until forge times it out:
 
-- **409 on a report with artifacts.** A ticket holds at most 20 artifacts, and forge refuses the
+- **409 on a report with artifacts.** A ticket holds at most 50 artifacts, and forge refuses the
   whole report when the run's would not fit. The run sends the report again with the list moved
   to `result.unsaved_artifacts`: the rest of the result is recorded and the ids stay in the
   stored document, but nothing is attached. What the run made is then not where the next run
   looks for it, so a succeeded run is sent as `incomplete`, with forge's answer as the reason.
+  When every artifact of the report is a screenshot, the run keeps its status and has no error:
+  `result.screenshots` then says `saved: 0` and why.
   Forge also answers 409 when the ticket's state cannot take the report; that one is refused
   again, and the run exits with an error.
 - **400 or 413.** Forge cannot take the document: a checked field is in another shape (possible
@@ -336,7 +342,7 @@ until forge times it out:
   work of a whole run. Treat the run ID as the idempotency key: answer a repeated status, and any report on a
   run that has already ended, with 200 and change nothing.
 - **A 4xx answer is final.** It ends the sending of events, and nothing else. On calls 1 to 3 it stops the run before any model is called. On
-  call 4 the run ends as `failed`. On call 5 the run exits with an error; the output document is
+  call 4 the run ends as `failed`, unless the artifact is a screenshot. On call 5 the run exits with an error; the output document is
   still in the pod log. See [The report that ends a run](#the-report-that-ends-a-run) for the
   two refusals that are followed by one more report.
 - **The same artifact twice.** The retry applies to call 4 too, and forge keeps no artifact

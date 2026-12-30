@@ -38,6 +38,21 @@ existing pull requests, skip this section.
 - Only you write the status. A subagent that writes code reports to you: you record it.
 - Commit only: a status is no reason to push. Never copy the value of a secret into it.
 
+## Screenshots of UI changes
+Only when the plan's "UI changes" section lists screens, or your change alters what people see in a
+browser. Otherwise take none and do not write `_output/screenshots.json`.
+- Open the skill ui-screenshots and follow it. Capture each listed screen from the base branch and
+  with your change, at desktop (1440x900) and phone (390x844, size `mobile` in the JSON).
+- Use made-up data only, never real data or a secret: these images can become public.
+- Hand over both the before and the after image, also in a fix round where the before did not change.
+- Look at every screenshot. Fix what is wrong in the UI and take it again before you publish.
+- Save the images in `_output/screenshots/` and list them in `_output/screenshots.json`. Never commit
+  them, and do not write a "## Screenshots" section: the engine adds both to the pull request. When
+  you edit a pull request's text later, keep what is between its forge:screenshots markers.
+- When a fix changes the UI, capture all the listed screens again.
+- If you cannot take one, do not fail: put the reason in `_output/screenshots.json` and in your
+  final message.
+
 ## Publishing: you open the pull requests yourself
 Push twice, and open the pull requests only at the end:
 - Once the code is written and committed, before you start the build and the tests: push your branch. If the

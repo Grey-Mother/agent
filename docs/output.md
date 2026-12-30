@@ -81,7 +81,8 @@ has nothing to implement. So a succeeded plan always names at least one reposito
 
 `pull_requests` is read from GitHub, not from what the model reported. `unpublished` lists
 repositories with uncommitted changes, commits without a pull request, or commits that were not
-pushed: the pull request's head on GitHub is not the clone's last commit. Any entry makes the
+pushed: the pull request's head on GitHub is not the clone's last commit. A screenshot file left in
+the branch is listed too. Any entry makes the
 run `incomplete`. A pull request's title, and whether it is a draft, open or merged, are not in
 the document: they change after the run, so whoever needs them asks GitHub. The run's log has
 them as they were, and a first build warns about a pull request that is not a draft
@@ -99,6 +100,10 @@ pull request, and a repository with only empty commits, such as a saved status, 
 When a run is `failed` or `incomplete`, the engine pushes what is left to the run's branch before
 it reports. That changes neither the status nor the error; the log says what was saved, or why
 it could not be.
+
+When the ticket has a UI change, the result also has `screenshots`,
+`{ "taken": 4, "saved": 4, "reason": "" }`, and `artifacts` with the ids of the saved images. A missing
+screenshot never fails the run: `reason` says why. See [screenshots.md](screenshots.md).
 
 In a fix run, `branch` is the branch of the pull requests the run pushed to, and
 `pull_requests` are those same pull requests. A run is a fix run when GitHub still has a pull
