@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 // NOTE: node:test exists only under that name, so it keeps its prefix
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import type { Answer, Ended, MockServer, Recorded, Sandbox } from './helpers.ts';
@@ -387,6 +387,15 @@ describe('screenshots', () => {
     assert.equal(bodies.orders?.split(END).length, 2);
   });
 
+  test('an @ in free text cannot mention a GitHub account', async () => {
+    await buildShots([entry('desktop', { screen: 'Team @acme', state: '' })], {}, '@vitejs/plugin-vue failed');
+
+    assert.ok(bodies.orders?.includes('\n### Team @&#8203;acme\n'));
+    assert.ok(bodies.orders?.includes('![Team @&#8203;acme, desktop, before]('));
+    assert.ok(bodies.orders?.includes('\nNot taken: @&#8203;vitejs/plugin-vue failed\n'));
+    assert.doesNotMatch(bodies.orders ?? '', /@(?!&#8203;)/);
+  });
+
   test('a new screen has no before, and shows it as None', async () => {
     const ended: Ended = await buildShots([entry('desktop', { before: null })]);
 
@@ -683,6 +692,37 @@ describe('screenshots', () => {
     const ended: Ended = await build('cp _input/artifacts/2-image.png orders/logo.png');
 
     assert.equal(ended.document.error, 'work left unpublished: acme/orders still has screenshot files in its branch: logo.png');
+  });
+
+  for (const { name, spoil, unread, reason } of [
+    { name: 'a screenshots folder that is a file', spoil: 'mkdir -p _output && echo x > _output/screenshots', unread: '_output/screenshots', reason: 'ENOTDIR' },
+    { name: 'a folder that cannot be read', spoil: 'mkdir -p _output/screenshots/closed && chmod 000 _output/screenshots/closed', unread: '_output/screenshots/closed', reason: 'EACCES' },
+    { name: 'a file that cannot be read', spoil: 'mkdir -p _output/screenshots && echo x > _output/screenshots/a.png && chmod 000 _output/screenshots/a.png', unread: '_output/screenshots/a.png', reason: 'EACCES' },
+  ]) {
+    test(`${name} is logged and skipped, and the branch is still checked`, async () => {
+      const earlier: Buffer = image('desktop-before.png');
+      ticket.push({ id: randomUUID(), type: 'image', name: 'Screenshot', content: `data:image/png;base64,${earlier.toString('base64')}` });
+      const commit: string = 'mkdir -p orders/.forge-screenshots && echo x > orders/.forge-screenshots/old.png && cp _input/artifacts/2-image.png orders/logo.png';
+      const ended: Ended = await build(`${spoil} && ${commit}`);
+      const path: string = join(box.dir, 'workspace', unread);
+      // NOTE: or the sandbox could not be removed
+      chmodSync(path, 0o755);
+      const problem: string = 'still has screenshot files in its branch: .forge-screenshots/old.png, logo.png';
+
+      assert.equal(ended.document.status, 'incomplete');
+      assert.deepEqual(resultOf(ended).unpublished, [{ repository: 'acme/orders', problem }]);
+      assert.equal(resultOf(ended).pull_requests.length, 1);
+      assert.ok(ended.log.includes(`WARNING: could not read ${path} to look for it in the branch: ${reason}`));
+    });
+  }
+
+  test('an empty file of the repository is not a screenshot, also when a screenshot is empty', async () => {
+    const command: string = `${handOverShots([entry('desktop')], { 'empty.png': Buffer.alloc(0) })} && touch orders/.gitkeep`;
+    const ended: Ended = await build(command);
+
+    assert.equal(ended.document.status, 'succeeded');
+    assert.deepEqual(resultOf(ended).unpublished, []);
+    assert.deepEqual(filesAt(BRANCH), ['.gitkeep', 'README.md', 'status.txt']);
   });
 
   test('a PNG that belongs to the change passes', async () => {

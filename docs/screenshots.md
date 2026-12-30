@@ -85,4 +85,5 @@ A build never fails because it has no screenshots. The report has `result.screen
 **What does fail a run:** an image left in the branch. The engine looks at the files of each clone's last commit, for
 a path under `.forge-screenshots/` and for a file with the same content as a screenshot of this run or of the ticket. It is
 reported in `unpublished`, and the run is `incomplete`. A picture that was taken again and whose earlier version was committed
-elsewhere is not found.
+elsewhere is not found. An empty file is never taken for a screenshot, and a screenshot that cannot be read is named in the
+log and not compared.

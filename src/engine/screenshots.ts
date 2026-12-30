@@ -43,6 +43,8 @@ const PLAN_HEADING: RegExp = /^## UI changes\s*$/i;
 const NEXT_HEADING: RegExp = /^##? /;
 const CODE_FENCE: RegExp = /^\s*(?:```|~~~)/;
 const NO_CHANGES: RegExp = /^\W*none\b/i;
+// NOTE: an @ and a zero-width space; GitHub looks for mentions in the rendered text, where a backslash or an escaped @ is gone
+const NO_MENTION: string = '@&#8203;';
 const NO_REASON: string = 'the build agent gave no reason';
 const SIZES: Record<Types.ImageSize, { width: number; label: string; word: string }> = {
   desktop: { width: 1440, label: 'Desktop (1440x900)', word: 'desktop' },
@@ -537,7 +539,7 @@ async function pushImages(job: Types.ScreenshotJob, record: Types.RepoRecord, sh
 
 // NOTE: free text in a pull request: on one line already, and here without Markdown, HTML or one of the two markers
 function escaped(text: string): string {
-  const plain: string = text.replace(/[\\`*_[\]<>|#!~&]/g, '\\$&');
+  const plain: string = text.replace(/[\\`*_[\]<>|#!~&]/g, '\\$&').replaceAll('@', NO_MENTION);
 
   return plain;
 }
@@ -834,15 +836,56 @@ function isImageArtifact({ type }: Types.TicketArtifact): boolean {
   return image;
 }
 
+function logUnread({ log: warn }: Types.RunContext, path: string, err: unknown): void {
+  const reason: string = messageOf(err);
+  warn(`WARNING: could not read ${path} to look for it in the branch: ${reason}`);
+}
+
+// NOTE: folder by folder, so one that cannot be read does not hide the others
+function filesUnder(ctx: Types.RunContext, folder: string): string[] {
+  try {
+    const entries: Dirent[] = readdirSync(folder, { withFileTypes: true });
+    const files: string[] = entries.flatMap((entry) => {
+      const path: string = join(folder, entry.name);
+      const inside: string[] = entry.isDirectory() ? filesUnder(ctx, path) : [];
+      const found: string[] = entry.isFile() ? [path] : inside;
+
+      return found;
+    });
+
+    return files;
+  } catch (err) {
+    logUnread(ctx, folder, err);
+
+    return [];
+  }
+}
+
 // NOTE: every file the agent took, listed or not, and the images of the ticket's earlier runs
-function screenshotFiles({ settings, ticket }: Types.RunContext): string[] {
+function screenshotFiles(ctx: Types.RunContext): string[] {
+  const { settings, ticket }: Types.RunContext = ctx;
   const folder: string = join(settings.agentOutputDir, IMAGES_DIR);
-  const entries: Dirent[] = existsSync(folder) ? readdirSync(folder, { recursive: true, withFileTypes: true }) : [];
-  const taken: string[] = entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+  const taken: string[] = existsSync(folder) ? filesUnder(ctx, folder) : [];
   const attached: string[] = ticket.artifacts.filter(isImageArtifact).map(({ file }) => join(settings.workspace, file));
   const files: string[] = [...taken, ...attached].filter((file) => existsSync(file));
 
   return files;
+}
+
+// NOTE: the ids of the screenshots' contents. Every empty file has the same content, so one in the repository is not a screenshot
+function screenshotIds(ctx: Types.RunContext): Set<string> {
+  const ids: Set<string> = new Set();
+  for (const file of screenshotFiles(ctx)) {
+    try {
+      const content: Buffer = readFileSync(file);
+      const id: string = blobId(content);
+      if (content.length) ids.add(id);
+    } catch (err) {
+      logUnread(ctx, file, err);
+    }
+  }
+
+  return ids;
 }
 
 // NOTE: why a clone's HEAD is not free of screenshot files, or ''; by content too, as the model can commit one anywhere
@@ -854,9 +897,7 @@ export async function screenshotProblem(ctx: Types.RunContext, dir: string): Pro
     return unknown;
   }
 
-  const contents: Buffer[] = screenshotFiles(ctx).map((file) => readFileSync(file));
-  const blobIds: string[] = contents.map(blobId);
-  const ids: Set<string> = new Set(blobIds);
+  const ids: Set<string> = screenshotIds(ctx);
   // NOTE: each line is "<mode> <type> <id>\t<path>"
   const lines: string[] = stdout.split('\0').filter(Boolean);
   const left: string[] = lines.flatMap((line) => {
