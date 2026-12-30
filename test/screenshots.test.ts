@@ -694,10 +694,11 @@ describe('screenshots', () => {
     assert.equal(ended.document.error, 'work left unpublished: acme/orders still has screenshot files in its branch: logo.png');
   });
 
-  for (const { name, spoil, unread, reason } of [
-    { name: 'a screenshots folder that is a file', spoil: 'mkdir -p _output && echo x > _output/screenshots', unread: '_output/screenshots', reason: 'ENOTDIR' },
-    { name: 'a folder that cannot be read', spoil: 'mkdir -p _output/screenshots/closed && chmod 000 _output/screenshots/closed', unread: '_output/screenshots/closed', reason: 'EACCES' },
-    { name: 'a file that cannot be read', spoil: 'mkdir -p _output/screenshots && echo x > _output/screenshots/a.png && chmod 000 _output/screenshots/a.png', unread: '_output/screenshots/a.png', reason: 'EACCES' },
+  for (const { name, spoil, locked, unread, reason } of [
+    { name: 'a screenshots folder that is a file', spoil: 'mkdir -p _output && echo x > _output/screenshots', locked: '_output/screenshots', unread: '_output/screenshots', reason: 'ENOTDIR' },
+    { name: 'a folder that cannot be read', spoil: 'mkdir -p _output/screenshots/closed && chmod 000 _output/screenshots/closed', locked: '_output/screenshots/closed', unread: '_output/screenshots/closed', reason: 'EACCES' },
+    { name: 'a file in a folder that can only be listed', spoil: 'mkdir -p _output/screenshots/listed && echo x > _output/screenshots/listed/a.png && chmod 444 _output/screenshots/listed', locked: '_output/screenshots/listed', unread: '_output/screenshots/listed/a.png', reason: 'EACCES' },
+    { name: 'a file that cannot be read', spoil: 'mkdir -p _output/screenshots && echo x > _output/screenshots/a.png && chmod 000 _output/screenshots/a.png', locked: '_output/screenshots/a.png', unread: '_output/screenshots/a.png', reason: 'EACCES' },
   ]) {
     test(`${name} is logged and skipped, and the branch is still checked`, async () => {
       const earlier: Buffer = image('desktop-before.png');
@@ -705,8 +706,9 @@ describe('screenshots', () => {
       const commit: string = 'mkdir -p orders/.forge-screenshots && echo x > orders/.forge-screenshots/old.png && cp _input/artifacts/2-image.png orders/logo.png';
       const ended: Ended = await build(`${spoil} && ${commit}`);
       const path: string = join(box.dir, 'workspace', unread);
+      const closed: string = join(box.dir, 'workspace', locked);
       // NOTE: or the sandbox could not be removed
-      chmodSync(path, 0o755);
+      chmodSync(closed, 0o755);
       const problem: string = 'still has screenshot files in its branch: .forge-screenshots/old.png, logo.png';
 
       assert.equal(ended.document.status, 'incomplete');
@@ -715,6 +717,20 @@ describe('screenshots', () => {
       assert.ok(ended.log.includes(`WARNING: could not read ${path} to look for it in the branch: ${reason}`));
     });
   }
+
+  test('the other screenshots, also in a subfolder, are still compared when one folder and one file cannot be read', async () => {
+    const shots: string = '_output/screenshots';
+    const closed: string = join(box.dir, 'workspace', shots, 'closed');
+    const take: string = handOverShots([entry('desktop')]);
+    const spoil: string = `mkdir -p ${shots}/closed ${shots}/sub && cp ${shots}/desktop-after.png ${shots}/sub/x.png && echo sub >> ${shots}/sub/x.png && echo x > ${shots}/a.png && chmod 000 ${shots}/closed ${shots}/a.png`;
+    const commit: string = `mkdir -p orders/docs && cp ${shots}/sub/x.png orders/docs/x.png && cp ${shots}/desktop-before.png orders/docs/y.png`;
+    const ended: Ended = await build(`${take} && ${spoil} && ${commit}`);
+    // NOTE: or the sandbox could not be removed
+    chmodSync(closed, 0o755);
+
+    assert.equal(ended.document.status, 'incomplete');
+    assert.deepEqual(resultOf(ended).unpublished, [{ repository: 'acme/orders', problem: 'still has screenshot files in its branch: docs/x.png, docs/y.png' }]);
+  });
 
   test('an empty file of the repository is not a screenshot, also when a screenshot is empty', async () => {
     const command: string = `${handOverShots([entry('desktop')], { 'empty.png': Buffer.alloc(0) })} && touch orders/.gitkeep`;

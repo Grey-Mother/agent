@@ -867,7 +867,7 @@ function screenshotFiles(ctx: Types.RunContext): string[] {
   const folder: string = join(settings.agentOutputDir, IMAGES_DIR);
   const taken: string[] = existsSync(folder) ? filesUnder(ctx, folder) : [];
   const attached: string[] = ticket.artifacts.filter(isImageArtifact).map(({ file }) => join(settings.workspace, file));
-  const files: string[] = [...taken, ...attached].filter((file) => existsSync(file));
+  const files: string[] = [...taken, ...attached];
 
   return files;
 }
