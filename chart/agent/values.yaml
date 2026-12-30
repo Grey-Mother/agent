@@ -7,7 +7,7 @@
 # With several GitHub organizations (github.organizations), one GitHub App Secret per
 # organization instead: github-app-<organization>.
 
-# Settings shared by every Grey-Mother component. The grey-mother umbrella chart sets them once
+# Settings shared by every Forge component. The grey-mother umbrella chart sets them once
 # for all its charts. A chart's own value wins when both are set.
 global:
   github:
@@ -110,7 +110,7 @@ llm:
   #   wins over the one of the run's instructions: write it in settings.reasoningEffort instead.
   modelOptions: {}
 
-# Forge: the Grey-Mother API, which runs get their instructions from and report to
+# The forge API, which runs get their instructions from and report to
 # (api/forge-api.openapi.yaml). For example http://forge.grey-mother.svc:3000
 # With forge, a run's task, system prompt, models and efforts come from the ticket's pipeline in
 # forge: its system prompt replaces agents.<type>.systemPrompt below, and its model llm.defaultModel.
