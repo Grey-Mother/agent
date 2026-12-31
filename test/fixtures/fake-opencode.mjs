@@ -10,6 +10,14 @@ const prompt = process.argv.at(-1) ?? '';
 const emit = (event) => console.log(JSON.stringify({ timestamp: Date.now(), sessionID: 's1', ...event }));
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
 
+// NOTE: hangs as a model at work does: one step is finished, and the marker file says that the test can stop it
+const hang = async () => {
+  emit({ type: 'step_finish', part: { reason: 'tool-calls', cost: 0.25, tokens: { input: 1000, output: 200, reasoning: 30, cache: { read: 400, write: 50 } } } });
+  if (process.env.FAKE_IGNORE_SIGTERM) process.on('SIGTERM', () => undefined);
+  if (process.env.FAKE_HANG_MARKER) writeFileSync(process.env.FAKE_HANG_MARKER, '');
+  await new Promise((resolve) => setTimeout(resolve, 60_000));
+};
+
 if (process.env.FAKE_OPENCODE_RECORD) {
   writeFileSync(process.env.FAKE_OPENCODE_RECORD, JSON.stringify({ argv: process.argv.slice(2), prompt, cwd: process.cwd(), env: { ...process.env } }));
 }
@@ -23,7 +31,8 @@ if (process.env.FAKE_BREAK_LOG) {
   else rmSync(log);
   if (process.env.FAKE_BREAK_LOG === 'folder') mkdirSync(log);
 }
-// NOTE: a process that outlives OpenCode and keeps its stderr, as a local MCP server can
+// NOTE: a process that outlives OpenCode and keeps its stdout or its stderr, as a local MCP server can
+if (process.env.FAKE_PIPE_LEFTOVER) spawn('sleep', [process.env.FAKE_PIPE_LEFTOVER], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref();
 if (process.env.FAKE_LEFTOVER) spawn('sleep', [process.env.FAKE_LEFTOVER], { stdio: ['ignore', 'ignore', 'inherit'], detached: true }).unref();
 // NOTE: git runs the command named here on `git status`, with the environment it was given
 if (process.env.FAKE_GIT_HOOK) git('orders', 'config', 'core.fsmonitor', process.env.FAKE_GIT_HOOK);
@@ -103,7 +112,7 @@ switch (scenario) {
     writeFileSync('orders/status.txt', 'new endpoint, changed\n');
     writeFileSync('orders/new.txt', 'not added yet\n');
     writeFileSync('orders/.git/index.lock', '');
-    await new Promise((resolve) => setTimeout(resolve, 60_000));
+    await hang();
     break;
   case 'review':
     mkdirSync('_output', { recursive: true });
@@ -122,7 +131,7 @@ switch (scenario) {
     process.exit(0);
     break;
   case 'hang':
-    await new Promise((resolve) => setTimeout(resolve, 60_000));
+    await hang();
     break;
 }
 

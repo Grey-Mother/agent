@@ -3,6 +3,7 @@ import { GIT_REASON_MAX, PLAIN_GIT, UNFINISHED_TITLE } from './settings.ts';
 import type { Git, RepoRecord, RunContext, SaveOptions } from './types.ts';
 import { lstat, readFile, readlink } from 'fs/promises';
 import type { ExecResult } from './exec.ts';
+import { isStopped } from './shutdown.ts';
 import { hasSecret } from './ai-plan.ts';
 import { gitTry } from './exec.ts';
 import type { Stats } from 'fs';
@@ -30,6 +31,7 @@ function isBroken({ code }: ExecResult): boolean {
 
 function reasonOf(err: unknown, signal: AbortSignal): string {
   const said: string = err instanceof Error ? err.message : String(err);
+  if (isStopped(signal)) return `the time a stopped run has to save it ran out: ${said}`;
   const reason: string = signal.aborted ? `the time to save it (SAVE_TIMEOUT) ran out: ${said}` : said;
 
   return reason;
@@ -169,10 +171,11 @@ async function saveRepository(ctx: RunContext, record: RepoRecord, options: Save
 }
 
 // NOTE: never throws, so the run keeps its own error; `env` must not hold the token of an AI plan, as the model can make git run a command
-export async function saveWork(ctx: RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[]): Promise<void> {
+export async function saveWork(ctx: RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[], stop: AbortSignal = new AbortController().signal): Promise<void> {
   const { githubTokenFile: tokenFile, githubHost: host, saveTimeoutSeconds }: RunContext['settings'] = ctx.settings;
   const limit: number = Math.ceil(saveTimeoutSeconds * 1000);
-  const signal: AbortSignal = AbortSignal.timeout(limit);
+  const timeout: AbortSignal = AbortSignal.timeout(limit);
+  const signal: AbortSignal = AbortSignal.any([timeout, stop]);
   const records: RepoRecord[] = ctx.repos.filter(isWritten);
   const saves: Promise<void>[] = records.map((record) => {
     const cwd: string = join(ctx.settings.workspace, record.dir);

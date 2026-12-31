@@ -27,7 +27,7 @@ run needs on to it. Without forge it is what the next agent receives as input.
 |---|---|---|
 | `succeeded` | The work is done and the check passed | 0 |
 | `incomplete` | The agent finished, but the check found work that was not delivered. The `result` says what exists | 1 |
-| `failed` | The run did not finish: timeout, model error, invalid output, failed preparation | 1 |
+| `failed` | The run did not finish: timeout, model error, invalid output, failed preparation, or SIGTERM (its `error` is then `terminated`) | 1 |
 
 `error` says why the status is not `succeeded`, and is left out when it is. A failed run can still carry a `result`, for
 example pull requests the agent opened before it timed out. It hands over no artifacts, so a plan cut short by a timeout

@@ -286,6 +286,9 @@ Call 5 sends the whole [output document](output.md). Forge stores it as it is an
 things from it: `status`, `error` and `result`. Forge refuses a null or empty `error`, so a run
 without a reason sends no `error` at all; forge's answer likewise leaves out a field with no value.
 
+A run that got SIGTERM reports `failed` with the error `terminated`, its usage so far and no
+`result`. It sends that report once, with a limit of 5 seconds, and exits with 1 whatever forge answers.
+
 **Five fields of `result` have a shape forge fixes.** When the result has them, forge checks
 them, and an item with a missing, wrong or extra field makes it refuse the whole report (400):
 
@@ -336,11 +339,12 @@ until forge times it out:
 - **An end without `running`.** When preparation fails, the agent container never starts. The
   prepare container then reports the output document with status `failed`. The same happens when
   the LLM gateway check fails.
-- **No report at all.** A pod that is killed (out of memory, node lost, the Job's deadline)
-  reports nothing. Whoever creates the Jobs must watch them for that case.
+- **No report at all.** A pod that is killed without warning (out of memory, node lost) reports
+  nothing, and neither does one that is stopped while it still prepares. A run stopped later, also
+  by the Job's deadline, does send a report, but only once. Whoever creates the Jobs must watch them for that case.
 - **The same report twice.** The client retries every numbered call up to 3 times on a network error or a 5xx
   answer, and the report that ends a run up to 8 times over about half a minute: it carries the
-  work of a whole run. Treat the run ID as the idempotency key: answer a repeated status, and any report on a
+  work of a whole run. Only the report of a run that got SIGTERM is sent once. Treat the run ID as the idempotency key: answer a repeated status, and any report on a
   run that has already ended, with 200 and change nothing.
 - **A 4xx answer is final.** It ends the sending of events, and nothing else. On calls 1 to 3 it stops the run before any model is called. On
   call 4 the run ends as `failed`, unless the artifact is a screenshot. On call 5 the run exits with an error; the output document is
