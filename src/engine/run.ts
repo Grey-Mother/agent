@@ -284,10 +284,47 @@ async function deliverOrStop(delivery: Delivery): Promise<Outcome> {
   }
 }
 
-async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: ForgeMcp['servers'], secrets: readonly string[], report: ReportEvent, shutdown: Shutdown): Promise<Outcome> {
-  for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
+function checkGateway({ llmBaseUrl, llmApiKey }: Settings, planToken: string): void {
+  for (const [name, value] of [['LLM_BASE_URL', llmBaseUrl], ['LLM_API_KEY', llmApiKey]] as const) {
     if (!value && !planToken) fail(`${name} is required`);
   }
+}
+
+// The prompt: the task, the facts of this run, and the request to say what it does. Standing rules live in the system prompt.
+function createPrompt(agent: AgentType, ctx: RunContext): string {
+  const note: string = artifactsNote(ctx.ticket.artifacts);
+  const facts: string = agent.prompt(ctx);
+  const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
+  const prompt: string = `${ctx.task}\n\n---\n${context.trimEnd()}\n\n${NARRATION}`;
+
+  return prompt;
+}
+
+// NOTE: the last waits before OpenCode: the gateway has the models, and forge knows that the run works
+async function announce(settings: Settings, models: DecidedModels['models'], planToken: string, shutdown: Shutdown): Promise<void> {
+  if (!planToken) {
+    const names: string[] = modelNames(models);
+    const checking: Promise<void> = preflight(settings, names);
+    await shutdown.race(checking);
+  }
+
+  if (ForgeApi.forgeEnabled(settings)) {
+    const reporting: Promise<void> = ForgeApi.reportRunning(settings);
+    await shutdown.race(reporting);
+  }
+}
+
+function recordRun(run: OpenCodeRun, settings: Settings, startedAt: string, secrets: readonly string[]): void {
+  writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
+  writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
+  log(`usage: ${JSON.stringify(run.usage)}`);
+  const uncached: string = cacheWarning(run.usage);
+  if (uncached) log(uncached);
+  if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt, secrets);
+}
+
+async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: ForgeMcp['servers'], secrets: readonly string[], report: ReportEvent, shutdown: Shutdown): Promise<Outcome> {
+  checkGateway(settings, planToken);
   const githubToken: string = readGithubToken(settings);
   // NOTE: the model can make git run a command of its own (.git/config), so the engine's git never holds the plan's token
   const env = childEnv(settings, githubToken, '');
@@ -303,33 +340,12 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   const { models, api }: DecidedModels = await shutdown.race(deciding);
   const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, models, api, forgeServers);
   log(`type=${settings.agentType} ${describeModels(models)} skills=[${skills.join(' ')}]`);
-
-  // The prompt: the task, the facts of this run, and the request to say what it does. Standing rules live in the system prompt.
-  const note: string = artifactsNote(ctx.ticket.artifacts);
-  const facts: string = agent.prompt(ctx);
-  const context: string = note ? `${facts.trimEnd()}\n${note}` : facts;
-  const prompt: string = `${ctx.task}\n\n---\n${context.trimEnd()}\n\n${NARRATION}`;
-
-  const names: string[] = modelNames(models);
-  if (!planToken) {
-    const checking: Promise<void> = preflight(settings, names);
-    await shutdown.race(checking);
-  }
-
-  if (ForgeApi.forgeEnabled(settings)) {
-    const reporting: Promise<void> = ForgeApi.reportRunning(settings);
-    await shutdown.race(reporting);
-  }
+  const prompt: string = createPrompt(agent, ctx);
+  await announce(settings, models, planToken, shutdown);
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
   const run: OpenCodeRun = await runOpenCode(settings, models.worker, prompt, opencodeEnv, mcpServers, planToken, secrets, report, shutdown.signal);
-  writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
-  writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
-  log(`usage: ${JSON.stringify(run.usage)}`);
-  const uncached: string = cacheWarning(run.usage);
-  if (uncached) log(uncached);
-  if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt, secrets);
-
+  recordRun(run, settings, startedAt, secrets);
   const runError: string = runErrorOf(run, settings, secrets, shutdown);
   const problem: OutputDocument['fallback_reason'] = planToken ? planProblemOf(run) : undefined;
   const base: Delivery['base'] = { summary: run.summary, usage: run.usage, ...(problem && { fallback_reason: problem }) };

@@ -2,6 +2,8 @@
 // event stream says about the run. Written for OpenCode v2 (see the version pinned in the Dockerfile).
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'child_process';
+import type { Interface } from 'readline';
+import type { WriteStream } from 'fs';
 import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -1087,56 +1089,63 @@ function createStopper(child: ChildProcess, timeoutSeconds: number, stopSignal: 
   return stopper;
 }
 
-/** Runs OpenCode headless on the prompt, inside the workspace, until it exits, the timeout hits or `stopSignal` aborts. */
-export function runOpenCode(settings: Settings, worker: AgentModel, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent, stopSignal: AbortSignal = new AbortController().signal): Promise<OpenCodeRun> {
-  if (stopSignal.aborted) {
-    const stopped: Promise<never> = Promise.reject(stopSignal.reason);
-
-    return stopped;
-  }
-
-  mkdirSync(settings.outDir, { recursive: true });
-  const events = new EventSummary(settings.llmModel, mcpServers, report, settings.workspace);
-  const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
-  const stderrFile: string = join(settings.outDir, 'opencode.log');
-  const stderrFd = openSync(stderrFile, 'w');
+function openCodeArgs(settings: Settings, worker: AgentModel, planToken: string, prompt: string): string[] {
   // NOTE: the effort goes here, as OpenCode drops one in the config's own model
   const provider: string = planToken ? PLAN_PROVIDER : PROVIDER;
   const model: string = modelReference(provider, worker);
   const args: string[] = ['run', '--standalone', '--archived', '--auto', '--format', 'json', '--model', model, '--title', settings.runId, prompt];
 
-  return new Promise((resolve, reject) => {
-    // Its own process group, so the timeout stops OpenCode together with everything it started.
-    const child = spawn(settings.opencodeBin, args, { cwd: settings.workspace, env, stdio: ['ignore', 'pipe', stderrFd], detached: true });
-    const stopper: Stopper = createStopper(child, settings.timeoutSeconds, stopSignal);
-    const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream });
-    lines.on('line', (printed) => {
-      const line: string = hideSecrets(secrets, printed);
-      eventsFile.write(`${line}\n`);
-      const trace = events.add(line);
-      if (trace) process.stdout.write(`${trace}\n`);
-    });
+  return args;
+}
 
-    let cleaned: boolean = false;
-    const cleanup = (): void => {
-      // NOTE: an OpenCode that cannot start sends both error and close
-      if (cleaned) return;
-      cleaned = true;
-      stopper.clear();
-      closeLog(stderrFile, stderrFd, secrets);
-    };
-    child.on('error', (err) => {
-      cleanup();
-      reject(new Error(`could not start OpenCode (${settings.opencodeBin}): ${err.message}`));
-    });
-    child.on('close', (code, killedBy) => {
-      cleanup();
-      if (stopSignal.aborted) killLeftovers();
-      eventsFile.end(() => {
-        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut: stopper.hasTimedOut(), summary: events.summary, hasFinalMessage: events.hasFinalMessage, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
-      });
-    });
+function followEvents({ stdout }: ChildProcess, events: EventSummary, file: WriteStream, secrets: readonly string[]): void {
+  const lines: Interface = createInterface({ input: stdout as NodeJS.ReadableStream });
+  lines.on('line', (printed) => {
+    const line: string = hideSecrets(secrets, printed);
+    file.write(`${line}\n`);
+    const trace: string | null = events.add(line);
+    if (trace) process.stdout.write(`${trace}\n`);
   });
+}
+
+async function waitForExit(child: ChildProcess, bin: string): Promise<number> {
+  const exitCode: number = await new Promise((resolve, reject) => {
+    child.on('error', (err) => reject(new Error(`could not start OpenCode (${bin}): ${err.message}`)));
+    child.on('close', (code, killedBy) => resolve(code ?? (killedBy ? 137 : 1)));
+  });
+
+  return exitCode;
+}
+
+/** Runs OpenCode headless on the prompt, inside the workspace, until it exits, the timeout hits or `stopSignal` aborts. */
+export async function runOpenCode(settings: Settings, worker: AgentModel, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent, stopSignal: AbortSignal = new AbortController().signal): Promise<OpenCodeRun> {
+  stopSignal.throwIfAborted();
+  mkdirSync(settings.outDir, { recursive: true });
+  const events: EventSummary = new EventSummary(settings.llmModel, mcpServers, report, settings.workspace);
+  const eventsPath: string = join(settings.outDir, 'events.jsonl');
+  const eventsFile: WriteStream = createWriteStream(eventsPath);
+  const stderrFile: string = join(settings.outDir, 'opencode.log');
+  const stderrFd: number = openSync(stderrFile, 'w');
+  const args: string[] = openCodeArgs(settings, worker, planToken, prompt);
+  // Its own process group, so the timeout stops OpenCode together with everything it started.
+  const child: ChildProcess = spawn(settings.opencodeBin, args, { cwd: settings.workspace, env, stdio: ['ignore', 'pipe', stderrFd], detached: true });
+  const stopper: Stopper = createStopper(child, settings.timeoutSeconds, stopSignal);
+  followEvents(child, events, eventsFile, secrets);
+
+  let exitCode: number;
+  try {
+    exitCode = await waitForExit(child, settings.opencodeBin);
+  } finally {
+    stopper.clear();
+    closeLog(stderrFile, stderrFd, secrets);
+  }
+
+  if (stopSignal.aborted) killLeftovers();
+  await new Promise<void>((resolve) => eventsFile.end(() => resolve()));
+  const { summary, hasFinalMessage, lastError }: EventSummary = events;
+  const run: OpenCodeRun = { exitCode, timedOut: stopper.hasTimedOut(), summary, hasFinalMessage, lastError, usage: events.totals(), mcpSummary: events.mcpSummary() };
+
+  return run;
 }
 
 /** The last lines of OpenCode's own log, for the pod log when it exits with an error. */
