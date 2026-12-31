@@ -116,6 +116,9 @@ instructions by hand.
   a final report is the controller's to notice. Jobs carry the labels `agent-type` and
   `run-id` and the annotation `ticket-id`, and with several organizations the label
   `github-org`.
+- To leave a pod its time to end. The template sets `terminationGracePeriodSeconds: 120`, in which
+  the agent stops OpenCode, saves a build's work and reports. Deleting a Job must not shorten it,
+  so send no `gracePeriodSeconds`, and start the ticket's next run only when the old Job is gone.
 - Not to retry blindly. The template sets `backoffLimit: 0`: a run that failed may have
   already pushed commits or opened pull requests.
 

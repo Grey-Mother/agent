@@ -47,6 +47,11 @@ name alone.
   is not in the environment of these git commands. A merge that still has conflicts is aborted and
   not saved, and a file that holds a secret the engine knows is left out; the log names both. When such a file is
   part of a merge that was not committed yet, nothing uncommitted is saved.
+- **SIGTERM saves too**, whatever the cause: a stop, the Job's deadline or a node drain. The engine
+  stops OpenCode (SIGKILL after 30 seconds), saves in the same way, sends forge one `failed` report
+  with the error `terminated` and the usage so far, and exits with 1. It opens no pull request and
+  always exits within 98 seconds; the pod gets 120. Plan and review runs have nothing to save. Only
+  a pod killed without warning (out of memory, node lost) keeps just what the model pushed.
 - **The next build continues.** For each repository, prepare starts the clone from that branch when
   GitHub has it, and from the default branch otherwise. The run's prompt then lists the
   earlier commits and says to compare them with the current plan and do only what is missing.

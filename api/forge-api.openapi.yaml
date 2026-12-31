@@ -53,8 +53,8 @@ info:
     - A run can end without `running` first. When preparation fails (for example the ticket
       names a repository outside the organization), the agent container never starts, and the
       prepare container reports the output document with status `failed`.
-    - No report may arrive at all. A pod that is killed (out of memory, node lost, the Job's
-      deadline) reports nothing. Whoever creates the Jobs must watch them for that case.
+    - No report may arrive at all. A pod that is killed without warning (out of memory, node lost)
+      reports nothing, nor does one stopped while it still prepares. Whoever creates the Jobs must watch them for that case.
     - The client retries a numbered call up to 3 times on a network error or a 5xx answer, and the
       report that ends a run up to 8 times over about half a minute, so the same report can
       arrive more than once. Treat `runId` as the idempotency key: answer a repeated
@@ -658,7 +658,7 @@ components:
             `incomplete`: the agent finished, but the check found work that was not delivered
             (plan: a plan that changes no repository; code: commits without a pull request;
             review: a pull request without a review).
-            `failed`: the run did not finish (timeout, model error, invalid output, failed preparation).
+            `failed`: the run did not finish (timeout, model error, invalid output, failed preparation, terminated).
         error:
           type: string
           minLength: 1
