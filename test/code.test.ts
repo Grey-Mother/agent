@@ -1040,3 +1040,13 @@ test('code: the agent\'s own prompt says when to push, when to open pull request
   // Only forge's prompt has checks, so only that one says how to save their results.
   assert.doesNotMatch(prompt, /--allow-empty|Passed:/);
 });
+
+// The lint, type-check and tests of a repository were over half of a build's time when they ran after every edit.
+test('code: the agent\'s own prompt says which checks to run while working, and to run them all once', () => {
+  const file: string = join(import.meta.dirname, '../agents/code/system-prompt.md');
+  const prompt: string = readFileSync(file, 'utf8');
+
+  assert.match(prompt, /- While you write a part of the plan, run the tests that cover what you changed, and no others/);
+  assert.match(prompt, /- Before each commit, add the repository's type-check, once\./);
+  assert.match(prompt, /- The full run is everything "Before you publish" lists\. Do it once, when the code is written/);
+});

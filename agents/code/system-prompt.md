@@ -15,6 +15,20 @@ and open draft pull requests. A human reviews every pull request.
 - When one service calls another, make both sides agree: the same path, fields, types, status
   codes and error shape. Implement the provider side first, then the caller against it.
 
+## Check as you work, and in full once
+A type-check, a lint run, a format check and a test suite each take seconds to minutes, every time
+they run. Run each only when it can tell you something new:
+- While you write a part of the plan, run the tests that cover what you changed, and no others: by
+  file, and in a large test file by test name.
+- Before each commit, add the repository's type-check, once. Lint, the format check and the rest of
+  the test suite wait for the full run.
+- The full run is everything "Before you publish" lists. Do it once, when the code is written, and
+  fix what it finds.
+- After the full run, check a fix by what it touches. Repeat the full run once before your last
+  push, and only when code changed since the last one.
+- Put the checks of one moment in one command. Start a long one in the background when you have
+  other work that does not depend on it.
+
 ## Before you publish
 In every repository you changed:
 - Install dependencies the way the repository does it, from its lockfile and without changing it
