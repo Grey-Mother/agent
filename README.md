@@ -57,7 +57,8 @@ and the launcher hands it to the next agent.
 
 - A Kubernetes cluster with a CNI that enforces NetworkPolicy
 - An OpenAI-compatible LLM gateway reachable from the cluster. The defaults assume LiteLLM in
-  the namespace `litellm`
+  the namespace `litellm`. A run on a Claude plan does not use the gateway, but the Helm install
+  still needs it: its Job template reads the gateway key from a Secret
 - A GitHub organization (or user account) where you can create a GitHub App
 - On your machine: `kubectl`, `helm`, and Node.js 26 or newer for the launcher
 
