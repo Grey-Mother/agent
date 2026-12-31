@@ -140,6 +140,16 @@ describe('A run on an AI plan', () => {
       assert.deepEqual([report.status, 'fallback_reason' in report], ['succeeded', false]);
     });
 
+    it('runs on the plan without the settings of the gateway', async () => {
+      box = createBox({ LLM_BASE_URL: '', LLM_API_KEY: '' });
+
+      const { report, starts }: Ended = await finish();
+
+      assert.deepEqual(modelsOf(starts), [ON_PLAN]);
+      assert.equal(gateway.requests.length, 0);
+      assert.deepEqual([report.status, 'error' in report], ['succeeded', false]);
+    });
+
     it('asks for the token with the run code, before it reports running', async () => {
       await finish();
 
@@ -266,6 +276,27 @@ describe('A run on an AI plan', () => {
         assert.deepEqual([pathsAsked(TOKEN_PATH).length, starts.length, gateway.requests.length], [asked, 0, 0]);
         assert.equal(log.includes(TOKEN), false);
         assert.deepEqual([report.status, report.error, report.fallback_reason], ['failed', error, reason]);
+      });
+    }
+
+    it('none saved, and no settings of the gateway: the run fails for the token, not for the settings', async () => {
+      tokenAnswer = { status: 404, body: { description: 'No token' } };
+      box = createBox({ LLM_BASE_URL: '', LLM_API_KEY: '' });
+
+      const { report, starts }: Ended = await finish();
+
+      assert.deepEqual([starts.length, gateway.requests.length], [0, 0]);
+      assert.deepEqual([report.status, report.error, report.fallback_reason], ['failed', 'forge gave no token of the AI plan (HTTP 404)', 'no_token']);
+    });
+
+    for (const { name } of [{ name: 'LLM_BASE_URL' }, { name: 'LLM_API_KEY' }]) {
+      it(`A run without a run code and without ${name}: fails before the model starts`, async () => {
+        box = createBox({ RUN_CODE: '', [name]: '' });
+
+        const { report, starts }: Ended = await finish();
+
+        assert.deepEqual([starts.length, gateway.requests.length], [0, 0]);
+        assert.deepEqual([report.status, report.error, 'fallback_reason' in report], ['failed', `${name} is required`, false]);
       });
     }
 

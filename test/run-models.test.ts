@@ -297,6 +297,14 @@ describe('The models of a run', () => {
       assert.match(line, /^\[agent\] type=plan model=claude-worker effort=high subagents=\[a=claude-sub#low b=claude-sub c=claude-worker#high\] skills=\[.*\]$/);
     });
 
+    it('starts every subagent on an AI plan without the settings of the gateway', async () => {
+      const subagents: object[] = [{ name: 'a', model: SUB, effort: 'low' }, { name: 'b', model: SUB }, { name: 'c' }];
+      const { agents, model }: Started = await start({ effort: 'high', subagents }, { RUN_CODE, LLM_BASE_URL: '', LLM_API_KEY: '' });
+
+      assert.deepEqual(agents, { a: agent('a', `claude-agent/${SUB}#low`), b: agent('b', `claude-agent/${SUB}`), c: agent('c', `claude-agent/${WORKER}#high`) });
+      assert.deepEqual([model, lastReport().status, gateway.requests.length], [`claude-agent/${WORKER}#high`, 'succeeded', 0]);
+    });
+
     it('does not make the deployment\'s effort the worker\'s on an AI plan', async () => {
       const { models, model }: Started = await start({ subagents: [{ name: 'a' }] }, { RUN_CODE, ...deployed({ settings: { reasoningEffort: 'medium' } }) });
 
