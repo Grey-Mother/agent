@@ -122,6 +122,7 @@ run code (`__RUN_CODE__` in the [Job template](job-template.md)), and the agent 
 code stops working once the run is `running`.
 
 - **With a token**, OpenCode runs on the plan, and the LLM gateway is not called at all.
+  `LLM_BASE_URL` and `LLM_API_KEY` may then be missing. A run without a token requires both.
 - **When the plan cannot pay**, because forge has no token to give (404), Claude refuses it or the plan
   reaches its limit, the run fails with `fallback_reason` in its report ([output.md](output.md)). Forge
   then requests a new run on the gateway.

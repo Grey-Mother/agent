@@ -148,7 +148,7 @@ interface Outcome {
 
 async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: ForgeMcp['servers'], secrets: readonly string[], report: ReportEvent): Promise<Outcome> {
   for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
-    if (!value) fail(`${name} is required`);
+    if (!value && !planToken) fail(`${name} is required`);
   }
   const githubToken: string = readGithubToken(settings);
   // NOTE: the model can make git run a command of its own (.git/config), so the engine's git never holds the plan's token
