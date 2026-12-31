@@ -30,7 +30,7 @@
 GM_DIR="${GM_DIR:-/tmp/gm}"
 GM_TASK="${GM_TASK:-Add Update user endpoint}"
 GM_GITHUB_APP_DIR="${GM_GITHUB_APP_DIR:-$GM_DIR/github-app}"
-GM_OPENCODE_VERSION=2.4.6
+GM_OPENCODE_VERSION=2.7.0
 GM_LITELLM_PORT="${LITELLM_PORT:-4000}"
 
 _gm_fail() {
