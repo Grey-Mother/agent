@@ -169,9 +169,10 @@ async function saveRepository(ctx: RunContext, record: RepoRecord, options: Save
 }
 
 // NOTE: never throws, so the run keeps its own error; `env` must not hold the token of an AI plan, as the model can make git run a command
-export async function saveWork(ctx: RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[]): Promise<void> {
+export async function saveWork(ctx: RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[], maxSeconds: number = Infinity): Promise<void> {
   const { githubTokenFile: tokenFile, githubHost: host, saveTimeoutSeconds }: RunContext['settings'] = ctx.settings;
-  const limit: number = Math.ceil(saveTimeoutSeconds * 1000);
+  const seconds: number = Math.min(saveTimeoutSeconds, maxSeconds);
+  const limit: number = Math.ceil(seconds * 1000);
   const signal: AbortSignal = AbortSignal.timeout(limit);
   const records: RepoRecord[] = ctx.repos.filter(isWritten);
   const saves: Promise<void>[] = records.map((record) => {

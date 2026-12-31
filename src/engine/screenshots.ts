@@ -10,6 +10,7 @@ import { isWritten, read } from './save-work.ts';
 import { isPng, toDataUrl } from './images.ts';
 import type { Settings } from './settings.ts';
 import { setTimeout } from 'timers/promises';
+import { Terminated } from './shutdown.ts';
 import type { ExecResult } from './exec.ts';
 import type * as Types from './types.ts';
 import type { Dirent, Stats } from 'fs';
@@ -65,7 +66,14 @@ function messageOf(err: unknown): string {
   return message;
 }
 
+function isStopped({ reason }: AbortSignal): boolean {
+  const stopped: boolean = reason instanceof Terminated;
+
+  return stopped;
+}
+
 function reasonOf(err: unknown, signal: AbortSignal, setting: string = 'SCREENSHOTS_TIMEOUT'): string {
+  if (isStopped(signal)) return 'the run was told to stop';
   const said: string = messageOf(err);
   const reason: string = signal.aborted ? `the time for the screenshots (${setting}) ran out: ${said}` : said;
 
@@ -395,6 +403,14 @@ function finishSignal({ ctx }: Types.ScreenshotJob): AbortSignal {
   return signal;
 }
 
+// NOTE: for the last steps a stopped run leaves out; the others leave the clone as the save needs it
+function skippableSignal(job: Types.ScreenshotJob): AbortSignal {
+  const limit: AbortSignal = finishSignal(job);
+  const signal: AbortSignal = AbortSignal.any([limit, job.stop]);
+
+  return signal;
+}
+
 function imageName(index: number, stage: Types.ImageStage): string {
   const name: string = `${index + 1}-${stage}.png`;
 
@@ -470,7 +486,7 @@ async function shownHead(job: Types.ScreenshotJob, record: Types.RepoRecord): Pr
 
 // NOTE: the check of the run compares the pull request's head with the clone right after this. Returns why it may not match, or ''
 async function waitForHead(job: Types.ScreenshotJob, record: Types.RepoRecord, sha: string): Promise<string> {
-  const waiting: Types.ScreenshotJob = { ...job, signal: finishSignal(job) };
+  const waiting: Types.ScreenshotJob = { ...job, signal: skippableSignal(job) };
   while (!waiting.signal.aborted) {
     const head: string = await shownHead(waiting, record);
     if (head === sha) return '';
@@ -672,7 +688,7 @@ async function publishIn(job: Types.ScreenshotJob, record: Types.RepoRecord, { s
     problem = pushed.problem;
     const imagesUrl: string = pushed.sha && `https://${githubHost}/${repository}/raw/${pushed.sha}/${imagesFolder(job.ctx)}`;
     // NOTE: also when the push used up the shared limit, so images that arrived are shown and missing ones are explained
-    signal = finishSignal(job);
+    signal = skippableSignal(job);
     setting = FINISH_SETTING;
     await updateSection({ ...job, signal }, record, pullRequest.number, { shots, imagesUrl, reason });
   } catch (err) {
@@ -777,9 +793,10 @@ function nothingTaken(ctx: Types.RunContext, reason: string): Types.Screenshots 
 }
 
 // NOTE: never throws, as missing screenshots must not fail a run: what goes wrong is in the log and in the summary's reason
-export async function publishScreenshots(ctx: Types.RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[]): Promise<Types.Screenshots> {
+export async function publishScreenshots(ctx: Types.RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[], stop: AbortSignal = new AbortController().signal): Promise<Types.Screenshots> {
   const limit: number = Math.ceil(ctx.settings.screenshotsTimeoutSeconds * SECOND_MS);
-  const job: Types.ScreenshotJob = { ctx, env, secrets, signal: AbortSignal.timeout(limit) };
+  const signal: AbortSignal = AbortSignal.any([AbortSignal.timeout(limit), stop]);
+  const job: Types.ScreenshotJob = { ctx, env, secrets, signal, stop };
   const none: Types.Screenshots = { artifacts: [] };
   try {
     const planned: string[] = plannedChanges(ctx);

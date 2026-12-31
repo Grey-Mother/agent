@@ -75,6 +75,9 @@ const ATTEMPTS = 3;
 const REPORT_ATTEMPTS: number = 8;
 // NOTE: short, as the end of a run may wait for the last two of these
 const EVENTS_TIMEOUT_MS: number = 5_000;
+const REQUEST_TIMEOUT_MS: number = 30_000;
+// NOTE: part of the time a stopped run has until its forced exit (shutdown.ts)
+const TERMINATED_TIMEOUT_MS: number = 5_000;
 const ARTIFACTS_PATH: string = '/v1/artifacts';
 // NOTE: forge's limits: a ticket holds 50 artifacts, and an artifact's content is at most 1 MB
 const MAX_TICKET_ARTIFACTS: number = 50;
@@ -122,7 +125,7 @@ async function describeFailure(res: Response, headers: Record<string, string>): 
   return failure;
 }
 
-async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}, attempts: number = ATTEMPTS): Promise<Response> {
+async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}, attempts: number = ATTEMPTS, timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<Response> {
   const url = `${settings.forgeApiUrl}${path}`;
   let lastError = '';
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -136,7 +139,7 @@ async function request(settings: Settings, method: 'GET' | 'PATCH' | 'POST', pat
           ...headers,
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       // A 4xx will not get better by trying again.
       if (res.status < 500) return res;
@@ -454,12 +457,12 @@ export async function saveArtifacts(settings: Settings, artifacts: readonly RunA
   return result;
 }
 
-async function patchRun(settings: Settings, body: { status: 'running' } | OutputDocument, attempts: number = ATTEMPTS): Promise<Response> {
+async function patchRun(settings: Settings, body: { status: 'running' } | OutputDocument, attempts: number = ATTEMPTS, timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<Response> {
   const path: string = runPath(settings);
 
   log(`forge: PATCH ${path} (status: ${body.status}, X-Request-Id: ${settings.runId})`);
 
-  const res: Response = await request(settings, 'PATCH', path, body, {}, attempts);
+  const res: Response = await request(settings, 'PATCH', path, body, {}, attempts, timeoutMs);
 
   return res;
 }
@@ -642,4 +645,17 @@ export async function reportEnded(settings: Settings, document: OutputDocument, 
   const recorded: ForgeRun | null = await recordedRun(res, document);
 
   return recorded;
+}
+
+/** The report of a run that was told to stop: one short attempt. Never throws, as the run ends either way. */
+export async function reportTerminated(settings: Settings, document: OutputDocument): Promise<void> {
+  try {
+    const res: Response = await patchRun(settings, document, 1, TERMINATED_TIMEOUT_MS);
+
+    await failUnlessTaken(settings, res, document.status);
+  } catch (err) {
+    const reason: string = err instanceof Error ? err.message : String(err);
+
+    log(`WARNING: forge did not take the last report of this run: ${reason}`);
+  }
 }

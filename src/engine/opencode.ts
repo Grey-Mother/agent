@@ -77,6 +77,9 @@ const ANSWERING_COMMANDS: readonly string[] = ['grep', 'rg', 'diff', 'test', '['
 const ANSWER_NO = 1;
 /** Why a step ended that is followed by another one, once its tool calls are done. */
 const MORE_STEPS = 'tool-calls';
+const KILL_AFTER_MS: number = 30_000;
+// NOTE: counted from SIGTERM too, so it leaves a killed OpenCode 2 s to close its output itself
+const CLOSE_AFTER_MS: number = 32_000;
 /** What stands between a server's name and its tool: in a tool's name, and inside a Code Mode script. */
 const TOOL_SEPARATOR = '_';
 const SCRIPT_SEPARATOR = '.';
@@ -980,6 +983,12 @@ export function childEnv(settings: Settings, githubToken: string, planToken: str
   return env;
 }
 
+function isContainerMain(): boolean {
+  const main: boolean = process.pid === 1;
+
+  return main;
+}
+
 function reasonFrom(err: unknown): string {
   const reason: string = err instanceof Error ? err.message : String(err);
 
@@ -1016,8 +1025,25 @@ function closeLog(file: string, fd: number, secrets: readonly string[]): void {
   }
 }
 
-/** Runs OpenCode headless on the prompt, inside the workspace, until it exits or the timeout hits. */
-export function runOpenCode(settings: Settings, worker: AgentModel, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent): Promise<OpenCodeRun> {
+// NOTE: OpenCode starts some commands in process groups of their own, which could still push after the save. Only as PID 1 is "every process" the container's
+function killLeftovers(): void {
+  if (!isContainerMain()) return;
+
+  try {
+    process.kill(-1, 'SIGKILL');
+  } catch {
+    // Nothing was left.
+  }
+}
+
+/** Runs OpenCode headless on the prompt, inside the workspace, until it exits, the timeout hits or `stopSignal` aborts. */
+export function runOpenCode(settings: Settings, worker: AgentModel, prompt: string, env: NodeJS.ProcessEnv, mcpServers: string[], planToken: string, secrets: readonly string[], report: ReportEvent, stopSignal: AbortSignal = new AbortController().signal): Promise<OpenCodeRun> {
+  if (stopSignal.aborted) {
+    const stopped: Promise<never> = Promise.reject(stopSignal.reason);
+
+    return stopped;
+  }
+
   mkdirSync(settings.outDir, { recursive: true });
   const events = new EventSummary(settings.llmModel, mcpServers, report, settings.workspace);
   const eventsFile = createWriteStream(join(settings.outDir, 'events.jsonl'));
@@ -1040,12 +1066,24 @@ export function runOpenCode(settings: Settings, worker: AgentModel, prompt: stri
       }
     };
     let killTimer: NodeJS.Timeout | undefined;
+    let closeTimer: NodeJS.Timeout | undefined;
+    // NOTE: once, so a stop after the timeout does not start the time until SIGKILL again
+    const stop = (): void => {
+      if (killTimer) return;
+      signal('SIGTERM');
+      killTimer = setTimeout(() => signal('SIGKILL'), KILL_AFTER_MS);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       log(`timeout: stopping OpenCode after ${settings.timeoutSeconds}s`);
-      signal('SIGTERM');
-      killTimer = setTimeout(() => signal('SIGKILL'), 30_000);
+      stop();
     }, settings.timeoutSeconds * 1000);
+    const onStop = (): void => {
+      stop();
+      // NOTE: a leftover process can hold the pipe open, and "close", with the usage, would never come
+      closeTimer = setTimeout(() => child.stdout?.destroy(), CLOSE_AFTER_MS);
+    };
+    stopSignal.addEventListener('abort', onStop);
 
     const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream });
     lines.on('line', (printed) => {
@@ -1061,7 +1099,9 @@ export function runOpenCode(settings: Settings, worker: AgentModel, prompt: stri
       if (cleaned) return;
       cleaned = true;
       clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
+      clearTimeout(killTimer);
+      clearTimeout(closeTimer);
+      stopSignal.removeEventListener('abort', onStop);
       closeLog(stderrFile, stderrFd, secrets);
     };
     child.on('error', (err) => {
@@ -1070,6 +1110,7 @@ export function runOpenCode(settings: Settings, worker: AgentModel, prompt: stri
     });
     child.on('close', (code, killedBy) => {
       cleanup();
+      if (stopSignal.aborted) killLeftovers();
       eventsFile.end(() => {
         resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut, summary: events.summary, hasFinalMessage: events.hasFinalMessage, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
       });

@@ -409,6 +409,8 @@ export interface ScreenshotJob {
   secrets: readonly string[];
   // NOTE: the one limit of all git and GitHub calls
   signal: AbortSignal;
+  // NOTE: aborted when the run has to stop; part of the limit above
+  stop: AbortSignal;
 }
 
 export interface PullRequestHead {

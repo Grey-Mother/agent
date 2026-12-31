@@ -1,8 +1,9 @@
 // Test helpers: a sandbox folder that stands in for the pod's volumes, and small HTTP servers
 // that stand in for GitHub, the LLM gateway and forge.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import type { ChildProcessByStdio } from 'child_process';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Dirent } from 'node:fs';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -11,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { text } from 'stream/consumers';
+import type { Readable } from 'stream';
 import { run } from '../src/engine/run.ts';
 import { loadSettings } from '../src/engine/settings.ts';
 import type { Settings } from '../src/engine/settings.ts';
@@ -36,6 +38,8 @@ export interface MockServer {
 export interface Answer {
   status?: number;
   body?: unknown;
+  // NOTE: the answer is sent only once this is done
+  after?: Promise<unknown>;
 }
 
 // NOTE: what a person sees of an event
@@ -47,6 +51,7 @@ export function shownIn(events: RunEvent[]): Shown[] {
   return shown;
 }
 
+// NOTE: as an answer's status: the request stays open
 export const NO_ANSWER: number = 0;
 // NOTE: as an answer's status: the connection is closed without one
 export const DROPPED: number = -1;
@@ -60,10 +65,11 @@ export type Route = (request: Recorded) => Answer | undefined;
 export async function mockServer(...routes: Route[]): Promise<MockServer> {
   const requests: Recorded[] = [];
   const events: Recorded[] = [];
+  let isLeftOpen: boolean = false;
   const server = createServer((req, res) => {
     let raw = '';
     req.on('data', (chunk) => (raw += chunk));
-    req.on('end', () => {
+    req.on('end', async () => {
       const recorded: Recorded = { method: req.method ?? '', path: req.url ?? '', headers: req.headers, body: raw ? JSON.parse(raw) : undefined };
       if (recorded.method === 'POST' && EVENTS_PATH.test(recorded.path)) {
         events.push(recorded);
@@ -77,6 +83,13 @@ export async function mockServer(...routes: Route[]): Promise<MockServer> {
         answer = route(recorded);
         if (answer) break;
       }
+      if (answer?.after) await answer.after;
+      if (answer?.status === NO_ANSWER) {
+        isLeftOpen = true;
+
+        return;
+      }
+
       if (answer?.status === DROPPED) {
         req.socket.destroy();
 
@@ -98,7 +111,7 @@ export async function mockServer(...routes: Route[]): Promise<MockServer> {
       new Promise((resolve) => {
         server.close(() => resolve());
         // NOTE: a request left open on purpose would keep the server, and the test, waiting
-        if (mock.eventsStatus === NO_ANSWER) server.closeAllConnections();
+        if (isLeftOpen || mock.eventsStatus === NO_ANSWER) server.closeAllConnections();
       }),
   };
 
@@ -482,6 +495,50 @@ export async function runFake(box: Sandbox, fake: Record<string, string>): Promi
   const ended: Ended = { document, log, prompt };
 
   return ended;
+}
+
+/** The agent container as a process of its own, which can get a real SIGTERM. */
+export interface StartedRun {
+  log(): string;
+  stop(): void;
+  // NOTE: the exit code, or null when a signal ended the process
+  ended: Promise<number | null>;
+}
+
+const RUN_FILE: string = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'run.ts');
+const WAIT_EVERY_MS: number = 20;
+const WAIT_MS: number = 20_000;
+
+/** Starts `node src/run.ts` on the fake OpenCode, with `fake` as its FAKE_ variables. */
+export function startRun(box: Sandbox, fake: Record<string, string>): StartedRun {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...box.env, OPENCODE_CONFIG: join(box.dir, 'etc-opencode', 'opencode.json'), ...fake };
+  const child: ChildProcessByStdio<null, Readable, null> = spawn(process.execPath, [RUN_FILE], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  let logged: string = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => (logged += chunk));
+  const ended: Promise<number | null> = new Promise((resolve) => child.on('close', resolve));
+  const started: StartedRun = { log: () => logged, stop: () => child.kill('SIGTERM'), ended };
+
+  return started;
+}
+
+// NOTE: with setInterval, so it also works in a test that mocks setTimeout
+export async function waitFor(what: string, isDone: () => boolean): Promise<void> {
+  const until: number = performance.now() + WAIT_MS;
+  await new Promise<void>((resolve, reject) => {
+    const timer: NodeJS.Timeout = setInterval(() => {
+      const done: boolean = isDone();
+      const late: boolean = performance.now() > until;
+      if (!done && !late) return;
+
+      clearInterval(timer);
+      if (done) resolve();
+      else reject(new Error(`waited ${WAIT_MS} ms for ${what}`));
+    }, WAIT_EVERY_MS);
+  });
+}
+
+export async function waitForFile(file: string): Promise<void> {
+  await waitFor(file, () => existsSync(file));
 }
 
 /** Adds a commit to the bare repository as refs/pull/<number>/head, the way GitHub exposes a pull request. */
