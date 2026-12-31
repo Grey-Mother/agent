@@ -48,6 +48,8 @@ describe('The real OpenCode', () => {
   let subagents: SubagentSetting[];
   // NOTE: what the worker runs in its shell before it answers, or ''
   let command: string = '';
+  // NOTE: the Code Mode script the worker runs before it answers, or ''
+  let script: string = '';
   let gateway: StreamingGateway;
   let github: MockServer;
   let forge: MockServer;
@@ -68,6 +70,7 @@ describe('The real OpenCode', () => {
   function answerOf(request: Recorded): ModelAnswer {
     const ran: boolean = JSON.stringify(request.body.messages).includes('"tool_result"');
     if (command) return ran ? { text: 'Done.' } : { calls: [{ name: 'shell', input: { command, description: 'A command' } }] };
+    if (script) return ran ? { text: 'Done.' } : { calls: [{ name: 'execute', input: { code: script } }] };
     const started: boolean = JSON.stringify(request.body.messages).includes(markerOf(subagents[0]?.name ?? ''));
     const agent: string = agentOf(request);
     if (!isWorker(agent) || started) return { text: 'Done.' };
@@ -133,6 +136,7 @@ describe('The real OpenCode', () => {
 
   afterEach(() => {
     command = '';
+    script = '';
     process.env = { ...environment };
   });
 
@@ -216,6 +220,17 @@ describe('The real OpenCode', () => {
 
     const restarted: Recorded[] = gateway.requests.filter(({ body }) => JSON.stringify(body.messages).includes('The server restarted'));
     assert.deepEqual(restarted, []);
+  });
+
+  // NOTE: on by default since OpenCode 2.7.0: without the rule this script gets the list of sessions
+  it("refuses a script's request to OpenCode's own API", { skip, timeout: TIMEOUT_MS }, async () => {
+    subagents = [];
+    script = 'const answer = await fetch("opencode:///api/session"); return answer.status;';
+
+    await runWith({}, { LLM_API: 'anthropic' });
+
+    const sent: string = JSON.stringify(gateway.requests.map(({ body }) => body.messages));
+    assert.match(sent, /Permission denied: opencode_api/);
   });
 
   it('sends a Claude worker and another model to their own APIs', { skip, timeout: TIMEOUT_MS }, async () => {

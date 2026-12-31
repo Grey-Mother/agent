@@ -93,6 +93,8 @@ export function baseRules(settings: Settings): PermissionRule[] {
     { action: 'question', resource: '*', effect: 'deny' },
     { action: 'webfetch', resource: '*', effect: 'deny' },
     { action: 'websearch', resource: '*', effect: 'deny' },
+    // NOTE: OpenCode's own API (opencode://), which a script can call since OpenCode 2.7.0: it reaches OpenCode's sessions, and no run needs it
+    { action: 'opencode_api', resource: '*', effect: 'deny' },
     { action: 'external_directory', resource: '*', effect: 'deny' },
     { action: 'external_directory', resource: '/tmp/*', effect: 'allow' },
     { action: 'external_directory', resource: `${userConfigDir(settings)}/skills/*`, effect: 'allow' },
