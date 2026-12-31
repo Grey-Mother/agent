@@ -18,8 +18,8 @@ import * as ForgeApi from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
 import { describeModels, modelNames } from './run-models.ts';
 import { publishScreenshots, saveScreenshots } from './screenshots.ts';
-import { Shutdown } from './shutdown.ts';
 import { saveWork } from './save-work.ts';
+import { Shutdown } from './shutdown.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, DecidedModels, ForgeMcp, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
 import type { CheckedWork, Delivery, Screenshots } from './types.ts';
@@ -189,7 +189,7 @@ function describeOutcome({ agent, ctx, secrets, runError, base }: Delivery, chec
   return outcome;
 }
 
-/** What follows OpenCode: the save, the screenshots, the check and the artifacts. Throws when the run has to stop. */
+// NOTE: throws when the run has to stop, so none of the later steps push or report anything
 async function deliver(delivery: Delivery): Promise<Outcome> {
   const { agent, settings, ctx, env, secrets, shutdown, runError, save }: Delivery = delivery;
   // NOTE: before the check, whose calls to GitHub can take the time that is left until the pod's limit

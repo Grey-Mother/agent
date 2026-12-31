@@ -1,14 +1,14 @@
 // OpenCode, the harness: its config, the check before it starts, the run itself, and what its
 // event stream says about the run. Written for OpenCode v2 (see the version pinned in the Dockerfile).
 import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'child_process';
-import type { Interface } from 'readline';
-import type { WriteStream } from 'fs';
 import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { ChildProcess } from 'child_process';
 import { hideSecrets } from './ai-plan.ts';
+import type { Interface } from 'readline';
+import type { WriteStream } from 'fs';
 import { fail, log } from './log.ts';
 import { isRecord, isText } from './output.ts';
 import { CLOSE_AFTER_MS, KILL_AFTER_MS, SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
@@ -1052,6 +1052,12 @@ function signalGroup({ pid }: ChildProcess, name: NodeJS.Signals): void {
   }
 }
 
+// NOTE: a leftover process can hold the pipe open, and "close", with the usage, would never come
+function closeOutput({ stdout }: ChildProcess): void {
+  log('WARNING: a process still holds the output of OpenCode, so it is closed; what was not read yet is lost');
+  stdout?.destroy();
+}
+
 // NOTE: the timeout and SIGTERM stop OpenCode in the same way, and only once, so a stop after the timeout does not start the time until SIGKILL again
 function createStopper(child: ChildProcess, timeoutSeconds: number, stopSignal: AbortSignal): Stopper {
   let timedOut: boolean = false;
@@ -1071,11 +1077,7 @@ function createStopper(child: ChildProcess, timeoutSeconds: number, stopSignal: 
 
   const onStop = (): void => {
     stop();
-    // NOTE: a leftover process can hold the pipe open, and "close", with the usage, would never come
-    closeTimer = setTimeout(() => {
-      log('WARNING: a process still holds the output of OpenCode, so it is closed; what was not read yet is lost');
-      child.stdout?.destroy();
-    }, CLOSE_AFTER_MS);
+    closeTimer = setTimeout(() => closeOutput(child), CLOSE_AFTER_MS);
   };
 
   stopSignal.addEventListener('abort', onStop);

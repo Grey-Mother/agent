@@ -75,14 +75,17 @@ describe('Shutdown', () => {
 
   test('race rejects at once after a request, even for work that is done', async () => {
     shutdown.request();
+    const raced: Promise<string> = shutdown.race(done);
 
-    await assert.rejects(shutdown.race(done), isTerminated);
+    await assert.rejects(raced, isTerminated);
   });
 
   test('race passes on the error of the work', async () => {
     const broken: Error = new Error('forge is down');
+    const work: Promise<never> = Promise.reject(broken);
+    const raced: Promise<never> = shutdown.race(work);
 
-    await assert.rejects(shutdown.race(Promise.reject(broken)), broken);
+    await assert.rejects(raced, broken);
   });
 
   test('work that fails after it was left behind is not an unhandled rejection', async () => {
@@ -105,10 +108,14 @@ describe('Shutdown', () => {
   });
 
   test('race leaves no listener on the signal', async () => {
+    const broken: Error = new Error('forge is down');
+    const work: Promise<never> = Promise.reject(broken);
     await shutdown.race(done);
-    await assert.rejects(shutdown.race(Promise.reject(new Error('no'))));
+    const raced: Promise<never> = shutdown.race(work);
+    await assert.rejects(raced, broken);
+    const listeners: unknown[] = getEventListeners(shutdown.signal, 'abort');
 
-    assert.equal(getEventListeners(shutdown.signal, 'abort').length, 0);
+    assert.deepEqual(listeners, []);
   });
 });
 
@@ -164,6 +171,9 @@ describe('the time a pod gets to end', () => {
 
 describe('stopping OpenCode', () => {
   const EVERY_PROCESS: number = -1;
+  const isEveryProcess = (target: number): boolean => target === EVERY_PROCESS;
+  // NOTE: far below the 20 s for which the leftover process holds the output
+  const isPrompt = (seconds: number): boolean => seconds < 10;
   let box: Sandbox;
   let marker: string;
   let starts: string;
@@ -194,9 +204,11 @@ describe('stopping OpenCode', () => {
 
   test('a run that has to stop already does not start it', async () => {
     shutdown.request();
+    const run: Promise<OpenCodeRun> = start();
 
-    await assert.rejects(start(), Terminated);
-    assert.equal(existsSync(starts), false);
+    await assert.rejects(run, { message: TERMINATED });
+    const started: boolean = existsSync(starts);
+    assert.equal(started, false);
   });
 
   test('a process that holds its output open does not keep the usage from the report', async () => {
@@ -207,8 +219,9 @@ describe('stopping OpenCode', () => {
     mock.timers.tick(32_000);
     const { usage, timedOut }: OpenCodeRun = await run;
     const seconds: number = (performance.now() - stopped) / 1000;
+    const prompt: boolean = isPrompt(seconds);
 
-    assert.ok(seconds < 10, `it waited ${seconds} s for the process that holds the output`);
+    assert.ok(prompt, `it waited ${seconds} s for the process that holds the output`);
     assert.deepEqual([usage.steps, usage.cost, timedOut], [1, 0.25, false]);
   });
 
@@ -232,7 +245,7 @@ describe('stopping OpenCode', () => {
       const kill: typeof process.kill = process.kill.bind(process);
       const all: unknown[] = [];
       // NOTE: mocked before the pid is, so the test never really signals every process
-      mock.method(process, 'kill', (target: number, signal: NodeJS.Signals) => (target === EVERY_PROCESS ? all.push(signal) : kill(target, signal)));
+      mock.method(process, 'kill', (target: number, signal: NodeJS.Signals) => (isEveryProcess(target) ? all.push(signal) : kill(target, signal)));
       const real: number = process.pid;
       const run: Promise<OpenCodeRun> = start();
       await Helpers.waitForFile(marker);
@@ -245,6 +258,39 @@ describe('stopping OpenCode', () => {
       }
 
       assert.deepEqual(all, killed);
+    });
+  }
+
+  for (const { code, warnings } of [
+    { code: 'ESRCH', warnings: [] },
+    { code: 'EPERM', warnings: ['WARNING: could not end what OpenCode left running, which can still push: kill EPERM'] },
+  ]) {
+    test(`when ending what is left fails with ${code}, the run still goes on`, async () => {
+      const kill: typeof process.kill = process.kill.bind(process);
+      const refused: Error = Object.assign(new Error(`kill ${code}`), { code });
+      mock.method(process, 'kill', (target: number, signal: NodeJS.Signals) => {
+        if (isEveryProcess(target)) throw refused;
+        kill(target, signal);
+
+        return true;
+      });
+
+      const real: number = process.pid;
+      const run: Promise<OpenCodeRun> = start();
+      await Helpers.waitForFile(marker);
+      Object.defineProperty(process, 'pid', { value: 1, configurable: true, writable: true });
+      let log: string;
+      try {
+        log = await Helpers.captureLog(async () => {
+          shutdown.request();
+          await run;
+        });
+      } finally {
+        Object.defineProperty(process, 'pid', { value: real, configurable: true, writable: true });
+      }
+
+      const logged: string[] = log.match(/WARNING: .*/g) ?? [];
+      assert.deepEqual(logged, warnings);
     });
   }
 });
@@ -265,8 +311,9 @@ describe('the limit of the save', () => {
     const limits: number[] = [];
     mock.method(AbortSignal, 'timeout', (ms: number) => {
       limits.push(ms);
+      const { signal }: AbortController = new AbortController();
 
-      return new AbortController().signal;
+      return signal;
     });
 
     const settings: Settings = box.settings();
@@ -292,15 +339,21 @@ describe('the report of a stopped run', () => {
     finished_at: '2026-12-08T10:25:00.000Z',
   };
 
+  // NOTE: the 5 s of the one attempt, and some room
+  const isPrompt = (seconds: number): boolean => seconds < 8;
+
+  let box: Sandbox;
   let forge: MockServer;
   let answer: Answer;
 
   beforeEach(async () => {
     forge = await Helpers.mockServer(() => answer);
+    box = Helpers.sandbox('code', { FORGE_API_URL: forge.url, TICKET_ID: Helpers.TICKET_ID });
   });
 
   afterEach(async () => {
     await forge.close();
+    rmSync(box.dir, { recursive: true, force: true });
   });
 
   for (const { name, given, warning } of [
@@ -312,15 +365,17 @@ describe('the report of a stopped run', () => {
   ]) {
     test(`one request and no error when ${name}`, async () => {
       answer = given;
-      const settings: Settings = Helpers.sandbox('code', { FORGE_API_URL: forge.url, TICKET_ID: Helpers.TICKET_ID }).settings();
+      const settings: Settings = box.settings();
       const start: number = performance.now();
       const log: string = await Helpers.captureLog(() => reportTerminated(settings, DOCUMENT));
       const seconds: number = (performance.now() - start) / 1000;
+      const prompt: boolean = isPrompt(seconds);
+      const sent: Partial<Recorded>[] = forge.requests.map(({ method, path, body }) => ({ method, path, body }));
 
-      assert.deepEqual(forge.requests.map(({ method, path, body }) => ({ method, path, body })), [{ method: 'PATCH', path: RUN_PATH, body: DOCUMENT }]);
+      assert.deepEqual(sent, [{ method: 'PATCH', path: RUN_PATH, body: DOCUMENT }]);
       if (warning) assert.match(log, warning);
       else assert.doesNotMatch(log, /WARNING/);
-      assert.ok(seconds < 8, `it took ${seconds} s`);
+      assert.ok(prompt, `it took ${seconds} s`);
     });
   }
 });
@@ -523,14 +578,17 @@ describe('a run that gets SIGTERM', () => {
     await prepareRun('code');
     const run: StartedRun = start('code-hang');
     const code: number | null = await stopHanging(run);
+    const messageFile: string = join(box.dir, 'termination-log');
+    const message: string = readFileSync(messageFile, 'utf8');
+    const { length: startCount }: string[] = readFileSync(starts, 'utf8').trim().split('\n');
 
     assert.equal(code, 1);
     assertSaved(UNFINISHED, 'Add order status');
     assertStatuses('running', 'failed');
     assertTerminated('code', USAGE);
     assert.deepEqual(github.requests, []);
-    assert.equal(readFileSync(starts, 'utf8').trim().split('\n').length, 1);
-    assert.equal(readFileSync(join(box.dir, 'termination-log'), 'utf8'), 'agent failed: terminated');
+    assert.equal(startCount, 1);
+    assert.equal(message, 'agent failed: terminated');
   });
 
   test('a second and a third SIGTERM during the save start no second save and no second report', async () => {
@@ -543,7 +601,6 @@ describe('a run that gets SIGTERM', () => {
     run.stop();
     run.stop();
     const code: number | null = await run.ended;
-
     const log: string = run.log();
 
     assert.equal(code, 1);
@@ -568,7 +625,8 @@ describe('a run that gets SIGTERM', () => {
       mock.timers.enable({ apis: ['setTimeout'] });
       try {
         const log: string = await Helpers.captureLog(async () => {
-          const ended: Promise<void> = assert.rejects(runAgent(settings, shutdown));
+          const running: Promise<OutputDocument> = runAgent(settings, shutdown);
+          const ended: Promise<void> = assert.rejects(running, { message: TERMINATED });
           if (isBefore) await Helpers.waitForFile(marker);
           if (isBefore) shutdown.request();
           await Helpers.waitFor('the push', () => isPushed(pushes()));
@@ -620,14 +678,34 @@ describe('a run that gets SIGTERM', () => {
     const run: StartedRun = start('code-unpushed');
     await Helpers.waitFor('the check', () => github.requests.some(isPulls));
     const { code, seconds }: { code: number | null; seconds: number } = await stopAndTime(run);
+    const log: string = run.log();
 
     assert.equal(code, 1);
     assertPrompt(seconds);
+    assertSavedOnce(log);
+    assert.doesNotMatch(log, /besides being stopped/);
     assertPushes(pushes, 1);
     assertSaved('Add order status');
     assertStatuses('running', 'failed');
     assertError();
     assert.equal(reports().at(-1).usage.steps, 2);
+  });
+
+  test('while the work of a failed OpenCode is saved: the log says why it had failed', async () => {
+    await prepareRun('code');
+    const pushes: () => number = countPushes('sleep 1');
+    const run: StartedRun = start('code', { FAKE_COMMAND: 'echo half > orders/half.txt', FAKE_PLAN_ERROR: `model overloaded for ${box.env.LLM_API_KEY}` });
+    await Helpers.waitFor('the push', () => isPushed(pushes()));
+    run.stop();
+    const code: number | null = await run.ended;
+    const log: string = run.log();
+    const causes: string[] = log.match(/WARNING: besides being stopped, .*/g) ?? [];
+
+    assert.equal(code, 1);
+    assert.deepEqual(causes, ['WARNING: besides being stopped, the run failed: opencode exited with code 1: model overloaded for [token]']);
+    assertSavedOnce(log);
+    assertStatuses('running', 'failed');
+    assertError();
   });
 
   // NOTE: what GitHub shows for the build's pull request, whose head is `sha`
@@ -668,11 +746,12 @@ describe('a run that gets SIGTERM', () => {
     const log: string = run.log();
     const published: number = log.indexOf('WARNING: screenshots: the images could not be added to the branch of acme/orders: the run was told to stop');
     const saved: number = log.indexOf('saved the work of acme/orders');
+    const others: Recorded[] = github.requests.filter((request) => !isPulls(request));
 
     assert.equal(code, 1);
     assert.ok(isFound(published) && published < saved, log);
     assertPushes(pushes, 2);
-    assert.deepEqual(github.requests.filter((request) => !isPulls(request)), []);
+    assert.deepEqual(others, []);
     assertStatuses('running', 'failed');
     assertError();
   });
@@ -707,11 +786,12 @@ describe('a run that gets SIGTERM', () => {
       const pushes: () => number = countPushes('');
       const run: StartedRun = start('hang');
       const code: number | null = await stopHanging(run);
+      const sent: string[] = forge.requests.map(({ method, body }) => `${method} ${body.status}`);
 
       assert.equal(code, 1);
       assertPushes(pushes, 0);
       assertNoBranch();
-      assert.deepEqual(forge.requests.map(({ method, body }) => `${method} ${body.status}`), ['PATCH running', 'PATCH failed']);
+      assert.deepEqual(sent, ['PATCH running', 'PATCH failed']);
       assertTerminated(type, USAGE);
     });
   }

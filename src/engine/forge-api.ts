@@ -647,7 +647,7 @@ export async function reportEnded(settings: Settings, document: OutputDocument, 
   return recorded;
 }
 
-/** The report of a run that was told to stop: one short attempt. Never throws, as the run ends either way. */
+// NOTE: one short attempt, as a stopped run has little time left; never throws, as the run ends either way
 export async function reportTerminated(settings: Settings, document: OutputDocument): Promise<void> {
   try {
     const res: Response = await patchRun(settings, document, 1, TERMINATED_TIMEOUT_MS);

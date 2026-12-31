@@ -1,9 +1,9 @@
 // Test helpers: a sandbox folder that stands in for the pod's volumes, and small HTTP servers
 // that stand in for GitHub, the LLM gateway and forge.
 import { execFileSync, spawn } from 'node:child_process';
-import type { ChildProcessByStdio } from 'child_process';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import type { ChildProcessByStdio } from 'child_process';
 import { createServer } from 'node:http';
 import type { Dirent } from 'node:fs';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -12,8 +12,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { text } from 'stream/consumers';
-import type { Readable } from 'stream';
 import { run } from '../src/engine/run.ts';
+import type { Readable } from 'stream';
 import { loadSettings } from '../src/engine/settings.ts';
 import type { Settings } from '../src/engine/settings.ts';
 import type { OutputDocument, RunEvent, RunEventType } from '../src/engine/types.ts';
@@ -497,7 +497,7 @@ export async function runFake(box: Sandbox, fake: Record<string, string>): Promi
   return ended;
 }
 
-/** The agent container as a process of its own, which can get a real SIGTERM. */
+// NOTE: the agent container as a process of its own, as only that can get a real SIGTERM
 export interface StartedRun {
   log(): string;
   stop(): void;
@@ -511,7 +511,7 @@ const RUN_FILE: string = join(TEST_DIR, '..', 'src', 'run.ts');
 const WAIT_EVERY_MS: number = 20;
 const WAIT_MS: number = 20_000;
 
-/** Starts `node src/run.ts` on the fake OpenCode, with `fake` as its FAKE_ variables. */
+// NOTE: `fake` holds the FAKE_ variables, which tell the fake OpenCode what to do
 export function startRun(box: Sandbox, fake: Record<string, string>): StartedRun {
   const env: NodeJS.ProcessEnv = { ...process.env, ...box.env, OPENCODE_CONFIG: join(box.dir, 'etc-opencode', 'opencode.json'), ...fake };
   const child: ChildProcessByStdio<null, Readable, null> = spawn(process.execPath, [RUN_FILE], { env, stdio: ['ignore', 'pipe', 'inherit'] });
