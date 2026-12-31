@@ -110,6 +110,16 @@ describe('Shutdown', () => {
   });
 });
 
+describe('the time a pod gets to end', () => {
+  // NOTE: the template's text, as rendering it needs helm
+  test('the Job template gives it 120 seconds, more than the forced exit needs', () => {
+    const file: URL = new URL('../chart/agent/templates/_job.tpl', import.meta.url);
+    const template: string = readFileSync(file, 'utf8');
+
+    assert.match(template, /^ {6}restartPolicy: Never\n(?: {6}#.*\n)* {6}terminationGracePeriodSeconds: 120$/m);
+  });
+});
+
 describe('stopping OpenCode', () => {
   const EVERY_PROCESS: number = -1;
   let box: Sandbox;
