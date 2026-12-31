@@ -3,6 +3,7 @@ import type { ExecResult, GitOptions } from './exec.ts';
 import type { Permissions } from './github-app.ts';
 import type { CatalogEntry } from './github.ts';
 import type { Settings } from './settings.ts';
+import type { Shutdown } from './shutdown.ts';
 
 export type RunStatus = 'succeeded' | 'incomplete' | 'failed';
 
@@ -400,6 +401,27 @@ export interface ScreenshotHandover {
 export interface CheckedScreenshots {
   shots: Screenshot[];
   notes: ScreenshotNote[];
+}
+
+export interface CheckedWork {
+  // NOTE: null when the check itself failed; `error` then says why
+  result: AgentResult | null;
+  error: string;
+}
+
+// NOTE: what the steps after OpenCode work with
+export interface Delivery {
+  agent: AgentType;
+  settings: Settings;
+  ctx: RunContext;
+  env: NodeJS.ProcessEnv;
+  secrets: readonly string[];
+  shutdown: Shutdown;
+  // NOTE: why the run failed already, or ''
+  runError: string;
+  base: Pick<OutputDocument, 'summary' | 'usage' | 'fallback_reason'>;
+  // NOTE: saves the work once, however often it is called
+  save: () => Promise<void>;
 }
 
 // NOTE: what every step of publishing one run's screenshots needs

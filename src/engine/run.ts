@@ -18,10 +18,11 @@ import * as ForgeApi from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
 import { describeModels, modelNames } from './run-models.ts';
 import { publishScreenshots, saveScreenshots } from './screenshots.ts';
+import { SAVE_MAX_SECONDS, Shutdown, TERMINATED } from './shutdown.ts';
 import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, DecidedModels, ForgeMcp, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
-import type { Screenshots } from './types.ts';
+import type { CheckedWork, Delivery, Screenshots } from './types.ts';
 
 function isTicketArtifact(value: unknown): value is TicketArtifact {
   const artifact: boolean = isRecord(value) && isArtifactType(value.type) && isText(value.name) && isText(value.file);
@@ -146,7 +147,74 @@ interface Outcome {
   onlyScreenshots?: boolean;
 }
 
-async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: ForgeMcp['servers'], secrets: readonly string[], report: ReportEvent): Promise<Outcome> {
+// The agent type checks what really exists. It does not rely on what the model says it did.
+async function checkWork({ agent, ctx, shutdown }: Delivery): Promise<CheckedWork> {
+  try {
+    const result: AgentResult = await shutdown.race(agent.result(ctx));
+    const checked: CheckedWork = { result, error: '' };
+
+    return checked;
+  } catch (err) {
+    const error: string = errorMessage(err);
+    const failed: CheckedWork = { result: null, error };
+
+    return failed;
+  }
+}
+
+function describeOutcome({ agent, ctx, secrets, runError, base }: Delivery, checked: CheckedWork, saved: Saved, result: unknown): Outcome {
+  // The run failed, but still report what got done (for example pull requests already opened).
+  if (runError) return { ...base, status: 'failed', error: runError, message: runError, result };
+  if (!checked.result) return { ...base, status: 'failed', error: checked.error, message: checked.error };
+  // NOTE: work the next run cannot find is not delivered, so the run does not count as a success
+  if (saved.error) return { ...base, status: 'failed', error: saved.error, message: saved.error, result };
+
+  const { status = 'succeeded', message = '' }: AgentResult = checked.result;
+  const shown: string | undefined = agent.show?.(ctx, checked.result.result);
+  if (shown) {
+    const text: string = hideSecrets(secrets, shown.trimEnd());
+    process.stdout.write(`${text}\n`);
+  }
+
+  const onlyScreenshots: boolean = !saved.artifacts.length;
+  const outcome: Outcome = { ...base, status, ...(!isSucceeded(status) && { error: message }), message, result, onlyScreenshots };
+
+  return outcome;
+}
+
+/** What follows OpenCode: the save, the screenshots, the check and the artifacts. Throws when the run has to stop. */
+async function deliver(delivery: Delivery): Promise<Outcome> {
+  const { agent, settings, ctx, env, secrets, shutdown, runError, save }: Delivery = delivery;
+  // NOTE: before the check, whose calls to GitHub can take the time that is left until the pod's limit
+  if (runError) await save();
+  shutdown.check();
+
+  // NOTE: before the check, which then covers the commits this makes. A run that failed publishes nothing
+  const publishes: boolean = Boolean(agent.screenshots) && !runError;
+  // NOTE: awaited and not raced, so its git commands have ended before a save works in the same clone
+  const screenshots: Screenshots = publishes ? await publishScreenshots(ctx, env, secrets, shutdown.signal) : { artifacts: [] };
+  shutdown.check();
+
+  const checked: CheckedWork = await checkWork(delivery);
+  // NOTE: checkWork turns a stop into a failed check, which this makes a stop again
+  shutdown.check();
+  if (!runError && isUndelivered(checked.result)) await save();
+  shutdown.check();
+
+  // NOTE: what the run made is saved in forge first; the result then names it, where forge reads it: result.artifacts.
+  // A run that failed hands over nothing: a plan cut short by the timeout must not become the ticket's plan
+  const made: RunArtifact[] = runError ? [] : (checked.result?.artifacts ?? []);
+  const safe: RunArtifact[] = hideSecretsIn(secrets, made);
+  const saved: Saved = await shutdown.race(saveMade(settings, safe));
+  // NOTE: after the run's other artifacts, and only when there is a result to name them in
+  const delivered: unknown = checked.result?.result == null ? undefined : withArtifacts(checked.result.result, saved.artifacts);
+  const result: unknown = await shutdown.race(saveScreenshots(settings, screenshots, delivered));
+  const outcome: Outcome = describeOutcome(delivery, checked, saved, result);
+
+  return outcome;
+}
+
+async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: ForgeMcp['servers'], secrets: readonly string[], report: ReportEvent, shutdown: Shutdown): Promise<Outcome> {
   for (const [name, value] of [['LLM_BASE_URL', settings.llmBaseUrl], ['LLM_API_KEY', settings.llmApiKey]] as const) {
     if (!value && !planToken) fail(`${name} is required`);
   }
@@ -158,9 +226,9 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, TASK_FILE)})`);
   mkdirSync(settings.outDir, { recursive: true });
 
-  await configureGit(settings, env);
+  await shutdown.race(configureGit(settings, env));
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  const { models, api }: DecidedModels = await decideModels(settings, planToken);
+  const { models, api }: DecidedModels = await shutdown.race(decideModels(settings, planToken));
   const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, models, api, forgeServers);
   log(`type=${settings.agentType} ${describeModels(models)} skills=[${skills.join(' ')}]`);
 
@@ -171,11 +239,11 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   const prompt: string = `${ctx.task}\n\n---\n${context.trimEnd()}\n\n${NARRATION}`;
 
   const names: string[] = modelNames(models);
-  if (!planToken) await preflight(settings, names);
-  if (ForgeApi.forgeEnabled(settings)) await ForgeApi.reportRunning(settings);
+  if (!planToken) await shutdown.race(preflight(settings, names));
+  if (ForgeApi.forgeEnabled(settings)) await shutdown.race(ForgeApi.reportRunning(settings));
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
-  const run: OpenCodeRun = await runOpenCode(settings, models.worker, prompt, opencodeEnv, mcpServers, planToken, secrets, report);
+  const run: OpenCodeRun = await runOpenCode(settings, models.worker, prompt, opencodeEnv, mcpServers, planToken, secrets, report, shutdown.signal);
   writeFileSync(join(settings.outDir, 'summary.md'), run.summary);
   writeFileSync(join(settings.outDir, 'usage.json'), JSON.stringify(run.usage, null, 2));
   log(`usage: ${JSON.stringify(run.usage)}`);
@@ -184,7 +252,9 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt, secrets);
 
   let runError = '';
-  if (run.timedOut) {
+  if (shutdown.requested) {
+    runError = TERMINATED;
+  } else if (run.timedOut) {
     runError = `the agent timed out after ${settings.timeoutSeconds}s`;
   } else if (run.exitCode !== 0) {
     const printed: string = opencodeLogTail(settings);
@@ -198,58 +268,27 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
     runError = 'the agent produced no final message';
   }
 
-  // NOTE: before the check, whose calls to GitHub can take the time that is left until the pod's limit
-  if (runError) await saveWork(ctx, env, secrets);
-
-  // NOTE: before the check, which then covers the commits this makes. A run that failed publishes nothing
-  const publishes: boolean = Boolean(agent.screenshots) && !runError;
-  const screenshots: Screenshots = publishes ? await publishScreenshots(ctx, env, secrets) : { artifacts: [] };
-
-  // The agent type checks what really exists. It does not rely on what the model says it did.
-  let checked: AgentResult | null = null;
-  let checkError = '';
-  try {
-    checked = await agent.result(ctx);
-  } catch (err) {
-    checkError = err instanceof Fatal ? err.message : errorMessage(err);
-  }
-
-  if (!runError && isUndelivered(checked)) await saveWork(ctx, env, secrets);
-
   const problem: OutputDocument['fallback_reason'] = planToken ? planProblemOf(run) : undefined;
-  const base: Pick<Outcome, 'summary' | 'usage' | 'fallback_reason'> = { summary: run.summary, usage: run.usage, ...(problem && { fallback_reason: problem }) };
-  // NOTE: what the run made is saved in forge first; the result then names it, where forge reads it: result.artifacts.
-  // A run that failed hands over nothing: a plan cut short by the timeout must not become the ticket's plan
-  const made: RunArtifact[] = runError ? [] : (checked?.artifacts ?? []);
-  const safe: RunArtifact[] = hideSecretsIn(secrets, made);
-  const saved: Saved = await saveMade(settings, safe);
-  // NOTE: after the run's other artifacts, and only when there is a result to name them in
-  const delivered: unknown = checked?.result == null ? undefined : withArtifacts(checked.result, saved.artifacts);
-  const result: unknown = await saveScreenshots(settings, screenshots, delivered);
-  const onlyScreenshots: boolean = !saved.artifacts.length;
-  if (runError) {
-    // The run failed, but still report what got done (for example pull requests already opened).
-    return { ...base, status: 'failed', error: runError, message: runError, result };
-  }
-  if (!checked) return { ...base, status: 'failed', error: checkError, message: checkError };
-  // NOTE: work the next run cannot find is not delivered, so the run does not count as a success
-  if (saved.error) return { ...base, status: 'failed', error: saved.error, message: saved.error, result };
+  const base: Delivery['base'] = { summary: run.summary, usage: run.usage, ...(problem && { fallback_reason: problem }) };
+  let saving: Promise<void> | undefined;
+  const save = (): Promise<void> => {
+    const maxSeconds: number | undefined = shutdown.requested ? SAVE_MAX_SECONDS : undefined;
+    saving ??= saveWork(ctx, env, secrets, maxSeconds);
 
-  const shown = agent.show?.(ctx, checked.result);
-  if (shown) {
-    const text: string = hideSecrets(secrets, shown.trimEnd());
-    process.stdout.write(`${text}\n`);
-  }
-
-  const status = checked.status ?? 'succeeded';
-  return {
-    ...base,
-    status,
-    ...(!isSucceeded(status) && { error: checked.message }),
-    message: checked.message ?? '',
-    result,
-    onlyScreenshots,
+    return saving;
   };
+
+  try {
+    const outcome: Outcome = await deliver({ agent, settings, ctx, env, secrets, shutdown, runError, base, save });
+
+    return outcome;
+  } catch (err) {
+    if (!shutdown.requested) throw err;
+    await save();
+    const stopped: Outcome = { status: 'failed', error: TERMINATED, message: TERMINATED, summary: run.summary, usage: run.usage };
+
+    return stopped;
+  }
 }
 
 // NOTE: forge records a run that did not succeed with its reason, so one that ended without a message still gets one
@@ -259,8 +298,21 @@ function reasonOf(outcome: Outcome): string {
   return reason;
 }
 
+// NOTE: a stop during the normal report does not replace it: the work was done, and a second report could overwrite a success
+async function reportLast(settings: Settings, document: OutputDocument, { onlyScreenshots }: Outcome, { requested }: Shutdown): Promise<ForgeApi.ForgeRun | null> {
+  if (requested) {
+    await ForgeApi.reportTerminated(settings, document);
+
+    return null;
+  }
+
+  const recorded: ForgeApi.ForgeRun | null = await ForgeApi.reportEnded(settings, document, onlyScreenshots);
+
+  return recorded;
+}
+
 /** Runs the agent container from start to finish. Returns the output document; throws when the run did not succeed. */
-export async function run(deployed: Settings): Promise<OutputDocument> {
+export async function run(deployed: Settings, shutdown: Shutdown = new Shutdown()): Promise<OutputDocument> {
   const startedAt = new Date().toISOString();
   const settings: Settings = withRunModel(deployed);
   ForgeApi.checkForge(settings);
@@ -273,11 +325,11 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
   const report: ReportEvent = (type, text) => events?.add(type, text);
   try {
     secrets = readSecrets(settings);
-    const planToken: string = settings.runCode ? await ForgeApi.fetchPlanToken(settings) : '';
+    const planToken: string = settings.runCode ? await shutdown.race(ForgeApi.fetchPlanToken(settings)) : '';
     secrets = [planToken, ...secrets];
-    const { servers, tokens }: ForgeMcp = await fetchForgeMcp(settings);
+    const { servers, tokens }: ForgeMcp = await shutdown.race(fetchForgeMcp(settings));
     secrets = [...tokens, ...secrets];
-    outcome = await work(agent, settings, startedAt, planToken, servers, secrets, report);
+    outcome = await work(agent, settings, startedAt, planToken, servers, secrets, report, shutdown);
   } catch (err) {
     const message = err instanceof Error ? err.message : errorMessage(err);
     const details: string = hideSecrets(secrets, errorMessage(err));
@@ -315,7 +367,7 @@ export async function run(deployed: Settings): Promise<OutputDocument> {
     // The log and forge still get the document.
   }
   printOutputDocument(document);
-  const recorded: ForgeApi.ForgeRun | null = ForgeApi.forgeEnabled(settings) ? await ForgeApi.reportEnded(settings, document, outcome.onlyScreenshots) : null;
+  const recorded: ForgeApi.ForgeRun | null = ForgeApi.forgeEnabled(settings) ? await reportLast(settings, document, outcome, shutdown) : null;
 
   if (document.status === 'succeeded') {
     // NOTE: forge has the last word on a run it could not use

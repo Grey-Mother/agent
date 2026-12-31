@@ -4,6 +4,8 @@ import { Fatal, log } from './log.ts';
 export const TERMINATED: string = 'terminated';
 // NOTE: below the 120 s of terminationGracePeriodSeconds in the Job template, after which Kubernetes kills the pod
 const EXIT_AFTER_MS: number = 98_000;
+// NOTE: for a save that starts after SIGTERM: with 32 s to stop OpenCode and 5 s for the report it ends before the exit above
+export const SAVE_MAX_SECONDS: number = 60;
 
 export class Terminated extends Fatal {}
 
