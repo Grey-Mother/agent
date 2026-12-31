@@ -1,6 +1,7 @@
 // OpenCode, the harness: its config, the check before it starts, the run itself, and what its
 // event stream says about the run. Written for OpenCode v2 (see the version pinned in the Dockerfile).
 import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'child_process';
 import { closeSync, cpSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -8,9 +9,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { hideSecrets } from './ai-plan.ts';
 import { fail, log } from './log.ts';
 import { isRecord, isText } from './output.ts';
-import { SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
+import { CLOSE_AFTER_MS, KILL_AFTER_MS, SHELL_FILE, SYSTEM_PROMPT_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
-import type { AgentModel, DecidedModels, ForgeMcpServer, LlmApi, LlmApiSetting, McpCount, NamedModels, PermissionRule, ReportEvent, RouteCheck, RouteState, RunModels, ScriptCall, SplitOptions, ToolPart, ToolState, Usage } from './types.ts';
+import type { AgentModel, DecidedModels, ForgeMcpServer, LlmApi, LlmApiSetting, McpCount, NamedModels, PermissionRule, ReportEvent, RouteCheck, RouteState, RunModels, ScriptCall, SplitOptions, Stopper, ToolPart, ToolState, Usage } from './types.ts';
 import { effortsOf, hasSubagents, modelNames, modelReference, readNamedModels, resolveModels } from './run-models.ts';
 
 /** The provider name OpenCode knows the gateway by. Models are referenced as gateway/<model>. */
@@ -77,9 +78,6 @@ const ANSWERING_COMMANDS: readonly string[] = ['grep', 'rg', 'diff', 'test', '['
 const ANSWER_NO = 1;
 /** Why a step ended that is followed by another one, once its tool calls are done. */
 const MORE_STEPS = 'tool-calls';
-const KILL_AFTER_MS: number = 30_000;
-// NOTE: counted from SIGTERM too, so it leaves a killed OpenCode 2 s to close its output itself
-const CLOSE_AFTER_MS: number = 32_000;
 /** What stands between a server's name and its tool: in a tool's name, and inside a Code Mode script. */
 const TOOL_SEPARATOR = '_';
 const SCRIPT_SEPARATOR = '.';
@@ -989,6 +987,12 @@ function isContainerMain(): boolean {
   return main;
 }
 
+function isGone(err: unknown): boolean {
+  const gone: boolean = err instanceof Error && 'code' in err && err.code === 'ESRCH';
+
+  return gone;
+}
+
 function reasonFrom(err: unknown): string {
   const reason: string = err instanceof Error ? err.message : String(err);
 
@@ -1031,9 +1035,56 @@ function killLeftovers(): void {
 
   try {
     process.kill(-1, 'SIGKILL');
-  } catch {
-    // Nothing was left.
+  } catch (err) {
+    if (isGone(err)) return;
+    const reason: string = reasonFrom(err);
+    log(`WARNING: could not end what OpenCode left running, which can still push: ${reason}`);
   }
+}
+
+function signalGroup({ pid }: ChildProcess, name: NodeJS.Signals): void {
+  try {
+    if (pid) process.kill(-pid, name);
+  } catch {
+    // NOTE: already gone
+  }
+}
+
+// NOTE: the timeout and SIGTERM stop OpenCode in the same way, and only once, so a stop after the timeout does not start the time until SIGKILL again
+function createStopper(child: ChildProcess, timeoutSeconds: number, stopSignal: AbortSignal): Stopper {
+  let timedOut: boolean = false;
+  let killTimer: NodeJS.Timeout | undefined;
+  let closeTimer: NodeJS.Timeout | undefined;
+  const stop = (): void => {
+    if (killTimer) return;
+    signalGroup(child, 'SIGTERM');
+    killTimer = setTimeout(() => signalGroup(child, 'SIGKILL'), KILL_AFTER_MS);
+  };
+
+  const timer: NodeJS.Timeout = setTimeout(() => {
+    timedOut = true;
+    log(`timeout: stopping OpenCode after ${timeoutSeconds}s`);
+    stop();
+  }, timeoutSeconds * 1000);
+
+  const onStop = (): void => {
+    stop();
+    // NOTE: a leftover process can hold the pipe open, and "close", with the usage, would never come
+    closeTimer = setTimeout(() => {
+      log('WARNING: a process still holds the output of OpenCode, so it is closed; what was not read yet is lost');
+      child.stdout?.destroy();
+    }, CLOSE_AFTER_MS);
+  };
+
+  stopSignal.addEventListener('abort', onStop);
+  const clear = (): void => {
+    for (const started of [timer, killTimer, closeTimer]) clearTimeout(started);
+    stopSignal.removeEventListener('abort', onStop);
+  };
+
+  const stopper: Stopper = { hasTimedOut: () => timedOut, clear };
+
+  return stopper;
 }
 
 /** Runs OpenCode headless on the prompt, inside the workspace, until it exits, the timeout hits or `stopSignal` aborts. */
@@ -1057,34 +1108,7 @@ export function runOpenCode(settings: Settings, worker: AgentModel, prompt: stri
   return new Promise((resolve, reject) => {
     // Its own process group, so the timeout stops OpenCode together with everything it started.
     const child = spawn(settings.opencodeBin, args, { cwd: settings.workspace, env, stdio: ['ignore', 'pipe', stderrFd], detached: true });
-    let timedOut = false;
-    const signal = (name: NodeJS.Signals): void => {
-      try {
-        if (child.pid) process.kill(-child.pid, name);
-      } catch {
-        // Already gone.
-      }
-    };
-    let killTimer: NodeJS.Timeout | undefined;
-    let closeTimer: NodeJS.Timeout | undefined;
-    // NOTE: once, so a stop after the timeout does not start the time until SIGKILL again
-    const stop = (): void => {
-      if (killTimer) return;
-      signal('SIGTERM');
-      killTimer = setTimeout(() => signal('SIGKILL'), KILL_AFTER_MS);
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      log(`timeout: stopping OpenCode after ${settings.timeoutSeconds}s`);
-      stop();
-    }, settings.timeoutSeconds * 1000);
-    const onStop = (): void => {
-      stop();
-      // NOTE: a leftover process can hold the pipe open, and "close", with the usage, would never come
-      closeTimer = setTimeout(() => child.stdout?.destroy(), CLOSE_AFTER_MS);
-    };
-    stopSignal.addEventListener('abort', onStop);
-
+    const stopper: Stopper = createStopper(child, settings.timeoutSeconds, stopSignal);
     const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream });
     lines.on('line', (printed) => {
       const line: string = hideSecrets(secrets, printed);
@@ -1098,10 +1122,7 @@ export function runOpenCode(settings: Settings, worker: AgentModel, prompt: stri
       // NOTE: an OpenCode that cannot start sends both error and close
       if (cleaned) return;
       cleaned = true;
-      clearTimeout(timer);
-      clearTimeout(killTimer);
-      clearTimeout(closeTimer);
-      stopSignal.removeEventListener('abort', onStop);
+      stopper.clear();
       closeLog(stderrFile, stderrFd, secrets);
     };
     child.on('error', (err) => {
@@ -1112,7 +1133,7 @@ export function runOpenCode(settings: Settings, worker: AgentModel, prompt: stri
       cleanup();
       if (stopSignal.aborted) killLeftovers();
       eventsFile.end(() => {
-        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut, summary: events.summary, hasFinalMessage: events.hasFinalMessage, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
+        resolve({ exitCode: code ?? (killedBy ? 137 : 1), timedOut: stopper.hasTimedOut(), summary: events.summary, hasFinalMessage: events.hasFinalMessage, lastError: events.lastError, usage: events.totals(), mcpSummary: events.mcpSummary() });
       });
     });
   });

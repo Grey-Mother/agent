@@ -505,7 +505,9 @@ export interface StartedRun {
   ended: Promise<number | null>;
 }
 
-const RUN_FILE: string = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'run.ts');
+const HERE: string = fileURLToPath(import.meta.url);
+const TEST_DIR: string = dirname(HERE);
+const RUN_FILE: string = join(TEST_DIR, '..', 'src', 'run.ts');
 const WAIT_EVERY_MS: number = 20;
 const WAIT_MS: number = 20_000;
 
@@ -524,6 +526,7 @@ export function startRun(box: Sandbox, fake: Record<string, string>): StartedRun
 // NOTE: with setInterval, so it also works in a test that mocks setTimeout
 export async function waitFor(what: string, isDone: () => boolean): Promise<void> {
   const until: number = performance.now() + WAIT_MS;
+  const tooLate: Error = new Error(`waited ${WAIT_MS} ms for ${what}`);
   await new Promise<void>((resolve, reject) => {
     const timer: NodeJS.Timeout = setInterval(() => {
       const done: boolean = isDone();
@@ -532,7 +535,7 @@ export async function waitFor(what: string, isDone: () => boolean): Promise<void
 
       clearInterval(timer);
       if (done) resolve();
-      else reject(new Error(`waited ${WAIT_MS} ms for ${what}`));
+      else reject(tooLate);
     }, WAIT_EVERY_MS);
   });
 }

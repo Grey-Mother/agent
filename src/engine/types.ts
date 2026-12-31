@@ -403,6 +403,12 @@ export interface CheckedScreenshots {
   notes: ScreenshotNote[];
 }
 
+// NOTE: ends OpenCode at its timeout or when the run has to stop; `clear` is for when it has ended
+export interface Stopper {
+  hasTimedOut(): boolean;
+  clear(): void;
+}
+
 export interface CheckedWork {
   // NOTE: null when the check itself failed; `error` then says why
   result: AgentResult | null;

@@ -101,6 +101,16 @@ export const BRANCH_PREFIX: string = 'agent/';
 // NOTE: the next run knows unfinished work by this title
 export const UNFINISHED_TITLE: string = 'chore: unfinished work of a build that stopped';
 export const GIT_REASON_MAX: number = 500;
+
+// NOTE: the error of a run that got SIGTERM, whatever the cause
+export const TERMINATED: string = 'terminated';
+// NOTE: the time a run has from SIGTERM: 32 s to stop OpenCode, 60 s to save and 5 s to report, all before the forced exit
+export const KILL_AFTER_MS: number = 30_000;
+// NOTE: leaves a killed OpenCode 2 s to close its output itself
+export const CLOSE_AFTER_MS: number = 32_000;
+export const SAVE_AFTER_STOP_MS: number = 60_000;
+// NOTE: below the 120 s of terminationGracePeriodSeconds in the Job template, after which Kubernetes kills the pod
+export const EXIT_AFTER_MS: number = 98_000;
 // NOTE: a repository's hooks can fail or take minutes, and a clone's config, which the model can edit, can name commands
 export const PLAIN_GIT: readonly string[] = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false'];
 

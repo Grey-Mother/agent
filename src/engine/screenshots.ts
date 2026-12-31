@@ -10,8 +10,8 @@ import { isWritten, read } from './save-work.ts';
 import { isPng, toDataUrl } from './images.ts';
 import type { Settings } from './settings.ts';
 import { setTimeout } from 'timers/promises';
-import { Terminated } from './shutdown.ts';
 import type { ExecResult } from './exec.ts';
+import { isStopped } from './shutdown.ts';
 import type * as Types from './types.ts';
 import type { Dirent, Stats } from 'fs';
 import { basename, join } from 'path';
@@ -66,15 +66,9 @@ function messageOf(err: unknown): string {
   return message;
 }
 
-function isStopped({ reason }: AbortSignal): boolean {
-  const stopped: boolean = reason instanceof Terminated;
-
-  return stopped;
-}
-
 function reasonOf(err: unknown, signal: AbortSignal, setting: string = 'SCREENSHOTS_TIMEOUT'): string {
-  if (isStopped(signal)) return 'the run was told to stop';
   const said: string = messageOf(err);
+  if (isStopped(signal)) return `the run was told to stop: ${said}`;
   const reason: string = signal.aborted ? `the time for the screenshots (${setting}) ran out: ${said}` : said;
 
   return reason;
@@ -795,7 +789,8 @@ function nothingTaken(ctx: Types.RunContext, reason: string): Types.Screenshots 
 // NOTE: never throws, as missing screenshots must not fail a run: what goes wrong is in the log and in the summary's reason
 export async function publishScreenshots(ctx: Types.RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[], stop: AbortSignal = new AbortController().signal): Promise<Types.Screenshots> {
   const limit: number = Math.ceil(ctx.settings.screenshotsTimeoutSeconds * SECOND_MS);
-  const signal: AbortSignal = AbortSignal.any([AbortSignal.timeout(limit), stop]);
+  const timeout: AbortSignal = AbortSignal.timeout(limit);
+  const signal: AbortSignal = AbortSignal.any([timeout, stop]);
   const job: Types.ScreenshotJob = { ctx, env, secrets, signal, stop };
   const none: Types.Screenshots = { artifacts: [] };
   try {

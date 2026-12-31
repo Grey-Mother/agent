@@ -1,12 +1,14 @@
+import { EXIT_AFTER_MS, SAVE_AFTER_STOP_MS, TERMINATED } from '../src/engine/settings.ts';
 import type { Answer, MockServer, Recorded, Sandbox, StartedRun } from './helpers.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { Shutdown, TERMINATED, Terminated } from '../src/engine/shutdown.ts';
 import type { OutputDocument, RunContext } from '../src/engine/types.ts';
 import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 import { childEnv, runOpenCode } from '../src/engine/opencode.ts';
+import { Shutdown, Terminated } from '../src/engine/shutdown.ts';
 import { reportTerminated } from '../src/engine/forge-api.ts';
 import type { OpenCodeRun } from '../src/engine/opencode.ts';
 import type { Settings } from '../src/engine/settings.ts';
+import { run as runAgent } from '../src/engine/run.ts';
 import { saveWork } from '../src/engine/save-work.ts';
 import { prepare } from '../src/engine/prepare.ts';
 import { getEventListeners } from 'events';
@@ -15,8 +17,8 @@ import assert from 'assert/strict';
 import { join } from 'path';
 
 describe('Shutdown', () => {
-  const EXIT_AFTER_MS: number = 98_000;
   const isTerminated = (err: unknown): boolean => err instanceof Terminated && err.message === TERMINATED;
+  const done: Promise<string> = Promise.resolve('done');
   let exits: unknown[];
   let shutdown: Shutdown;
 
@@ -33,7 +35,7 @@ describe('Shutdown', () => {
   });
 
   test('before a request nothing is stopped', async () => {
-    const result: string = await shutdown.race(Promise.resolve('done'));
+    const result: string = await shutdown.race(done);
 
     assert.equal(result, 'done');
     assert.equal(shutdown.requested, false);
@@ -74,7 +76,7 @@ describe('Shutdown', () => {
   test('race rejects at once after a request, even for work that is done', async () => {
     shutdown.request();
 
-    await assert.rejects(shutdown.race(Promise.resolve('done')), isTerminated);
+    await assert.rejects(shutdown.race(done), isTerminated);
   });
 
   test('race passes on the error of the work', async () => {
@@ -103,11 +105,51 @@ describe('Shutdown', () => {
   });
 
   test('race leaves no listener on the signal', async () => {
-    await shutdown.race(Promise.resolve('done'));
+    await shutdown.race(done);
     await assert.rejects(shutdown.race(Promise.reject(new Error('no'))));
 
     assert.equal(getEventListeners(shutdown.signal, 'abort').length, 0);
   });
+});
+
+describe('a signal some time after the stop', () => {
+  let shutdown: Shutdown;
+
+  beforeEach(() => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    shutdown = new Shutdown();
+  });
+
+  afterEach(() => {
+    mock.timers.reset();
+  });
+
+  test('without a stop it never aborts', () => {
+    const signal: AbortSignal = shutdown.signalAfter(1_000);
+    mock.timers.tick(5_000);
+
+    assert.equal(signal.aborted, false);
+  });
+
+  for (const { name, isFirst } of [
+    { name: 'asked for after the stop, it counts from now', isFirst: false },
+    { name: 'asked for before the stop, it counts from the stop', isFirst: true },
+  ]) {
+    test(name, () => {
+      let signal: AbortSignal | undefined = isFirst ? shutdown.signalAfter(1_000) : undefined;
+      if (isFirst) mock.timers.tick(5_000);
+      shutdown.request();
+      if (!isFirst) mock.timers.tick(5_000);
+      signal ??= shutdown.signalAfter(1_000);
+      mock.timers.tick(999);
+      const early: boolean = signal.aborted;
+      mock.timers.tick(1);
+
+      assert.equal(early, false);
+      assert.equal(signal.aborted, true);
+      assert.ok(signal.reason instanceof Terminated);
+    });
+  }
 });
 
 describe('the time a pod gets to end', () => {
@@ -142,8 +184,8 @@ describe('stopping OpenCode', () => {
     rmSync(box.dir, { recursive: true, force: true });
   });
 
-  function start(fake: Record<string, string> = {}): Promise<OpenCodeRun> {
-    const settings: Settings = box.settings();
+  function start(fake: Record<string, string> = {}, limit: Partial<Settings> = {}): Promise<OpenCodeRun> {
+    const settings: Settings = { ...box.settings(), ...limit };
     const env: NodeJS.ProcessEnv = { ...childEnv(settings, '', ''), FAKE_OPENCODE_SCENARIO: 'hang', FAKE_HANG_MARKER: marker, FAKE_OPENCODE_STARTS: starts, ...fake };
     const run: Promise<OpenCodeRun> = runOpenCode(settings, { model: 'test-model' }, 'Do it.', env, [], '', [], () => undefined, shutdown.signal);
 
@@ -171,8 +213,7 @@ describe('stopping OpenCode', () => {
   });
 
   test('a stop after the timeout does not start the time until SIGKILL again', async () => {
-    box.env.AGENT_TIMEOUT = '60';
-    const run: Promise<OpenCodeRun> = start({ FAKE_IGNORE_SIGTERM: '1' });
+    const run: Promise<OpenCodeRun> = start({ FAKE_IGNORE_SIGTERM: '1' }, { timeoutSeconds: 60 });
     await Helpers.waitForFile(marker);
     mock.timers.tick(60_000);
     mock.timers.tick(29_000);
@@ -209,29 +250,31 @@ describe('stopping OpenCode', () => {
 });
 
 describe('the limit of the save', () => {
-  afterEach(() => {
-    mock.restoreAll();
+  let box: Sandbox;
+
+  beforeEach(() => {
+    box = Helpers.sandbox('code', { SAVE_TIMEOUT: '20' });
   });
 
-  for (const { name, own, max, limit } of [
-    { name: 'SAVE_TIMEOUT above the maximum: the maximum wins', own: '300', max: 60, limit: 60_000 },
-    { name: 'SAVE_TIMEOUT below the maximum: SAVE_TIMEOUT wins', own: '20', max: 60, limit: 20_000 },
-    { name: 'no maximum: SAVE_TIMEOUT, as for a timeout', own: '300', max: undefined, limit: 300_000 },
-  ]) {
-    test(name, async () => {
-      const settings: Settings = Helpers.sandbox('code', { SAVE_TIMEOUT: own }).settings();
-      const limits: number[] = [];
-      mock.method(AbortSignal, 'timeout', (ms: number) => {
-        limits.push(ms);
+  afterEach(() => {
+    mock.restoreAll();
+    rmSync(box.dir, { recursive: true, force: true });
+  });
 
-        return new AbortController().signal;
-      });
-      const ctx: Pick<RunContext, 'settings' | 'repos'> = { settings, repos: [] };
-      await saveWork(ctx as RunContext, {}, [], max);
+  test('without a stop it is SAVE_TIMEOUT, as for a timeout', async () => {
+    const limits: number[] = [];
+    mock.method(AbortSignal, 'timeout', (ms: number) => {
+      limits.push(ms);
 
-      assert.deepEqual(limits, [limit]);
+      return new AbortController().signal;
     });
-  }
+
+    const settings: Settings = box.settings();
+    const ctx: Pick<RunContext, 'settings' | 'repos'> = { settings, repos: [] };
+    await saveWork(ctx as RunContext, {}, []);
+
+    assert.deepEqual(limits, [20_000]);
+  });
 });
 
 describe('the report of a stopped run', () => {
@@ -293,6 +336,17 @@ describe('a run that gets SIGTERM', () => {
   const CATALOG_ENTRY: Record<string, unknown> = { full_name: 'acme/orders', description: null, language: null, topics: [], default_branch: 'main', archived: false, pushed_at: null };
   const isPulls = ({ path }: Recorded): boolean => path.startsWith('/repos/acme/orders/pulls?');
   const isRunning = ({ body }: Recorded): boolean => body.status === 'running';
+  const isArtifactSave = ({ method, path }: Recorded): boolean => method === 'POST' && path.endsWith('/artifacts');
+  const isPushed = (pushes: number): boolean => pushes > 0;
+  // NOTE: the first push is the model's, the second one that of the images
+  const isImagePush = (pushes: number): boolean => pushes === 2;
+  const isReported = (sent: unknown[]): boolean => sent.length > 0;
+  const isReportedTwice = (sent: unknown[]): boolean => sent.length > 1;
+  const isFound = (index: number): boolean => index >= 0;
+  const isAfterKill = (seconds: number): boolean => seconds >= 29 && seconds < 60;
+  const isReview = (type: string): boolean => type === 'review';
+  // NOTE: far below what the request in question may take, so only the stop can have ended it
+  const isPrompt = (seconds: number): boolean => seconds < 8;
   const isModels = ({ path }: Recorded): boolean => path === '/v1/models';
 
   let forge: MockServer;
@@ -305,10 +359,13 @@ describe('a run that gets SIGTERM', () => {
   let githubAnswer: (request: Recorded) => Answer | undefined;
   let reportAnswer: (request: Recorded) => Answer | undefined;
   let modelsAnswer: Answer | undefined;
+  let forgeAnswer: (request: Recorded) => Answer | undefined;
   let instructions: Record<string, unknown>;
 
   function forgeRoute(request: Recorded): Answer | undefined {
     if (request.path.endsWith('/instructions')) return { body: instructions };
+    const instead: Answer | undefined = forgeAnswer(request);
+    if (instead) return instead;
     if (!Helpers.isReport(request)) return Helpers.artifactRoutes(request);
     const answer: Answer = reportAnswer(request) ?? Helpers.forgeReportAnswer(request);
 
@@ -327,6 +384,7 @@ describe('a run that gets SIGTERM', () => {
   beforeEach(async () => {
     githubAnswer = () => undefined;
     reportAnswer = () => undefined;
+    forgeAnswer = () => undefined;
     modelsAnswer = undefined;
     forge = await Helpers.mockServer(forgeRoute);
     github = await Helpers.mockServer(Helpers.githubAppRoutes, githubRoute);
@@ -346,7 +404,7 @@ describe('a run that gets SIGTERM', () => {
     Helpers.createRemote(box, 'orders');
     Helpers.createPullRequestRef(box, 'orders', 12);
     writeFileSync(join(box.dir, 'input', 'task'), TASK);
-    const pullRequests: unknown[] = type === 'review' ? [PULL_REQUEST] : [];
+    const pullRequests: unknown[] = isReview(type) ? [PULL_REQUEST] : [];
     instructions = Helpers.forgeInstructions(TASK, { repositories: ['acme/orders'], pull_requests: pullRequests });
     const settings: Settings = box.settings();
     await prepare(settings);
@@ -358,6 +416,16 @@ describe('a run that gets SIGTERM', () => {
     const started: StartedRun = Helpers.startRun(box, { FAKE_OPENCODE_SCENARIO: scenario, FAKE_HANG_MARKER: marker, FAKE_OPENCODE_STARTS: starts, FAKE_BRANCH: BRANCH, FAKE_PLAN_JSON: PLAN_JSON, ...fake });
 
     return started;
+  }
+
+  // NOTE: the exit code, and the seconds from SIGTERM until the exit
+  async function stopAndTime(run: StartedRun): Promise<{ code: number | null; seconds: number }> {
+    const stopped: number = performance.now();
+    run.stop();
+    const code: number | null = await run.ended;
+    const seconds: number = (performance.now() - stopped) / 1000;
+
+    return { code, seconds };
   }
 
   async function stopHanging(run: StartedRun): Promise<number | null> {
@@ -390,8 +458,58 @@ describe('a run that gets SIGTERM', () => {
     return titles;
   }
 
-  const reports = (): Recorded['body'][] => forge.requests.filter(Helpers.isReport).map(({ body }) => body);
-  const statuses = (): string[] => reports().map(({ status }) => status);
+  function reports(): Recorded['body'][] {
+    const bodies: Recorded['body'][] = forge.requests.filter(Helpers.isReport).map(({ body }) => body);
+
+    return bodies;
+  }
+
+  function statuses(): string[] {
+    const sent: string[] = reports().map(({ status }) => status);
+
+    return sent;
+  }
+
+  function assertSaved(...expected: string[]): void {
+    const titles: string[] = savedTitles();
+    assert.deepEqual(titles, expected);
+  }
+
+  function assertStatuses(...expected: string[]): void {
+    const sent: string[] = statuses();
+    assert.deepEqual(sent, expected);
+  }
+
+  function assertError(): void {
+    const last: Recorded['body'] = reports().at(-1);
+    assert.equal(last.error, TERMINATED);
+  }
+
+  function assertNoBranch(): void {
+    const names: string[] = branches();
+    assert.deepEqual(names, ['main']);
+  }
+
+  function assertNeverStarted(): void {
+    const started: boolean = existsSync(starts);
+    assert.equal(started, false);
+  }
+
+  function assertPushes(pushes: () => number, expected: number): void {
+    const count: number = pushes();
+    assert.equal(count, expected);
+  }
+
+  // NOTE: logged by each save that runs, also by one that finds nothing new to push
+  function assertSavedOnce(log: string): void {
+    const lines: string[] = log.match(/saved the work of acme\/orders/g) ?? [];
+    assert.deepEqual(lines, ['saved the work of acme/orders']);
+  }
+
+  function assertPrompt(seconds: number): void {
+    const prompt: boolean = isPrompt(seconds);
+    assert.ok(prompt, `it took ${seconds} s`);
+  }
 
   function assertTerminated(type: string, usage: Record<string, unknown> | undefined, summary: string = ''): void {
     const { started_at, finished_at, ...rest }: Recorded['body'] = reports().at(-1);
@@ -407,8 +525,8 @@ describe('a run that gets SIGTERM', () => {
     const code: number | null = await stopHanging(run);
 
     assert.equal(code, 1);
-    assert.deepEqual(savedTitles(), [UNFINISHED, 'Add order status']);
-    assert.deepEqual(statuses(), ['running', 'failed']);
+    assertSaved(UNFINISHED, 'Add order status');
+    assertStatuses('running', 'failed');
     assertTerminated('code', USAGE);
     assert.deepEqual(github.requests, []);
     assert.equal(readFileSync(starts, 'utf8').trim().split('\n').length, 1);
@@ -421,29 +539,64 @@ describe('a run that gets SIGTERM', () => {
     const run: StartedRun = start('code-hang');
     await Helpers.waitForFile(marker);
     run.stop();
-    await Helpers.waitFor('the push', () => pushes() > 0);
+    await Helpers.waitFor('the push', () => isPushed(pushes()));
     run.stop();
     run.stop();
     const code: number | null = await run.ended;
 
+    const log: string = run.log();
+
     assert.equal(code, 1);
-    assert.equal(pushes(), 1);
-    assert.deepEqual(savedTitles(), [UNFINISHED, 'Add order status']);
-    assert.deepEqual(statuses(), ['running', 'failed']);
+    assertPushes(pushes, 1);
+    assertSavedOnce(log);
+    assertSaved(UNFINISHED, 'Add order status');
+    assertStatuses('running', 'failed');
   });
+
+  for (const { name, scenario, isBefore } of [
+    { name: 'a save after the stop', scenario: 'code-hang', isBefore: true },
+    { name: 'a save that was already running at the stop', scenario: 'code-unpushed', isBefore: false },
+  ]) {
+    test(`${name} ends after its 60 seconds, whatever SAVE_TIMEOUT is, and the report is still sent`, async () => {
+      await prepareRun('code', { SAVE_TIMEOUT: '300' });
+      const pushes: () => number = countPushes('exec sleep 5 > /dev/null 2>&1');
+      const env: Record<string, string> = { FAKE_OPENCODE_SCENARIO: scenario, FAKE_HANG_MARKER: marker, FAKE_BRANCH: BRANCH };
+      const settings: Settings = box.settings();
+      const before: NodeJS.ProcessEnv = { ...process.env };
+      Object.assign(process.env, box.env, env, { OPENCODE_CONFIG: join(box.dir, 'etc-opencode', 'opencode.json') });
+      const shutdown: Shutdown = new Shutdown();
+      mock.timers.enable({ apis: ['setTimeout'] });
+      try {
+        const log: string = await Helpers.captureLog(async () => {
+          const ended: Promise<void> = assert.rejects(runAgent(settings, shutdown));
+          if (isBefore) await Helpers.waitForFile(marker);
+          if (isBefore) shutdown.request();
+          await Helpers.waitFor('the push', () => isPushed(pushes()));
+          shutdown.request();
+          mock.timers.tick(SAVE_AFTER_STOP_MS);
+          await ended;
+        });
+
+        assert.match(log, /WARNING: could not push the unfinished work of acme\/orders: the time a stopped run has to save it ran out/);
+        assertStatuses('running', 'failed');
+        assertError();
+      } finally {
+        mock.timers.reset();
+        process.env = before;
+      }
+    });
+  }
 
   // NOTE: slow on purpose, and the only one: it waits the real 30 s until SIGKILL
   test('an OpenCode that ignores SIGTERM is killed, and the work is saved in time', async () => {
     await prepareRun('code');
     const run: StartedRun = start('code-hang', { FAKE_IGNORE_SIGTERM: '1' });
     await Helpers.waitForFile(marker);
-    const stopped: number = performance.now();
-    const code: number | null = await stopHanging(run);
-    const seconds: number = (performance.now() - stopped) / 1000;
+    const { code, seconds }: { code: number | null; seconds: number } = await stopAndTime(run);
 
     assert.equal(code, 1);
-    assert.ok(seconds >= 29 && seconds < 60, `it took ${seconds} s`);
-    assert.deepEqual(savedTitles(), [UNFINISHED, 'Add order status']);
+    assert.ok(isAfterKill(seconds), `it took ${seconds} s`);
+    assertSaved(UNFINISHED, 'Add order status');
     assertTerminated('code', USAGE);
   });
 
@@ -456,7 +609,7 @@ describe('a run that gets SIGTERM', () => {
 
     assert.equal(code, 1);
     assert.match(log, /WARNING: could not push the unfinished work of acme\/orders/);
-    assert.deepEqual(branches(), ['main']);
+    assertNoBranch();
     assertTerminated('code', USAGE);
   });
 
@@ -466,23 +619,26 @@ describe('a run that gets SIGTERM', () => {
     githubAnswer = (request) => (isPulls(request) ? { status: Helpers.NO_ANSWER } : undefined);
     const run: StartedRun = start('code-unpushed');
     await Helpers.waitFor('the check', () => github.requests.some(isPulls));
-    run.stop();
-    const code: number | null = await run.ended;
+    const { code, seconds }: { code: number | null; seconds: number } = await stopAndTime(run);
 
     assert.equal(code, 1);
-    assert.equal(pushes(), 1);
-    assert.deepEqual(savedTitles(), ['Add order status']);
-    assert.deepEqual(statuses(), ['running', 'failed']);
-    assert.equal(reports().at(-1).error, TERMINATED);
+    assertPrompt(seconds);
+    assertPushes(pushes, 1);
+    assertSaved('Add order status');
+    assertStatuses('running', 'failed');
+    assertError();
     assert.equal(reports().at(-1).usage.steps, 2);
   });
 
-  test('during the screenshots: publishing stops, and nothing is pushed after the save', async () => {
-    await prepareRun('code');
-    // NOTE: the first push is the model's, the second one that of the images
-    const pushes: () => number = countPushes(`[ "$(wc -l < ${join(box.dir, 'pushes')})" -ne 2 ] || sleep 3`);
-    const sha = (): string => Helpers.gitIn(box, REMOTE, 'rev-parse', BRANCH);
-    githubAnswer = (request) => (isPulls(request) ? { body: [{ number: 12, html_url: PULL_REQUEST.url, state: 'open', draft: true, merged_at: null, head: { ref: BRANCH, sha: sha() } }] } : undefined);
+  // NOTE: what GitHub shows for the build's pull request, whose head is `sha`
+  function openPull(sha: string): Answer {
+    const answer: Answer = { body: [{ number: 12, html_url: PULL_REQUEST.url, state: 'open', draft: true, merged_at: null, head: { ref: BRANCH, sha } }] };
+
+    return answer;
+  }
+
+  // NOTE: a build whose model also hands over one screenshot
+  function startWithScreenshot(): StartedRun {
     const folder: string = join(box.dir, 'handover', 'screenshots');
     mkdirSync(folder, { recursive: true });
     const image: Buffer = Helpers.testPng(1440, 'after');
@@ -491,7 +647,22 @@ describe('a run that gets SIGTERM', () => {
     const handover: string = JSON.stringify({ reason: '', screenshots: [shot] });
     writeFileSync(join(box.dir, 'handover', 'screenshots.json'), handover);
     const run: StartedRun = start('code', { FAKE_COMMAND: `mkdir -p _output && cp -R ${box.dir}/handover/. _output/` });
-    await Helpers.waitFor('the push of the images', () => pushes() === 2);
+
+    return run;
+  }
+
+  function branchHead(): string {
+    const sha: string = Helpers.gitIn(box, REMOTE, 'rev-parse', BRANCH);
+
+    return sha;
+  }
+
+  test('during the screenshots: publishing stops, and nothing is pushed after the save', async () => {
+    await prepareRun('code');
+    const pushes: () => number = countPushes(`[ "$(wc -l < ${join(box.dir, 'pushes')})" -ne 2 ] || sleep 3`);
+    githubAnswer = (request) => (isPulls(request) ? openPull(branchHead()) : undefined);
+    const run: StartedRun = startWithScreenshot();
+    await Helpers.waitFor('the push of the images', () => isImagePush(pushes()));
     run.stop();
     const code: number | null = await run.ended;
     const log: string = run.log();
@@ -499,14 +670,38 @@ describe('a run that gets SIGTERM', () => {
     const saved: number = log.indexOf('saved the work of acme/orders');
 
     assert.equal(code, 1);
-    assert.ok(published >= 0 && published < saved, log);
-    assert.equal(pushes(), 2);
+    assert.ok(isFound(published) && published < saved, log);
+    assertPushes(pushes, 2);
     assert.deepEqual(github.requests.filter((request) => !isPulls(request)), []);
-    assert.deepEqual(statuses(), ['running', 'failed']);
-    assert.equal(reports().at(-1).error, TERMINATED);
+    assertStatuses('running', 'failed');
+    assertError();
   });
 
-  for (const type of ['plan', 'review']) {
+  test('while GitHub does not show the pushed images yet: the run does not wait for it', async () => {
+    await prepareRun('code');
+    let shown: string = '';
+    let asked: boolean = false;
+    const pushes: () => number = countPushes('');
+    githubAnswer = (request) => {
+      if (!isPulls(request)) return undefined;
+      shown ||= branchHead();
+      asked ||= isImagePush(pushes());
+      const answer: Answer = openPull(shown);
+
+      return answer;
+    };
+
+    const run: StartedRun = startWithScreenshot();
+    await Helpers.waitFor('the wait for GitHub', () => asked);
+    const { code, seconds }: { code: number | null; seconds: number } = await stopAndTime(run);
+
+    assert.equal(code, 1);
+    assertPrompt(seconds);
+    assertStatuses('running', 'failed');
+    assertError();
+  });
+
+  for (const { type } of [{ type: 'plan' }, { type: 'review' }]) {
     test(`a ${type} saves nothing and sends one failed report with its usage`, async () => {
       await prepareRun(type);
       const pushes: () => number = countPushes('');
@@ -514,10 +709,44 @@ describe('a run that gets SIGTERM', () => {
       const code: number | null = await stopHanging(run);
 
       assert.equal(code, 1);
-      assert.equal(pushes(), 0);
-      assert.deepEqual(branches(), ['main']);
+      assertPushes(pushes, 0);
+      assertNoBranch();
       assert.deepEqual(forge.requests.map(({ method, body }) => `${method} ${body.status}`), ['PATCH running', 'PATCH failed']);
       assertTerminated(type, USAGE);
+    });
+  }
+
+  test('while forge has not answered the save of the plan: the report names no result', async () => {
+    await prepareRun('plan');
+    forgeAnswer = (request) => (isArtifactSave(request) ? { status: Helpers.NO_ANSWER } : undefined);
+    const run: StartedRun = start('plan');
+    await Helpers.waitFor('the save of the plan', () => forge.requests.some(isArtifactSave));
+    const { code, seconds }: { code: number | null; seconds: number } = await stopAndTime(run);
+
+    assert.equal(code, 1);
+    assertPrompt(seconds);
+    assertStatuses('running', 'failed');
+    assertError();
+    assert.equal('result' in reports().at(-1), false);
+  });
+
+  for (const { name, code: codeName, path } of [
+    { name: 'the token of the AI plan', code: 'RUN_CODE', path: '/ai-credentials/claude' },
+    { name: 'the MCP servers', code: 'MCP_CODE', path: '/mcp-servers' },
+  ]) {
+    test(`while forge has not answered for ${name}: OpenCode never starts`, async () => {
+      const isAsked = (request: Recorded): boolean => request.path.endsWith(path);
+      await prepareRun('plan', { [codeName]: 'a'.repeat(64) });
+      forgeAnswer = (request) => (isAsked(request) ? { status: Helpers.NO_ANSWER } : undefined);
+      const run: StartedRun = start('hang');
+      await Helpers.waitFor(name, () => forge.requests.some(isAsked));
+      const { code, seconds }: { code: number | null; seconds: number } = await stopAndTime(run);
+
+      assert.equal(code, 1);
+      assertPrompt(seconds);
+      assertNeverStarted();
+      assertStatuses('failed');
+      assertTerminated('plan', undefined);
     });
   }
 
@@ -525,13 +754,13 @@ describe('a run that gets SIGTERM', () => {
     await prepareRun('plan');
     reportAnswer = (request) => (isRunning(request) ? { status: Helpers.NO_ANSWER } : undefined);
     const run: StartedRun = start('hang');
-    await Helpers.waitFor('the running report', () => reports().length > 0);
+    await Helpers.waitFor('the running report', () => isReported(reports()));
     run.stop();
     const code: number | null = await run.ended;
 
     assert.equal(code, 1);
-    assert.equal(existsSync(starts), false);
-    assert.deepEqual(statuses(), ['running', 'failed']);
+    assertNeverStarted();
+    assertStatuses('running', 'failed');
     assertTerminated('plan', undefined);
   });
 
@@ -544,8 +773,8 @@ describe('a run that gets SIGTERM', () => {
     const code: number | null = await run.ended;
 
     assert.equal(code, 1);
-    assert.equal(existsSync(starts), false);
-    assert.deepEqual(statuses(), ['failed']);
+    assertNeverStarted();
+    assertStatuses('failed');
     assertTerminated('plan', undefined);
   });
 
@@ -558,14 +787,14 @@ describe('a run that gets SIGTERM', () => {
 
     reportAnswer = (request) => (isRunning(request) ? undefined : { ...Helpers.forgeReportAnswer(request), after: released });
     const run: StartedRun = start('plan');
-    await Helpers.waitFor('the last report', () => reports().length > 1);
+    await Helpers.waitFor('the last report', () => isReportedTwice(reports()));
     run.stop();
     await Helpers.waitFor('the signal', () => run.log().includes('SIGTERM: stopping the run'));
     release();
     const code: number | null = await run.ended;
 
     assert.equal(code, 1);
-    assert.deepEqual(statuses(), ['running', 'succeeded']);
+    assertStatuses('running', 'succeeded');
   });
 
   test('without forge: no request, and the output document is in the log', async () => {
@@ -585,6 +814,6 @@ describe('a run that gets SIGTERM', () => {
     const code: number | null = await run.ended;
 
     assert.equal(code, 0);
-    assert.deepEqual(statuses(), ['running', 'succeeded']);
+    assertStatuses('running', 'succeeded');
   });
 });

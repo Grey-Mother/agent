@@ -12,13 +12,13 @@ import { Fatal, errorMessage, fail, log, writeTerminationMessage } from './log.t
 import { cacheWarning, childEnv, decideModels, installPromptAndSkills, logMcp, mcpSecrets, opencodeLogTail, preflight, runOpenCode, writeOpenCodeConfig } from './opencode.ts';
 import type { OpenCodeRun } from './opencode.ts';
 import { isArtifactType, isListOf, isRecord, isSucceeded, isText, parseJson, printOutputDocument, readIfExists, readRepos, withArtifacts } from './output.ts';
-import { MODEL_FILE, TASK_FILE, TICKET_FILE } from './settings.ts';
+import { MODEL_FILE, SAVE_AFTER_STOP_MS, TASK_FILE, TERMINATED, TICKET_FILE } from './settings.ts';
 import type { Settings } from './settings.ts';
 import * as ForgeApi from './forge-api.ts';
 import { NARRATION, RunEvents } from './run-events.ts';
 import { describeModels, modelNames } from './run-models.ts';
 import { publishScreenshots, saveScreenshots } from './screenshots.ts';
-import { SAVE_MAX_SECONDS, Shutdown, TERMINATED } from './shutdown.ts';
+import { Shutdown } from './shutdown.ts';
 import { saveWork } from './save-work.ts';
 import { artifactsNote } from './ticket-artifacts.ts';
 import type { AgentResult, AgentType, DecidedModels, ForgeMcp, OutputDocument, ReportEvent, RunArtifact, RunContext, RunTicket, TicketArtifact } from './types.ts';
@@ -150,7 +150,8 @@ interface Outcome {
 // The agent type checks what really exists. It does not rely on what the model says it did.
 async function checkWork({ agent, ctx, shutdown }: Delivery): Promise<CheckedWork> {
   try {
-    const result: AgentResult = await shutdown.race(agent.result(ctx));
+    const checking: Promise<AgentResult> = agent.result(ctx);
+    const result: AgentResult = await shutdown.race(checking);
     const checked: CheckedWork = { result, error: '' };
 
     return checked;
@@ -160,6 +161,12 @@ async function checkWork({ agent, ctx, shutdown }: Delivery): Promise<CheckedWor
 
     return failed;
   }
+}
+
+function isTerminated(error: string): boolean {
+  const terminated: boolean = error === TERMINATED;
+
+  return terminated;
 }
 
 function describeOutcome({ agent, ctx, secrets, runError, base }: Delivery, checked: CheckedWork, saved: Saved, result: unknown): Outcome {
@@ -196,22 +203,85 @@ async function deliver(delivery: Delivery): Promise<Outcome> {
   shutdown.check();
 
   const checked: CheckedWork = await checkWork(delivery);
-  // NOTE: checkWork turns a stop into a failed check, which this makes a stop again
-  shutdown.check();
   if (!runError && isUndelivered(checked.result)) await save();
+  // NOTE: checkWork turns a stop into a failed check, which this makes a stop again
+  if (shutdown.requested) logFailure(secrets, checked.error);
   shutdown.check();
 
   // NOTE: what the run made is saved in forge first; the result then names it, where forge reads it: result.artifacts.
   // A run that failed hands over nothing: a plan cut short by the timeout must not become the ticket's plan
   const made: RunArtifact[] = runError ? [] : (checked.result?.artifacts ?? []);
   const safe: RunArtifact[] = hideSecretsIn(secrets, made);
-  const saved: Saved = await shutdown.race(saveMade(settings, safe));
+  const saving: Promise<Saved> = saveMade(settings, safe);
+  const saved: Saved = await shutdown.race(saving);
   // NOTE: after the run's other artifacts, and only when there is a result to name them in
   const delivered: unknown = checked.result?.result == null ? undefined : withArtifacts(checked.result.result, saved.artifacts);
-  const result: unknown = await shutdown.race(saveScreenshots(settings, screenshots, delivered));
+  const naming: Promise<unknown> = saveScreenshots(settings, screenshots, delivered);
+  const result: unknown = await shutdown.race(naming);
   const outcome: Outcome = describeOutcome(delivery, checked, saved, result);
 
   return outcome;
+}
+
+// NOTE: why OpenCode's run failed, or ''
+function runErrorOf(run: OpenCodeRun, settings: Settings, secrets: readonly string[], { requested }: Shutdown): string {
+  const { exitCode, lastError }: OpenCodeRun = run;
+  if (requested) return TERMINATED;
+  if (run.timedOut) return `the agent timed out after ${settings.timeoutSeconds}s`;
+  if (exitCode) {
+    const printed: string = opencodeLogTail(settings);
+    // NOTE: a log that could be neither rewritten nor removed still holds its secrets
+    const tail: string = hideSecrets(secrets, printed);
+    if (tail) process.stdout.write(`${tail}\n`);
+    const cause: string = lastError ? `: ${lastError}` : '';
+
+    return `opencode exited with code ${exitCode}${cause}`;
+  }
+
+  if (lastError) return `opencode reported an error: ${lastError}`;
+  const missing: string = run.hasFinalMessage ? '' : 'the agent produced no final message';
+
+  return missing;
+}
+
+function createSave(ctx: RunContext, env: NodeJS.ProcessEnv, secrets: readonly string[], shutdown: Shutdown): Delivery['save'] {
+  let saving: Promise<void> | undefined;
+  const save = (): Promise<void> => {
+    if (saving) return saving;
+    // NOTE: counts from the stop, or from now when that was before, so a raised SAVE_TIMEOUT never costs the run its report
+    const stop: AbortSignal = shutdown.signalAfter(SAVE_AFTER_STOP_MS);
+    saving = saveWork(ctx, env, secrets, stop);
+
+    return saving;
+  };
+
+  return save;
+}
+
+// NOTE: the report of a stopped run says only `terminated`, so what else went wrong is in the log
+function logFailure(secrets: readonly string[], error: string): void {
+  if (!error || isTerminated(error)) return;
+  const reason: string = hideSecrets(secrets, error);
+  log(`WARNING: besides being stopped, the run failed: ${reason}`);
+}
+
+async function deliverOrStop(delivery: Delivery): Promise<Outcome> {
+  const { secrets, shutdown, runError, base, save }: Delivery = delivery;
+  try {
+    const outcome: Outcome = await deliver(delivery);
+
+    return outcome;
+  } catch (err) {
+    if (!shutdown.requested) throw err;
+    const thrown: string = errorMessage(err);
+    logFailure(secrets, runError);
+    logFailure(secrets, thrown);
+    await save();
+    const { summary, usage }: Delivery['base'] = base;
+    const stopped: Outcome = { status: 'failed', error: TERMINATED, message: TERMINATED, summary, usage };
+
+    return stopped;
+  }
 }
 
 async function work(agent: AgentType, settings: Settings, startedAt: string, planToken: string, forgeServers: ForgeMcp['servers'], secrets: readonly string[], report: ReportEvent, shutdown: Shutdown): Promise<Outcome> {
@@ -226,9 +296,11 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   if (!ctx.task.trim()) fail(`the task is empty (${join(settings.metaDir, TASK_FILE)})`);
   mkdirSync(settings.outDir, { recursive: true });
 
-  await shutdown.race(configureGit(settings, env));
+  const configuring: Promise<void> = configureGit(settings, env);
+  await shutdown.race(configuring);
   const skills = installPromptAndSkills(settings, agentTypeDir(settings));
-  const { models, api }: DecidedModels = await shutdown.race(decideModels(settings, planToken));
+  const deciding: Promise<DecidedModels> = decideModels(settings, planToken);
+  const { models, api }: DecidedModels = await shutdown.race(deciding);
   const mcpServers: string[] = writeOpenCodeConfig(settings, agent.permissions?.(ctx) ?? [], opencodeEnv, planToken, models, api, forgeServers);
   log(`type=${settings.agentType} ${describeModels(models)} skills=[${skills.join(' ')}]`);
 
@@ -239,8 +311,15 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   const prompt: string = `${ctx.task}\n\n---\n${context.trimEnd()}\n\n${NARRATION}`;
 
   const names: string[] = modelNames(models);
-  if (!planToken) await shutdown.race(preflight(settings, names));
-  if (ForgeApi.forgeEnabled(settings)) await shutdown.race(ForgeApi.reportRunning(settings));
+  if (!planToken) {
+    const checking: Promise<void> = preflight(settings, names);
+    await shutdown.race(checking);
+  }
+
+  if (ForgeApi.forgeEnabled(settings)) {
+    const reporting: Promise<void> = ForgeApi.reportRunning(settings);
+    await shutdown.race(reporting);
+  }
 
   log(`starting OpenCode (timeout ${settings.timeoutSeconds}s)`);
   const run: OpenCodeRun = await runOpenCode(settings, models.worker, prompt, opencodeEnv, mcpServers, planToken, secrets, report, shutdown.signal);
@@ -251,44 +330,13 @@ async function work(agent: AgentType, settings: Settings, startedAt: string, pla
   if (uncached) log(uncached);
   if (run.mcpSummary) logMcp(settings, run.mcpSummary, startedAt, secrets);
 
-  let runError = '';
-  if (shutdown.requested) {
-    runError = TERMINATED;
-  } else if (run.timedOut) {
-    runError = `the agent timed out after ${settings.timeoutSeconds}s`;
-  } else if (run.exitCode !== 0) {
-    const printed: string = opencodeLogTail(settings);
-    // NOTE: a log that could be neither rewritten nor removed still holds its secrets
-    const tail: string = hideSecrets(secrets, printed);
-    if (tail) process.stdout.write(`${tail}\n`);
-    runError = `opencode exited with code ${run.exitCode}${run.lastError ? `: ${run.lastError}` : ''}`;
-  } else if (run.lastError) {
-    runError = `opencode reported an error: ${run.lastError}`;
-  } else if (!run.hasFinalMessage) {
-    runError = 'the agent produced no final message';
-  }
-
+  const runError: string = runErrorOf(run, settings, secrets, shutdown);
   const problem: OutputDocument['fallback_reason'] = planToken ? planProblemOf(run) : undefined;
   const base: Delivery['base'] = { summary: run.summary, usage: run.usage, ...(problem && { fallback_reason: problem }) };
-  let saving: Promise<void> | undefined;
-  const save = (): Promise<void> => {
-    const maxSeconds: number | undefined = shutdown.requested ? SAVE_MAX_SECONDS : undefined;
-    saving ??= saveWork(ctx, env, secrets, maxSeconds);
+  const save: Delivery['save'] = createSave(ctx, env, secrets, shutdown);
+  const outcome: Outcome = await deliverOrStop({ agent, settings, ctx, env, secrets, shutdown, runError, base, save });
 
-    return saving;
-  };
-
-  try {
-    const outcome: Outcome = await deliver({ agent, settings, ctx, env, secrets, shutdown, runError, base, save });
-
-    return outcome;
-  } catch (err) {
-    if (!shutdown.requested) throw err;
-    await save();
-    const stopped: Outcome = { status: 'failed', error: TERMINATED, message: TERMINATED, summary: run.summary, usage: run.usage };
-
-    return stopped;
-  }
+  return outcome;
 }
 
 // NOTE: forge records a run that did not succeed with its reason, so one that ended without a message still gets one
@@ -325,9 +373,11 @@ export async function run(deployed: Settings, shutdown: Shutdown = new Shutdown(
   const report: ReportEvent = (type, text) => events?.add(type, text);
   try {
     secrets = readSecrets(settings);
-    const planToken: string = settings.runCode ? await shutdown.race(ForgeApi.fetchPlanToken(settings)) : '';
+    const asking: Promise<string> = settings.runCode ? ForgeApi.fetchPlanToken(settings) : Promise.resolve('');
+    const planToken: string = await shutdown.race(asking);
     secrets = [planToken, ...secrets];
-    const { servers, tokens }: ForgeMcp = await shutdown.race(fetchForgeMcp(settings));
+    const listing: Promise<ForgeMcp> = fetchForgeMcp(settings);
+    const { servers, tokens }: ForgeMcp = await shutdown.race(listing);
     secrets = [...tokens, ...secrets];
     outcome = await work(agent, settings, startedAt, planToken, servers, secrets, report, shutdown);
   } catch (err) {
