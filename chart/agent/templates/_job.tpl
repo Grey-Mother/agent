@@ -60,6 +60,9 @@ spec:
         {{- end }}
     spec:
       restartPolicy: Never
+      # Fixed, not a value: on SIGTERM the agent needs up to 32 s to stop OpenCode, 60 s to save the
+      # work and 5 s to report, and it always exits by 98 s. A shorter period would cut that off.
+      terminationGracePeriodSeconds: 120
       automountServiceAccountToken: false   # the agent gets no Kubernetes API access
       enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
