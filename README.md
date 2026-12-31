@@ -46,12 +46,12 @@ whoever starts runs ──▶ Job (from the published template)
 own controller in a software factory. Both do the same thing: read the Job template the chart
 published, fill in five values, create the Job. See [docs/job-template.md](docs/job-template.md).
 
-A run gets its instructions from, and reports to, **forge**, the Grey-Mother API. One call
+A run gets its instructions from, and reports to, **the forge API**. One call
 gives a run its task, its system prompt, its model and the ticket it works on; what a run made,
 such as a plan, is saved there as an artifact. The calls are few and are written down here
 ([api/forge-api.openapi.yaml](api/forge-api.openapi.yaml), [docs/forge-api.md](docs/forge-api.md)).
-Forge is optional for a run. Without it, a run prints its output document in the pod log and
-the launcher hands it to the next agent.
+The forge API is optional for a run. Without it, a run prints its output document in the pod log
+and the launcher hands it to the next agent.
 
 ## Requirements
 

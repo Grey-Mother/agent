@@ -6,8 +6,8 @@ info:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
   description: |
-    The part of forge's API that an agent run calls. Forge is the Grey-Mother service that
-    tracks the work of the software factory: where each ticket stands, and what one agent hands
+    The part of the forge API that an agent run calls. The forge API is the service that tracks
+    the work of Forge, the software factory: where each ticket stands, and what one agent hands
     to the next. This project implements the client; forge implements the server, and this file
     follows forge's own contract (`src/docs/swagger.yaml` in the forge repository).
 

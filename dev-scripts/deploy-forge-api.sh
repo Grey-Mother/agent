@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Development only: run forge (the Grey-Mother API) on this machine, in Docker, with the Postgres
+# Development only: run the forge API on this machine, in Docker, with the Postgres
 # and the Kafka it needs, so an agent started locally has a real forge to report to.
 # Three containers on one Docker network, all listening on localhost only. The database lives
 # in its container: stop removes it. Never use this setup in a cluster.

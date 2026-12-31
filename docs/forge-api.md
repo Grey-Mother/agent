@@ -1,7 +1,7 @@
 # The forge API
 
 In a software factory, something has to know where each ticket stands and carry one agent's
-work to the next. In Grey-Mother that service is **forge**: an agent run calls forge to get
+work to the next. In Forge that service is **the forge API**: an agent run calls it to get
 its instructions, to save what it made and to report its state.
 
 This page is about the part of forge's API an agent run calls. This project implements the
@@ -11,7 +11,7 @@ contract (`src/docs/swagger.yaml` in the forge repository).
 [../examples/forge-api/server.mjs](../examples/forge-api/server.mjs) is a small in-memory
 stand-in you can read, and try the agent against without the real service.
 
-Forge is optional for a run. Without it, runs still work: see [Without forge](#without-forge).
+The forge API is optional for a run. Without it, runs still work: see [Without forge](#without-forge).
 
 ## A run is a resource
 
